@@ -38,6 +38,12 @@
         "dev"
       ],
       "port": 4000
+    },
+    {
+      "name": "worker",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["--filter", "@scribe/worker", "dev"],
+      "port": 4100
     }
   ]
 }
