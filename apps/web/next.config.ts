@@ -50,6 +50,12 @@ const nextConfig: NextConfig = {
   },
   // @scribe/core is consumed as TypeScript source; Next must transpile it.
   transpilePackages: ['@scribe/core'],
+  // pino's dev pretty-transport runs in a worker thread that loads
+  // `thread-stream/lib/worker.js` from disk. Bundled, that path points into
+  // .next/server and the thread dies with MODULE_NOT_FOUND, so pino must stay
+  // a runtime require. Both are also direct deps of this app: under pnpm Next
+  // only externalizes what it can resolve from here.
+  serverExternalPackages: ['pino', 'pino-pretty'],
   async headers() {
     return [{ source: '/(.*)', headers: securityHeaders }];
   },
