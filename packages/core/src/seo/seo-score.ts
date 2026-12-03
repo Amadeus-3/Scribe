@@ -146,10 +146,23 @@ function hasWord(textLower: string, word: string): boolean {
   return new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(word)}(?:[^a-z0-9]|$)`).test(textLower);
 }
 
-/** Count non-overlapping occurrences of a phrase in already-lowercased text. */
+/** Normalize text to lowercase alphanumeric tokens joined by single spaces. */
+function normalizeTokens(text: string): string {
+  return (text.toLowerCase().match(/[a-z0-9]+/g) ?? []).join(' ');
+}
+
+/** Count non-overlapping occurrences of a phrase using separator-agnostic token matching. */
 function countPhrase(textLower: string, phraseLower: string): number {
-  if (!phraseLower) return 0;
-  return textLower.split(phraseLower).length - 1;
+  const normPhrase = normalizeTokens(phraseLower);
+  if (!normPhrase) return 0;
+  const normText = normalizeTokens(textLower);
+  if (!normText) return 0;
+  const pattern = new RegExp(`(?:^| )${escapeRegExp(normPhrase)}(?=$| )`, 'g');
+  let count = 0;
+  while (pattern.exec(normText) !== null) {
+    count += 1;
+  }
+  return count;
 }
 
 /** Significant (non-stopword) words of the keyword, lowercased. */
@@ -181,7 +194,7 @@ function containsKeyword(text: string, keyword: string): boolean {
   const t = text.toLowerCase();
   const kw = keyword.toLowerCase().trim();
   if (!kw) return false;
-  if (t.includes(kw)) return true;
+  if (t.includes(kw) || countPhrase(t, kw) > 0) return true;
   const core = coreWords(keyword);
   if (core.length === 0) return false;
   const present = coreWordsPresent(t, core);

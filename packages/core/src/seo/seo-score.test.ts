@@ -122,6 +122,62 @@ describe('scoreArticleSeo — keyword density', () => {
     expect(density.status).toBe('fail');
     expect(density.critical).toBe(true);
   });
+
+  it('matches punctuation variants like 50/30/20 and 50-30-20 identically', () => {
+    const filler =
+      'A clear monthly spending plan separates housing, groceries, utilities, savings, ' +
+      'and flexible discretionary categories so households avoid paycheck stress. ';
+    const body = [
+      'The 50/30/20 budget rule gives households a simple starting framework.',
+      '## How the 50/30/20 budget rule works',
+      filler.repeat(18),
+      'Applying the 50-30-20 budget rule consistently keeps fixed bills predictable.',
+      filler.repeat(18),
+    ].join('\n\n');
+
+    const report = scoreArticleSeo({
+      title: 'How the 50/30/20 Budget Rule Works in Real Life',
+      slug: '50-30-20-budget-rule',
+      metaDescription: 'x'.repeat(150),
+      contentMarkdown: body,
+      primaryKeyword: '50 30 20 budget rule',
+    });
+
+    const density = find(report, 'keyword-density');
+    expect(density.status).toBe('pass');
+    expect(density.detail).not.toContain('0.0%');
+  });
+
+  it('flags keyword stuffing across separator variants', () => {
+    const stuffed = `${'50/30/20 budget rule '.repeat(40)}\n\n## 50/30/20 budget rule\n\n${'50-30-20 budget rule '.repeat(40)}`;
+    const report = scoreArticleSeo({
+      title: 'The 50/30/20 budget rule guide for households',
+      slug: '50-30-20-budget-rule',
+      metaDescription: 'x'.repeat(150),
+      contentMarkdown: stuffed,
+      primaryKeyword: '50 30 20 budget rule',
+    });
+    const density = find(report, 'keyword-density');
+    expect(density.status).toBe('fail');
+    expect(density.critical).toBe(true);
+  });
+
+  it('does not count partial-word substrings toward keyword density', () => {
+    const body =
+      'Practical budgeting principles and household spending rules help families track expenses. '.repeat(
+        20,
+      );
+    const report = scoreArticleSeo({
+      title: 'Budgeting principles and spending rules',
+      slug: 'budgeting-rules',
+      metaDescription: 'x'.repeat(150),
+      contentMarkdown: body,
+      primaryKeyword: 'budget rule',
+    });
+    const density = find(report, 'keyword-density');
+    expect(density.status).toBe('warn');
+    expect(density.detail).toContain('0.0%');
+  });
 });
 
 describe('scoreArticleSeo — banned phrases', () => {
