@@ -611,7 +611,7 @@ export function createScribeMcpServer(
                 : `1. Call get_writing_brief with { siteId: "${siteId}", pickNextQueued: true, claim: true }.`,
               '2. Read the MCP resources scribe://docs/article-formulas and scribe://docs/quality-review-checklist if available. Pick the dominant search intent and best-fit article formula, and check liveSitePosts + recentArticles to avoid cannibalizing existing posts.',
               '3. Research primary sources on the web for every statistic, limit, rate, or factual claim, and date every figure ("as of Month Year"). Only insert a [VERIFY: ...] marker where no primary source can be confirmed.',
-              '4. Draft following styleGuide, bannedPhrases, seoDraftingRules, and any required disclaimer. Link internally ONLY to exact URLs from internalLinks (never invent same-host URLs).',
+              '4. Draft following styleGuide, bannedPhrases, seoDraftingRules, and include styleGuide.requiredDisclaimer verbatim if set. Link internally ONLY to exact URLs from internalLinks (never invent same-host URLs).',
               '5. Call score_article_seo repeatedly until zero critical checks fail (and address warnings where possible).',
               '6. Call submit_article_draft (passing your model label in `model`) and share the returned reviewUrl, SEO score, and any remaining [VERIFY] markers for the human reviewer.',
             ]

@@ -39,6 +39,7 @@ const MAX_STRAPI_PAGES = 5;
 const MAX_CHILD_SITEMAPS = 5;
 const MAX_SITEMAP_BYTES = 2 * 1024 * 1024;
 const SITEMAP_TIMEOUT_MS = 10_000;
+const STRAPI_TIMEOUT_MS = 10_000;
 
 const StrapiPostsPageSchema = z
   .object({
@@ -97,28 +98,47 @@ function slugToTitle(slug: string): string {
   return words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
 }
 
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError';
+}
+
+function readStrapiEntryFields(entry: Record<string, unknown>): Record<string, unknown> {
+  const attrs = entry.attributes;
+  if (attrs && typeof attrs === 'object' && !Array.isArray(attrs)) {
+    return attrs as Record<string, unknown>;
+  }
+  return entry;
+}
+
 export async function fetchStrapiPublishedPosts({
   baseUrl,
   articlePathPrefix,
   credentials,
   fetchFn = fetch as unknown as SyncFetchLike,
+  timeoutMs = STRAPI_TIMEOUT_MS,
 }: {
   baseUrl: string;
   articlePathPrefix: string | null;
   credentials: StrapiCredentials;
   fetchFn?: SyncFetchLike;
+  timeoutMs?: number;
 }): Promise<SyncedSitePost[]> {
   const apiRoot = credentials.apiBaseUrl ?? baseUrl;
   const titleField = credentials.fieldMap.title || 'title';
   const slugField = credentials.fieldMap.slug || 'slug';
   const seenUrls = new Set<string>();
   const posts: SyncedSitePost[] = [];
+  let strapiVersion: 5 | 4 = 5;
 
   for (let page = 1; page <= MAX_STRAPI_PAGES && posts.length < MAX_POSTS; page++) {
     const endpoint = new URL(joinUrl(apiRoot, `/api/${credentials.collectionApiId}`));
     endpoint.searchParams.set('fields[0]', titleField);
     endpoint.searchParams.set('fields[1]', slugField);
-    endpoint.searchParams.set('status', 'published');
+    if (strapiVersion === 5) {
+      endpoint.searchParams.set('status', 'published');
+    } else {
+      endpoint.searchParams.set('publicationState', 'live');
+    }
     endpoint.searchParams.set('pagination[page]', String(page));
     endpoint.searchParams.set('pagination[pageSize]', '100');
     endpoint.searchParams.set('sort', 'publishedAt:desc');
@@ -126,13 +146,34 @@ export async function fetchStrapiPublishedPosts({
       endpoint.searchParams.set('locale', credentials.locale);
     }
 
-    const response = await fetchFn(endpoint.toString(), {
-      method: 'GET',
-      headers: {
-        Authorization: `bearer ${credentials.apiToken}`,
-        Accept: 'application/json',
-      },
-    });
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    let response: HttpResponseLike;
+    try {
+      response = await fetchFn(endpoint.toString(), {
+        method: 'GET',
+        headers: {
+          Authorization: `bearer ${credentials.apiToken}`,
+          Accept: 'application/json',
+        },
+        signal: controller.signal,
+      });
+    } catch (err) {
+      if (isAbortError(err)) {
+        throw new SitePostsSyncError(`Strapi posts sync timed out after ${timeoutMs}ms.`);
+      }
+      throw err;
+    } finally {
+      clearTimeout(timeout);
+    }
+
+    // Strapi v4 rejects Strapi v5's `status=published` query parameter with HTTP 400.
+    // Fall back to v4's `publicationState=live` and retry page 1 automatically.
+    if (!response.ok && response.status === 400 && page === 1 && strapiVersion === 5) {
+      strapiVersion = 4;
+      page = 0;
+      continue;
+    }
 
     if (!response.ok) {
       const body = await response.text();
@@ -144,8 +185,9 @@ export async function fetchStrapiPublishedPosts({
     const parsed = StrapiPostsPageSchema.parse(await response.json());
     for (const entry of parsed.data) {
       if (posts.length >= MAX_POSTS) break;
-      const rawSlug = entry[slugField];
-      const rawTitle = entry[titleField];
+      const fields = readStrapiEntryFields(entry);
+      const rawSlug = fields[slugField];
+      const rawTitle = fields[titleField];
       const slug = typeof rawSlug === 'string' ? rawSlug.trim() : '';
       if (!slug) continue;
 

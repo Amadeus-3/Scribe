@@ -15,6 +15,7 @@ export const StyleGuideInputSchema = z.object({
   imagePromptInstructions: z.string().optional(),
   toneNotes: z.string().optional(),
   formattingRules: z.string().optional(),
+  requiredDisclaimer: z.string().trim().max(2000).optional(),
   readingLevel: z.string().optional(),
   bannedPhrases: BannedPhrasesSchema,
   // Trending-topic discovery niche

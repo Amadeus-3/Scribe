@@ -56,6 +56,89 @@ describe('fetchStrapiPublishedPosts', () => {
       },
     ]);
   });
+
+  it('falls back to Strapi v4 publicationState=live and attributes wrapper when v5 status=published returns 400', async () => {
+    const credentials = StrapiCredentialsSchema.parse({
+      cmsType: 'STRAPI',
+      apiToken: 'tok_v4',
+      collectionApiId: 'articles',
+    });
+
+    const requestedUrls: string[] = [];
+    const posts = await fetchStrapiPublishedPosts({
+      baseUrl: 'https://wiselyrich.com',
+      articlePathPrefix: '/blog',
+      credentials,
+      fetchFn: async (url) => {
+        requestedUrls.push(url);
+        const parsed = new URL(url);
+        if (parsed.searchParams.get('status') === 'published') {
+          return {
+            ok: false,
+            status: 400,
+            statusText: 'Bad Request',
+            json: async () => ({}),
+            text: async () => 'Invalid parameter status',
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          json: async () => ({
+            data: [
+              {
+                id: 42,
+                attributes: {
+                  title: '50 30 20 Budget Rule',
+                  slug: '50-30-20-budget-rule',
+                },
+              },
+            ],
+            meta: { pagination: { page: 1, pageCount: 1 } },
+          }),
+          text: async () => '',
+        };
+      },
+    });
+
+    expect(requestedUrls).toHaveLength(2);
+    expect(new URL(requestedUrls[1]!).searchParams.get('publicationState')).toBe('live');
+    expect(posts).toEqual([
+      {
+        url: 'https://wiselyrich.com/blog/50-30-20-budget-rule',
+        slug: '50-30-20-budget-rule',
+        title: '50 30 20 Budget Rule',
+        source: 'strapi',
+        externalId: '42',
+      },
+    ]);
+  });
+
+  it('aborts and throws SitePostsSyncError when Strapi exceeds timeoutMs', async () => {
+    const credentials = StrapiCredentialsSchema.parse({
+      cmsType: 'STRAPI',
+      apiToken: 'tok_slow',
+      collectionApiId: 'articles',
+    });
+
+    await expect(
+      fetchStrapiPublishedPosts({
+        baseUrl: 'https://wiselyrich.com',
+        articlePathPrefix: '/blog',
+        credentials,
+        timeoutMs: 25,
+        fetchFn: (_url, init) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              const err = new Error('The operation was aborted');
+              err.name = 'AbortError';
+              reject(err);
+            });
+          }),
+      }),
+    ).rejects.toThrow(/timed out/i);
+  });
 });
 
 describe('fetchSitemapPosts', () => {

@@ -403,6 +403,8 @@ function buildSeoReport(args: {
   allowedInternalUrls?: string[];
   /** Whether the site's style guide requires a disclaimer block. */
   requireDisclaimer?: boolean;
+  /** Exact verbatim disclaimer block required by the site's style guide. */
+  requiredDisclaimer?: string | null;
 }): SeoReport {
   return scoreArticleSeo({
     title: args.title ?? '',
@@ -417,6 +419,7 @@ function buildSeoReport(args: {
     siteUrl: args.siteUrl,
     allowedInternalUrls: args.allowedInternalUrls,
     requireDisclaimer: args.requireDisclaimer,
+    requiredDisclaimer: args.requiredDisclaimer,
   });
 }
 
@@ -706,6 +709,7 @@ export async function suggestArticleInlineImages(
     inlineImageCount: suggestions.length,
     internalLinkCandidates,
     siteUrl: article.site.baseUrl,
+    requiredDisclaimer: article.site.styleGuide?.requiredDisclaimer,
   });
 
   const images = await db.$transaction(async (tx) => {
@@ -881,6 +885,7 @@ export async function generateArticleDraft(
     inlineImageCount: draft.inlineImages.length,
     internalLinkCandidates: internalLinks.length,
     siteUrl: site.baseUrl,
+    requiredDisclaimer: styleGuide.requiredDisclaimer,
   });
 
   const article = await createDraftRecords(
@@ -1031,6 +1036,7 @@ export async function updateArticleKeyword(
     inlineImageCount: article._count.images,
     internalLinkCandidates,
     siteUrl: article.site.baseUrl,
+    requiredDisclaimer: article.site.styleGuide?.requiredDisclaimer,
   });
 
   const updated = await db.$transaction(async (tx) => {
@@ -1092,6 +1098,7 @@ export async function updateArticleDraft(
       inlineImageCount: current._count.images,
       internalLinkCandidates,
       siteUrl: current.site.baseUrl,
+      requiredDisclaimer: current.site.styleGuide?.requiredDisclaimer,
     });
     const article = await tx.article.update({
       where: { id },
@@ -1208,6 +1215,7 @@ export async function regenerateArticleDraft(
       inlineImageCount,
       internalLinkCandidates: internalLinks.length,
       siteUrl: article.site.baseUrl,
+      requiredDisclaimer: styleGuide.requiredDisclaimer,
     });
   const seoIssues = baseReport.checks
     .filter((check) => check.status !== 'pass')
@@ -1253,6 +1261,7 @@ export async function regenerateArticleDraft(
     inlineImageCount,
     internalLinkCandidates: internalLinks.length,
     siteUrl: article.site.baseUrl,
+    requiredDisclaimer: styleGuide.requiredDisclaimer,
   });
 
   const updated = await db.$transaction(async (tx) => {
@@ -1948,6 +1957,7 @@ export interface ArticleWritingBriefDTO {
     imagePromptInstructions: string | null;
     toneNotes: string | null;
     formattingRules: string | null;
+    requiredDisclaimer: string | null;
     readingLevel: string | null;
     bannedPhrases: string[];
     topicPillars: string[];
@@ -2254,6 +2264,7 @@ export async function getArticleWritingBrief(
   }
 
   const requireDisclaimer = styleGuideRequiresDisclaimer(site.styleGuide);
+  const requiredDisclaimer = site.styleGuide?.requiredDisclaimer ?? null;
   const allowedInternalUrls = internalLinks.map((link) => link.url);
 
   let existingArticle: ArticleWritingBriefDTO['existingArticle'] = null;
@@ -2274,6 +2285,7 @@ export async function getArticleWritingBrief(
         siteUrl: site.baseUrl,
         allowedInternalUrls,
         requireDisclaimer,
+        requiredDisclaimer,
       });
 
     existingArticle = {
@@ -2321,6 +2333,7 @@ export async function getArticleWritingBrief(
           imagePromptInstructions: site.styleGuide.imagePromptInstructions,
           toneNotes: site.styleGuide.toneNotes,
           formattingRules: site.styleGuide.formattingRules,
+          requiredDisclaimer: site.styleGuide.requiredDisclaimer,
           readingLevel: site.styleGuide.readingLevel,
           bannedPhrases: coerceStringArray(site.styleGuide.bannedPhrases),
           topicPillars: coerceStringArray(site.styleGuide.topicPillars),
@@ -2403,11 +2416,10 @@ export async function submitExternalArticleDraft(
   }
   const imagePrompt = input.imagePrompt?.trim() || null;
 
-  const preSaveReport = buildSeoReport({
+  const scoreBase = {
     title: input.title,
     slug: normalizedSlug,
     metaDescription: input.metaDescription,
-    contentMarkdown: input.contentMarkdown,
     imagePrompt,
     keyword,
     bannedPhrases,
@@ -2416,6 +2428,12 @@ export async function submitExternalArticleDraft(
     siteUrl: site.baseUrl,
     allowedInternalUrls,
     requireDisclaimer,
+    requiredDisclaimer: styleGuide.requiredDisclaimer,
+  };
+
+  const preSaveReport = buildSeoReport({
+    ...scoreBase,
+    contentMarkdown: input.contentMarkdown,
   });
 
   const criticalFailureIds = preSaveReport.checks
@@ -2446,18 +2464,8 @@ export async function submitExternalArticleDraft(
 
   const seoReport = linksStripped
     ? buildSeoReport({
-        title: input.title,
-        slug: normalizedSlug,
-        metaDescription: input.metaDescription,
+        ...scoreBase,
         contentMarkdown: cleanedMarkdown,
-        imagePrompt,
-        keyword,
-        bannedPhrases,
-        inlineImageCount: input.inlineImages.length,
-        internalLinkCandidates: internalLinks.length,
-        siteUrl: site.baseUrl,
-        allowedInternalUrls,
-        requireDisclaimer,
       })
     : preSaveReport;
 
@@ -2626,6 +2634,7 @@ export async function updateExternalArticleDraft(
     siteUrl: current.site.baseUrl,
     allowedInternalUrls,
     requireDisclaimer: styleGuideRequiresDisclaimer(current.site.styleGuide),
+    requiredDisclaimer: current.site.styleGuide?.requiredDisclaimer,
   });
 
   const saved = await db.$transaction(async (tx) => {
@@ -2789,6 +2798,7 @@ export async function scoreSiteDraftSeo(
     siteUrl: site.baseUrl,
     allowedInternalUrls,
     requireDisclaimer: styleGuideRequiresDisclaimer(site.styleGuide),
+    requiredDisclaimer: site.styleGuide?.requiredDisclaimer,
   });
 
   return {

@@ -28,6 +28,7 @@ export async function upsertStyleGuide(
     imagePromptInstructions: data.imagePromptInstructions ?? null,
     toneNotes: data.toneNotes ?? null,
     formattingRules: data.formattingRules ?? null,
+    requiredDisclaimer: data.requiredDisclaimer || null,
     readingLevel: data.readingLevel ?? null,
     bannedPhrases: data.bannedPhrases as Prisma.InputJsonValue,
     topicPillars: data.topicPillars as Prisma.InputJsonValue,

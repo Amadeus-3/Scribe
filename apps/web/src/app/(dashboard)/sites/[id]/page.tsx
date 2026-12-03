@@ -565,6 +565,19 @@ export default async function SiteDetailPage({ params }: { params: Promise<{ id:
                   className={inputClass}
                 />
               </Field>
+              <Field
+                label="Required disclaimer block"
+                name="requiredDisclaimer"
+                hint="Exact verbatim text required in every article (checked word-for-word by SEO QA)."
+              >
+                <textarea
+                  id="requiredDisclaimer"
+                  name="requiredDisclaimer"
+                  rows={3}
+                  defaultValue={guide?.requiredDisclaimer ?? ''}
+                  className={inputClass}
+                />
+              </Field>
               <Field label="Reading level" name="readingLevel" hint="e.g. Grade 8">
                 <input
                   id="readingLevel"

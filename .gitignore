@@ -40,3 +40,6 @@ Thumbs.db
 
 # Private working notes (progress log, plans) — never committed
 .notes/
+
+# Local Claude Code settings
+.claude/settings.local.json

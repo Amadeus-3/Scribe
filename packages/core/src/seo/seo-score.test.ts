@@ -375,4 +375,26 @@ describe('scoreArticleSeo — MCP safety and quality checks', () => {
     });
     expect(find(present, 'disclaimer-present').status).toBe('pass');
   });
+
+  it('requires the exact verbatim requiredDisclaimer block when configured', () => {
+    const base = goodArticle();
+    const required =
+      'WiselyRich publishes educational personal-finance content only and does not provide personalized investment, tax, or legal advice.';
+
+    const genericOnly = scoreArticleSeo({
+      ...base,
+      requiredDisclaimer: required,
+      contentMarkdown: `${base.contentMarkdown}\n\n*Disclaimer: Not financial advice.*`,
+    });
+    expect(find(genericOnly, 'disclaimer-present').status).toBe('fail');
+    expect(find(genericOnly, 'disclaimer-present').critical).toBe(true);
+    expect(genericOnly.verdict).toBe('fail');
+
+    const exact = scoreArticleSeo({
+      ...base,
+      requiredDisclaimer: required,
+      contentMarkdown: `${base.contentMarkdown}\n\n> *WiselyRich publishes educational personal-finance content only\n> and does not provide personalized investment, tax, or legal advice.*`,
+    });
+    expect(find(exact, 'disclaimer-present').status).toBe('pass');
+  });
 });

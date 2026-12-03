@@ -350,6 +350,7 @@ export async function upsertStyleGuideAction(
       imagePromptInstructions: optStr(formData.get('imagePromptInstructions')),
       toneNotes: optStr(formData.get('toneNotes')),
       formattingRules: optStr(formData.get('formattingRules')),
+      requiredDisclaimer: optStr(formData.get('requiredDisclaimer')),
       readingLevel: optStr(formData.get('readingLevel')),
       bannedPhrases: parseBannedPhrases(str(formData.get('bannedPhrases'))),
       topicPillars: parseTopicLines(str(formData.get('topicPillars'))),

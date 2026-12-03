@@ -183,6 +183,7 @@ model StyleGuide {
   imagePromptInstructions String?
   toneNotes               String?
   formattingRules         String?
+  requiredDisclaimer      String? // exact disclaimer block required verbatim on every article
   readingLevel            String? // e.g. "Grade 8"
   bannedPhrases           Json? // string[]
   // Structured niche for trending-topic discovery (validated by SiteTopicsSchema).

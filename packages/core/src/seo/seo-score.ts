@@ -55,6 +55,15 @@ export interface ScoreArticleSeoInput {
    * When true, requires an informational / non-advice disclaimer in the body.
    */
   requireDisclaimer?: boolean;
+  /**
+   * Exact verbatim disclaimer block required by the site's style guide. Takes
+   * precedence over `requireDisclaimer` when non-empty.
+   */
+  requiredDisclaimer?: string | null;
+}
+
+function normalizeForExactMatch(text: string): string {
+  return stripMarkdown(text).replace(/\s+/g, ' ').trim();
 }
 
 const VERIFY_MARKER_RE = /\[VERIFY(?::[^\]]*)?\]/gi;
@@ -714,7 +723,27 @@ export function scoreArticleSeo(input: ScoreArticleSeoInput): SeoReport {
     ),
   });
 
-  if (input.requireDisclaimer) {
+  const exactDisclaimer = input.requiredDisclaimer?.trim();
+  if (exactDisclaimer) {
+    const normalizedBody = normalizeForExactMatch(md);
+    const normalizedExpected = normalizeForExactMatch(exactDisclaimer);
+    const hasExactDisclaimer =
+      normalizedExpected.length > 0 && normalizedBody.includes(normalizedExpected);
+    checks.push({
+      id: 'disclaimer-present',
+      label: 'Required disclaimer',
+      category: 'readability',
+      weight: 1,
+      critical: true,
+      ...band(
+        hasExactDisclaimer,
+        false,
+        'Includes the exact required site disclaimer.',
+        '',
+        'Include the site’s exact required disclaimer block verbatim.',
+      ),
+    });
+  } else if (input.requireDisclaimer) {
     const hasDisclaimer =
       /\b(?:disclaimer|not financial advice|not legal advice|not medical advice|for informational purposes only|educational purposes only|consult a (?:qualified|licensed|certified))\b/i.test(
         plain,
