@@ -94,7 +94,6 @@ export function InlineImagesCard({
                     <ActionForm
                       action={uploadArticleInlineImageAction}
                       submitLabel={src ? 'Replace image' : 'Upload image'}
-                      encType="multipart/form-data"
                     >
                       <input type="hidden" name="articleId" value={articleId} />
                       <input type="hidden" name="imageId" value={image.id} />

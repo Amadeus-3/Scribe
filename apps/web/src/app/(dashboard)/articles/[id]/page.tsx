@@ -63,7 +63,26 @@ export default async function ArticleDetailPage({ params }: { params: Promise<{ 
   const publishable =
     article.status === 'PUBLISH_FAILED' ||
     (article.status === 'APPROVED' && !settledForVersion);
+  const canApproveNow =
+    canApprove &&
+    (article.status === 'PENDING_REVIEW' || article.status === 'CHANGES_REQUESTED');
+  const canRequestChangesNow = canRequestChanges && article.status === 'PENDING_REVIEW';
+  const canRejectNow =
+    canReject &&
+    article.status !== 'DRAFTING' &&
+    article.status !== 'DRAFTED' &&
+    article.status !== 'QA_PASSED' &&
+    article.status !== 'PUBLISHING' &&
+    article.status !== 'PUBLISHED' &&
+    article.status !== 'REJECTED' &&
+    article.status !== 'ARCHIVED';
+  const canPublishNow = canPublish && publishable;
   const approveLabel = canPublish ? 'Approve & publish' : 'Approve';
+  const publishLabel = hasPublished
+    ? 'Republish (update live post)'
+    : article.status === 'PUBLISH_FAILED'
+      ? 'Retry publish'
+      : 'Publish';
   const imageSrc =
     article.imageMimeType && article.imageDataBase64
       ? `data:${article.imageMimeType};base64,${article.imageDataBase64}`
@@ -173,12 +192,17 @@ export default async function ArticleDetailPage({ params }: { params: Promise<{ 
             }
           >
             <div className="grid gap-3">
-              {canApprove ? (
+              {canApproveNow ? (
                 <ActionForm action={approveArticleAction} submitLabel={approveLabel}>
                   <input type="hidden" name="id" value={article.id} />
                 </ActionForm>
               ) : null}
-              {canRequestChanges ? (
+              {canPublishNow ? (
+                <ActionForm action={publishArticleAction} submitLabel={publishLabel}>
+                  <input type="hidden" name="id" value={article.id} />
+                </ActionForm>
+              ) : null}
+              {canRequestChangesNow ? (
                 <ActionForm
                   action={requestArticleChangesAction}
                   submitLabel="Request changes"
@@ -190,13 +214,22 @@ export default async function ArticleDetailPage({ params }: { params: Promise<{ 
                   </Field>
                 </ActionForm>
               ) : null}
-              {canReject ? (
+              {canRejectNow ? (
                 <ActionForm action={rejectArticleAction} submitLabel="Reject" submitVariant="danger">
                   <input type="hidden" name="id" value={article.id} />
                   <Field label="Reason" name="reason" hint="Optional">
                     <textarea id="reason" name="reason" rows={3} className={inputClass} />
                   </Field>
                 </ActionForm>
+              ) : null}
+              {!canApproveNow && !canPublishNow && !canRequestChangesNow && !canRejectNow ? (
+                <p className="text-sm text-muted">
+                  {article.status === 'PUBLISHING'
+                    ? 'Publishing in progress.'
+                    : article.status === 'PUBLISHED'
+                      ? 'This article has been published.'
+                      : 'No review actions available in this status.'}
+                </p>
               ) : null}
             </div>
           </Card>
@@ -330,16 +363,10 @@ export default async function ArticleDetailPage({ params }: { params: Promise<{ 
                 </div>
               ) : null}
             </dl>
-            {canPublish && publishable ? (
+            {canPublishNow ? (
               <ActionForm
                 action={publishArticleAction}
-                submitLabel={
-                  hasPublished
-                    ? 'Republish (update live post)'
-                    : article.status === 'PUBLISH_FAILED'
-                      ? 'Retry publish'
-                      : 'Publish'
-                }
+                submitLabel={publishLabel}
                 className="mt-3 border-t border-border pt-3"
               >
                 <input type="hidden" name="id" value={article.id} />
@@ -379,7 +406,6 @@ export default async function ArticleDetailPage({ params }: { params: Promise<{ 
                 action={uploadArticleImageAction}
                 submitLabel={imageSrc ? 'Replace image' : 'Upload image'}
                 className="mt-3 border-t border-border pt-3"
-                encType="multipart/form-data"
               >
                 <input type="hidden" name="id" value={article.id} />
                 <Field

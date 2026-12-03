@@ -17,18 +17,16 @@ export function ActionForm({
   submitLabel = 'Save',
   submitVariant = 'primary',
   className,
-  encType,
 }: {
   action: (prev: FormState, fd: FormData) => Promise<FormState>;
   children: ReactNode;
   submitLabel?: string;
   submitVariant?: 'primary' | 'secondary' | 'ghost' | 'danger';
   className?: string;
-  encType?: 'multipart/form-data';
 }) {
   const [state, formAction, pending] = useActionState(action, initial);
   return (
-    <form action={formAction} className={className} encType={encType}>
+    <form action={formAction} className={className}>
       <div className="grid gap-3">{children}</div>
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <button
