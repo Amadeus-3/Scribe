@@ -54,6 +54,15 @@ export const REDACT_PATHS: string[] = [
   '*.credentialsEnc',
   'cmsCredentialsEnc',
   '*.cmsCredentialsEnc',
+  // MCP & OAuth secrets
+  'mcpToken',
+  '*.mcpToken',
+  'access_token',
+  '*.access_token',
+  'code_verifier',
+  '*.code_verifier',
+  'client_secret',
+  '*.client_secret',
   // Service-account key material
   'private_key',
   '*.private_key',
@@ -70,18 +79,21 @@ export interface CreateLoggerOptions {
 
 export function createLogger(opts: CreateLoggerOptions = {}): Logger {
   const isDev = process.env.NODE_ENV === 'development';
+  const forceStderr = process.env.SCRIBE_LOG_STDERR === '1';
   const level =
     opts.level ??
     process.env.LOG_LEVEL ??
     (process.env.NODE_ENV === 'production' ? 'info' : 'debug');
+
+  const destination = opts.destination ?? (forceStderr ? pino.destination(2) : undefined);
 
   const options: LoggerOptions = {
     level,
     base: opts.service ? { service: opts.service } : undefined,
     redact: { paths: REDACT_PATHS, censor: '[REDACTED]' },
     // Pretty output only in interactive dev, and never when piping to a custom
-    // destination (transports and explicit destinations are mutually exclusive).
-    ...(isDev && !opts.destination
+    // destination or stderr (MCP stdio reserves stdout strictly for JSON-RPC).
+    ...(isDev && !destination
       ? {
           transport: {
             target: 'pino-pretty',
@@ -91,7 +103,7 @@ export function createLogger(opts: CreateLoggerOptions = {}): Logger {
       : {}),
   };
 
-  return opts.destination ? pino(options, opts.destination) : pino(options);
+  return destination ? pino(options, destination) : pino(options);
 }
 
 /** Default application logger. */

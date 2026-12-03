@@ -7,6 +7,7 @@ import {
   getStyleGuide,
   listKeywords,
   listSiteArticles,
+  listSitePosts,
   can,
 } from '@scribe/core';
 import { requireActor } from '@/lib/session';
@@ -36,6 +37,7 @@ import {
   discoverKeywordsAction,
   generateFromKeywordAction,
   setSiteStatusAction,
+  syncSitePostsAction,
 } from '@/server/actions';
 import { GenerateKeywordButton } from '@/components/generate-keyword-button';
 
@@ -45,10 +47,11 @@ export default async function SiteDetailPage({ params }: { params: Promise<{ id:
   const site = await getSite(prisma, actor, id);
   if (!site) notFound();
 
-  const [guide, keywords, articles] = await Promise.all([
+  const [guide, keywords, articles, sitePosts] = await Promise.all([
     getStyleGuide(prisma, actor, id),
     listKeywords(prisma, actor, id),
     listSiteArticles(prisma, actor, id),
+    listSitePosts(prisma, actor, id),
   ]);
 
   const canEdit = can(actor.role, 'site.update');
@@ -775,6 +778,49 @@ export default async function SiteDetailPage({ params }: { params: Promise<{ id:
               ))
             )}
           </ul>
+        </Card>
+
+        <Card
+          title="Existing live posts (internal link pool)"
+          description="Synced posts from Strapi or your sitemap. Offered as valid internal-link targets and used to avoid topic overlap."
+        >
+          {canEdit ? (
+            <ActionForm action={syncSitePostsAction} submitLabel="Sync existing posts">
+              <input type="hidden" name="siteId" value={site.id} />
+              <Field label="Source" name="source" hint="Auto uses Strapi when configured, otherwise /sitemap.xml.">
+                <select id="sync-posts-source" name="source" defaultValue="auto" className={inputClass}>
+                  <option value="auto">Auto (Strapi or sitemap)</option>
+                  <option value="strapi">Strapi CMS</option>
+                  <option value="sitemap">Public sitemap.xml</option>
+                </select>
+              </Field>
+            </ActionForm>
+          ) : null}
+          <div className="mt-3 text-xs text-muted">
+            {sitePosts.length === 0 ? (
+              <p>No live posts synced yet.</p>
+            ) : (
+              <ul className="grid gap-1.5">
+                {sitePosts.slice(0, 10).map((post) => (
+                  <li
+                    key={post.id}
+                    className="flex items-center justify-between gap-2 border-t border-border py-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate font-medium text-fg">{post.title}</div>
+                      <div className="truncate text-[11px] text-muted">{post.url}</div>
+                    </div>
+                    <Badge tone="muted">{post.source}</Badge>
+                  </li>
+                ))}
+                {sitePosts.length > 10 ? (
+                  <li className="pt-1 text-[11px] text-muted">
+                    Showing 10 of {sitePosts.length} synced posts.
+                  </li>
+                ) : null}
+              </ul>
+            )}
+          </div>
         </Card>
 
         {canDelete ? (

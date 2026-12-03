@@ -320,3 +320,59 @@ describe('parseSeoReport', () => {
     expect(parseSeoReport(JSON.parse(JSON.stringify(report)))).toEqual(report);
   });
 });
+
+describe('scoreArticleSeo — MCP safety and quality checks', () => {
+  it('flags invented internal links as a critical failure and excludes them from internal-links credit', () => {
+    const base = goodArticle();
+    const report = scoreArticleSeo({
+      ...base,
+      contentMarkdown: base.contentMarkdown.replace(
+        '/guides/pour-over',
+        'https://coffee.example.com/guides/made-up-post',
+      ),
+      siteUrl: 'https://coffee.example.com',
+      allowedInternalUrls: ['https://coffee.example.com/guides/real-post'],
+      internalLinkCandidates: 1,
+    });
+
+    const validCheck = find(report, 'valid-internal-links');
+    expect(validCheck.status).toBe('fail');
+    expect(validCheck.critical).toBe(true);
+    expect(validCheck.detail).toContain('made-up-post');
+    expect(find(report, 'internal-links').status).toBe('warn');
+    expect(report.verdict).toBe('fail');
+  });
+
+  it('warns on unresolved [VERIFY] markers and undated quantitative figures', () => {
+    const base = goodArticle();
+    const report = scoreArticleSeo({
+      ...base,
+      contentMarkdown: `${base.contentMarkdown}\n\nAverage savings rates sit at 4.5% [VERIFY: FDIC current rate].`,
+    });
+
+    expect(find(report, 'unresolved-verify-markers').status).toBe('warn');
+    expect(find(report, 'dated-figures').status).toBe('warn');
+
+    const datedReport = scoreArticleSeo({
+      ...base,
+      contentMarkdown: `${base.contentMarkdown}\n\nAverage savings rates sit at 4.5% as of November 2026.`,
+    });
+    expect(find(datedReport, 'dated-figures').status).toBe('pass');
+    expect(find(datedReport, 'unresolved-verify-markers').status).toBe('pass');
+  });
+
+  it('requires a disclaimer when requireDisclaimer is enabled', () => {
+    const base = goodArticle();
+    const missing = scoreArticleSeo({ ...base, requireDisclaimer: true });
+    expect(find(missing, 'disclaimer-present').status).toBe('fail');
+    expect(find(missing, 'disclaimer-present').critical).toBe(true);
+    expect(missing.verdict).toBe('fail');
+
+    const present = scoreArticleSeo({
+      ...base,
+      requireDisclaimer: true,
+      contentMarkdown: `${base.contentMarkdown}\n\n*Disclaimer: This article is for informational purposes only and is not financial advice.*`,
+    });
+    expect(find(present, 'disclaimer-present').status).toBe('pass');
+  });
+});

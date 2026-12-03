@@ -1,9 +1,12 @@
 import {
+  ArticleApprovalBlockedError,
   AuthorizationError,
   AuthFlowError,
   BudgetExceededError,
   EmailConfigError,
   EmailSendError,
+  McpAuthError,
+  SitePostsSyncError,
   UserManagementError,
   logger,
 } from '@scribe/core';
@@ -26,7 +29,10 @@ export function toState(action: string, e: unknown): FormState {
   if (
     e instanceof UserManagementError ||
     e instanceof EmailConfigError ||
-    e instanceof AuthFlowError
+    e instanceof AuthFlowError ||
+    e instanceof McpAuthError ||
+    e instanceof ArticleApprovalBlockedError ||
+    e instanceof SitePostsSyncError
   ) {
     return { ok: false, error: e.message };
   }

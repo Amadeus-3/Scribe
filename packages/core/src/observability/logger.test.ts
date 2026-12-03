@@ -15,6 +15,14 @@ describe('logger redaction', () => {
       '*.cmsCredentialsEnc',
       'password',
       '*.password',
+      'mcpToken',
+      '*.mcpToken',
+      'access_token',
+      '*.access_token',
+      'code_verifier',
+      '*.code_verifier',
+      'client_secret',
+      '*.client_secret',
     ]) {
       expect(REDACT_PATHS).toContain(path);
     }

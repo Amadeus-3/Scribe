@@ -1,25 +1,37 @@
 import { Buffer } from 'node:buffer';
 import type { Article, ArticleImage, Prisma, PrismaClient, PublishRecord } from '@prisma/client';
+import { z } from 'zod';
 import { authorize, type Actor } from '../auth/authorize';
+import { isMcpActor } from '../auth/mcp-actor';
 import { auditActorFields, isSystemActor } from '../auth/system-actor';
 import {
   assertHumanPublishActor,
   type PublishActorClaim,
   type PublishOrigin,
 } from '../auth/human-actor';
-import { transitionArticle } from '../domain/article-transitions';
+import {
+  actorClassOf,
+  findTransitionRule,
+  transitionArticle,
+} from '../domain/article-transitions';
 import { type ArticleApprovedData } from '../pipeline/events';
 import { recordAudit } from '../audit/audit-log';
 import { logger } from '../observability/logger';
 import { decryptSecret } from '../crypto/encryption';
 import { getSettings } from '../domain/settings';
 import { parseKeywordSeedList } from '../domain/keyword';
-import { buildArticleUrl, stripDisallowedInternalLinks } from '../domain/internal-links';
+import {
+  buildArticleUrl,
+  findDisallowedInternalLinks,
+  stripDisallowedInternalLinks,
+} from '../domain/internal-links';
 import { CmsCredentialsSchema, type CmsCredentials } from '../domain/site';
 import {
   draftArticleWithOpenRouter,
   classifyArticleTaxonomyWithOpenRouter,
   suggestInlineImagesWithOpenRouter,
+  DraftInlineImageSchema,
+  SEO_DRAFTING_RULES,
   type DraftArticle,
 } from '../ai/article-drafter';
 import { generateGeminiImage } from '../ai/gemini-image';
@@ -32,8 +44,9 @@ import {
 } from '../cost/usage';
 import { publishToStrapi, StrapiPublishError } from '../cms/strapi-publisher';
 import { fetchStrapiCollection, resolveDocumentIdsBySlug } from '../cms/strapi-taxonomy';
-import { scoreArticleSeo } from '../seo/seo-score';
+import { findUnresolvedVerifyMarkers, scoreArticleSeo } from '../seo/seo-score';
 import { parseSeoReport, type SeoReport } from '../seo/seo-report';
+import { claimNextKeyword, reclaimStaleKeywords } from './pipeline-service';
 
 export interface ArticleDTO {
   id: string;
@@ -143,6 +156,30 @@ export class ArticlePublishError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'ArticlePublishError';
+  }
+}
+
+export class ArticleApprovalBlockedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ArticleApprovalBlockedError';
+  }
+}
+
+export class DraftQualityGateError extends Error {
+  readonly seoReport: SeoReport;
+  readonly criticalFailures: string[];
+
+  constructor(seoReport: SeoReport) {
+    const failed = seoReport.checks
+      .filter((c) => c.critical && c.status === 'fail')
+      .map((c) => `${c.label}: ${c.detail}`);
+    super(
+      `Draft failed ${failed.length} critical SEO check(s): ${failed.join(' | ')}. Fix them or pass overrideReason.`,
+    );
+    this.name = 'DraftQualityGateError';
+    this.seoReport = seoReport;
+    this.criticalFailures = failed;
   }
 }
 
@@ -327,10 +364,27 @@ function coerceBannedPhrases(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((p): p is string => typeof p === 'string') : [];
 }
 
+function styleGuideRequiresDisclaimer(
+  styleGuide?: {
+    systemPrompt?: string | null;
+    formattingRules?: string | null;
+    seoGuidance?: string | null;
+  } | null,
+): boolean {
+  if (!styleGuide) return false;
+  const combined = [
+    styleGuide.systemPrompt,
+    styleGuide.formattingRules,
+    styleGuide.seoGuidance,
+  ]
+    .filter(Boolean)
+    .join('\n');
+  return /\bdisclaimer\b/i.test(combined);
+}
+
 /**
- * Score an article's on-page SEO deterministically. Advisory only — the result
- * is stored on the article for the reviewer but never changes its status or the
- * human approval gate (Spec §10.1).
+ * Score an article's on-page SEO deterministically. Advisory only in the
+ * dashboard — never changes an article's status or the human approval gate (Spec §10.1).
  */
 function buildSeoReport(args: {
   title: string | null;
@@ -345,6 +399,10 @@ function buildSeoReport(args: {
   internalLinkCandidates?: number;
   /** Site public base URL — lets the scorer tell same-host internal links from external citations. */
   siteUrl?: string;
+  /** Allowlisted internal URLs — flags invented same-host links as critical failures. */
+  allowedInternalUrls?: string[];
+  /** Whether the site's style guide requires a disclaimer block. */
+  requireDisclaimer?: boolean;
 }): SeoReport {
   return scoreArticleSeo({
     title: args.title ?? '',
@@ -357,36 +415,73 @@ function buildSeoReport(args: {
     inlineImageCount: args.inlineImageCount,
     internalLinkCandidates: args.internalLinkCandidates,
     siteUrl: args.siteUrl,
+    allowedInternalUrls: args.allowedInternalUrls,
+    requireDisclaimer: args.requireDisclaimer,
   });
 }
 
+function canonicalLinkKey(url: string): string {
+  return url.replace(/\/+$/, '').toLowerCase();
+}
+
 /**
- * The site's existing published posts a draft may link to, with correct public
- * URLs ({baseUrl}{articlePathPrefix}/{slug}). Excludes the article being
- * (re)generated so it never links to itself. These are the ONLY valid internal
- * link targets — the model is given this list and any other internal link the
- * output contains is stripped (see stripDisallowedInternalLinks).
+ * The site's existing published posts (both Scribe-published articles and synced
+ * `SitePost` rows from Strapi/sitemap) that a draft may link to. Excludes the
+ * article being edited/regenerated so it never links to itself.
  */
 async function listInternalLinkTargets(
   db: PrismaClient,
   site: { id: string; baseUrl: string; articlePathPrefix: string | null },
   excludeArticleId?: string,
 ): Promise<Array<{ title: string; url: string }>> {
-  const posts = await db.article.findMany({
-    where: {
-      siteId: site.id,
-      status: 'PUBLISHED',
-      slug: { not: null },
-      ...(excludeArticleId ? { id: { not: excludeArticleId } } : {}),
-    },
-    select: { title: true, slug: true },
-    orderBy: { updatedAt: 'desc' },
-    take: 50,
-  });
-  return posts.flatMap((post) => {
+  const [posts, syncedPosts, excludedArticle] = await Promise.all([
+    db.article.findMany({
+      where: {
+        siteId: site.id,
+        status: 'PUBLISHED',
+        slug: { not: null },
+        ...(excludeArticleId ? { id: { not: excludeArticleId } } : {}),
+      },
+      select: { title: true, slug: true },
+      orderBy: { updatedAt: 'desc' },
+      take: 50,
+    }),
+    db.sitePost.findMany({
+      where: { siteId: site.id },
+      select: { title: true, url: true },
+      orderBy: [{ syncedAt: 'desc' }, { title: 'asc' }],
+      take: 200,
+    }),
+    excludeArticleId
+      ? db.article.findUnique({ where: { id: excludeArticleId }, select: { slug: true } })
+      : Promise.resolve(null),
+  ]);
+
+  const excludedUrl = excludedArticle?.slug
+    ? buildArticleUrl(site.baseUrl, site.articlePathPrefix, excludedArticle.slug)
+    : null;
+  const excludedKey = excludedUrl ? canonicalLinkKey(excludedUrl) : null;
+
+  const seen = new Set<string>();
+  const targets: Array<{ title: string; url: string }> = [];
+
+  for (const post of posts) {
     const url = post.slug ? buildArticleUrl(site.baseUrl, site.articlePathPrefix, post.slug) : null;
-    return url && post.title ? [{ title: post.title, url }] : [];
-  });
+    if (!url || !post.title) continue;
+    const key = canonicalLinkKey(url);
+    if (key === excludedKey || seen.has(key)) continue;
+    seen.add(key);
+    targets.push({ title: post.title, url });
+  }
+
+  for (const synced of syncedPosts) {
+    const key = canonicalLinkKey(synced.url);
+    if (key === excludedKey || seen.has(key)) continue;
+    seen.add(key);
+    targets.push({ title: synced.title, url: synced.url });
+  }
+
+  return targets;
 }
 
 async function createDraftRecords(
@@ -1283,8 +1378,19 @@ export async function approveArticle(
   options: { emit?: ArticleApprovedEmitter } = {},
 ): Promise<ApproveArticleResult> {
   authorize(actor, 'article.approve');
-  if (isSystemActor(actor)) {
+  if (isSystemActor(actor) || isMcpActor(actor)) {
     throw new Error('Approval requires an authenticated human reviewer.');
+  }
+
+  const existing = await db.article.findUnique({
+    where: { id },
+    select: { contentMarkdown: true },
+  });
+  const unresolvedMarkers = findUnresolvedVerifyMarkers(existing?.contentMarkdown ?? '');
+  if (unresolvedMarkers.length > 0) {
+    throw new ArticleApprovalBlockedError(
+      `Resolve ${unresolvedMarkers.length} [VERIFY] marker(s) before approving: ${unresolvedMarkers.slice(0, 3).join(', ')}.`,
+    );
   }
 
   const { article, reviewId } = await recordReviewDecision(
@@ -1347,6 +1453,10 @@ async function publishPreconditionFailure(db: PrismaClient, id: string): Promise
   if (!article.title?.trim()) return 'Add an article title before publishing.';
   if (!article.contentMarkdown?.trim() && !article.contentHtml?.trim()) {
     return 'Add article content before publishing.';
+  }
+  const unresolvedMarkers = findUnresolvedVerifyMarkers(article.contentMarkdown ?? '');
+  if (unresolvedMarkers.length > 0) {
+    return `Resolve ${unresolvedMarkers.length} [VERIFY] marker(s) before publishing.`;
   }
   try {
     const credentials = parseStoredCmsCredentials(article.site.cmsType, article.site.cmsCredentialsEnc);
@@ -1808,4 +1918,885 @@ export async function generateArticleInlineImage(
   });
 
   return toArticleImageDTO(updated);
+}
+
+// ── External / MCP drafting ───────────────────────────────────────────────────
+
+export const ArticleWritingBriefInputSchema = z.object({
+  siteId: z.string().min(1).optional(),
+  keywordId: z.string().min(1).optional(),
+  keyword: z.string().trim().optional(),
+  pickNextQueued: z.boolean().optional(),
+  claim: z.boolean().optional(),
+  articleId: z.string().min(1).optional(),
+});
+
+export interface ArticleWritingBriefDTO {
+  seoDraftingRules: string;
+  site: {
+    id: string;
+    name: string;
+    baseUrl: string;
+    articlePathPrefix: string | null;
+    cmsType: string;
+  };
+  styleGuide: {
+    systemPrompt: string;
+    businessContext: string | null;
+    audienceNotes: string | null;
+    seoGuidance: string | null;
+    imagePromptInstructions: string | null;
+    toneNotes: string | null;
+    formattingRules: string | null;
+    readingLevel: string | null;
+    bannedPhrases: string[];
+    topicPillars: string[];
+    topicClusters: string[];
+    excludedTopics: string[];
+    geo: string | null;
+  } | null;
+  keyword: {
+    id: string | null;
+    term: string;
+    intent: string | null;
+    searchVolume: number | null;
+    difficulty: number | null;
+    claimed: boolean;
+  } | null;
+  internalLinks: Array<{ title: string; url: string }>;
+  liveSitePosts: Array<{
+    title: string;
+    slug: string | null;
+    url: string;
+    source: string;
+  }>;
+  taxonomy: SiteTaxonomyDTO | null;
+  recentArticles: Array<{
+    id: string;
+    title: string | null;
+    slug: string | null;
+    status: Article['status'];
+    keyword: string | null;
+  }>;
+  existingArticle: {
+    id: string;
+    status: Article['status'];
+    title: string | null;
+    slug: string | null;
+    metaDescription: string | null;
+    imagePrompt: string | null;
+    contentMarkdown: string | null;
+    categorySlug: string | null;
+    tagSlugs: string[];
+    currentVersion: number;
+    seoIssues: string[];
+    inlineImages: Array<{
+      id: string;
+      position: number;
+      placement: string | null;
+      alt: string | null;
+      aspectRatio: string | null;
+      prompt: string;
+      hasImageData: boolean;
+    }>;
+    recentReviews: Array<{
+      decision: string;
+      reason: string | null;
+      createdAt: Date;
+    }>;
+  } | null;
+}
+
+export const SubmitExternalArticleDraftSchema = z.object({
+  siteId: z.string().min(1, 'siteId is required.'),
+  keywordId: z.string().min(1).optional(),
+  keyword: z.string().trim().optional(),
+  title: z.string().trim().min(1, 'Title is required.').max(300),
+  slug: z.string().trim().min(1, 'Slug is required.').max(160),
+  metaDescription: z.string().trim().min(1, 'Meta description is required.').max(300),
+  contentMarkdown: z.string().trim().min(200, 'Article content must be at least 200 characters.'),
+  imagePrompt: z.string().trim().optional(),
+  inlineImages: z.array(DraftInlineImageSchema).max(10).default([]),
+  categorySlug: z.string().trim().nullable().optional(),
+  tagSlugs: z.array(z.string().trim().min(1)).max(20).default([]),
+  model: z.string().trim().min(1).max(120).default('mcp-external'),
+  overrideReason: z.string().trim().min(5).max(500).optional(),
+});
+
+export const UpdateExternalArticleDraftSchema = z.object({
+  title: z.string().trim().min(1, 'Title is required.').max(300),
+  slug: z.string().trim().min(1).max(160).optional(),
+  metaDescription: z.string().trim().min(1).max(300).optional(),
+  imagePrompt: z.string().trim().optional(),
+  contentMarkdown: z.string().trim().min(200, 'Article content must be at least 200 characters.'),
+  categorySlug: z.string().trim().nullable().optional(),
+  tagSlugs: z.array(z.string().trim().min(1)).max(20).optional(),
+  inlineImages: z.array(DraftInlineImageSchema).max(10).optional(),
+  revisionNote: z.string().trim().max(240).optional(),
+  model: z.string().trim().min(1).max(120).optional(),
+  allowReopenPublished: z.boolean().default(false),
+});
+
+export interface ExternalDraftResult {
+  article: ArticleDTO;
+  seoReport: SeoReport;
+  linksStripped: boolean;
+}
+
+function coerceStringArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+}
+
+/**
+ * Assemble everything an external MCP client (Claude, ChatGPT) needs to write
+ * or revise a people-first, brand-consistent SEO article for a site.
+ */
+export async function getArticleWritingBrief(
+  db: PrismaClient,
+  actor: Actor,
+  rawInput: unknown,
+): Promise<ArticleWritingBriefDTO> {
+  authorize(actor, 'site.read');
+  authorize(actor, 'styleGuide.read');
+  authorize(actor, 'keyword.read');
+  authorize(actor, 'article.read');
+
+  const input = ArticleWritingBriefInputSchema.parse(rawInput);
+
+  let existingArticleRow:
+    | (Article & {
+        keyword: {
+          id: string;
+          term: string;
+          intent: string | null;
+          searchVolume: number | null;
+          difficulty: number | null;
+        };
+        images: Array<{
+          id: string;
+          position: number;
+          placement: string | null;
+          alt: string | null;
+          aspectRatio: string | null;
+          prompt: string;
+          dataBase64: string | null;
+        }>;
+        reviews: Array<{
+          decision: string;
+          reason: string | null;
+          createdAt: Date;
+        }>;
+      })
+    | null = null;
+
+  if (input.articleId) {
+    existingArticleRow = await db.article.findUnique({
+      where: { id: input.articleId },
+      include: {
+        keyword: {
+          select: { id: true, term: true, intent: true, searchVolume: true, difficulty: true },
+        },
+        images: {
+          orderBy: { position: 'asc' },
+          select: {
+            id: true,
+            position: true,
+            placement: true,
+            alt: true,
+            aspectRatio: true,
+            prompt: true,
+            dataBase64: true,
+          },
+        },
+        reviews: {
+          orderBy: { createdAt: 'desc' },
+          take: 5,
+          select: { decision: true, reason: true, createdAt: true },
+        },
+      },
+    });
+    if (!existingArticleRow) {
+      throw new Error('Article not found.');
+    }
+  }
+
+  const targetSiteId = existingArticleRow?.siteId ?? input.siteId;
+  if (!targetSiteId) {
+    throw new Error('Provide either siteId or articleId.');
+  }
+
+  const site = await db.site.findUnique({
+    where: { id: targetSiteId },
+    include: { styleGuide: true },
+  });
+  if (!site) {
+    throw new Error('Site not found.');
+  }
+
+  let resolvedKeyword: ArticleWritingBriefDTO['keyword'] = null;
+  if (existingArticleRow) {
+    resolvedKeyword = {
+      id: existingArticleRow.keyword.id,
+      term: existingArticleRow.keyword.term,
+      intent: existingArticleRow.keyword.intent,
+      searchVolume: existingArticleRow.keyword.searchVolume,
+      difficulty: existingArticleRow.keyword.difficulty,
+      claimed: false,
+    };
+  } else {
+    if (input.claim) {
+      authorize(actor, 'article.create');
+      await reclaimStaleKeywords(db, 120);
+    }
+
+    if (input.keywordId) {
+      const kw = await db.keyword.findUnique({ where: { id: input.keywordId } });
+      if (!kw) {
+        throw new Error('Keyword not found.');
+      }
+      if (kw.siteId !== site.id) {
+        throw new Error('Keyword does not belong to this site.');
+      }
+      let claimed = false;
+      if (input.claim) {
+        if (kw.status !== 'QUEUED') {
+          throw new Error(`Keyword "${kw.term}" cannot be claimed (status: ${kw.status}).`);
+        }
+        const claimRes = await db.keyword.updateMany({
+          where: { id: kw.id, status: 'QUEUED', article: { is: null } },
+          data: { status: 'IN_PROGRESS', claimedAt: new Date() },
+        });
+        if (claimRes.count !== 1) {
+          throw new Error(`Keyword "${kw.term}" was claimed by another session or already has an article.`);
+        }
+        claimed = true;
+      }
+      resolvedKeyword = {
+        id: kw.id,
+        term: kw.term,
+        intent: kw.intent,
+        searchVolume: kw.searchVolume,
+        difficulty: kw.difficulty,
+        claimed,
+      };
+    } else if (input.keyword) {
+      const term = parseKeywordSeedList(input.keyword)[0];
+      if (term) {
+        resolvedKeyword = {
+          id: null,
+          term,
+          intent: null,
+          searchVolume: null,
+          difficulty: null,
+          claimed: false,
+        };
+      }
+    } else if (input.pickNextQueued) {
+      if (input.claim) {
+        const claimedKw = await claimNextKeyword(db, site.id);
+        if (claimedKw) {
+          const fullKw = await db.keyword.findUnique({ where: { id: claimedKw.id } });
+          resolvedKeyword = {
+            id: claimedKw.id,
+            term: claimedKw.term,
+            intent: fullKw?.intent ?? null,
+            searchVolume: fullKw?.searchVolume ?? null,
+            difficulty: fullKw?.difficulty ?? null,
+            claimed: true,
+          };
+        }
+      } else {
+        const nextQueued = await db.keyword.findFirst({
+          where: { siteId: site.id, status: 'QUEUED', article: { is: null } },
+          orderBy: [{ priority: 'desc' }, { discoveryScore: 'desc' }, { sourcedAt: 'asc' }],
+        });
+        if (nextQueued) {
+          resolvedKeyword = {
+            id: nextQueued.id,
+            term: nextQueued.term,
+            intent: nextQueued.intent,
+            searchVolume: nextQueued.searchVolume,
+            difficulty: nextQueued.difficulty,
+            claimed: false,
+          };
+        }
+      }
+    }
+  }
+
+  const [internalLinks, liveSitePostsRows, recentArticlesRows] = await Promise.all([
+    listInternalLinkTargets(db, site, existingArticleRow?.id),
+    db.sitePost.findMany({
+      where: { siteId: site.id },
+      orderBy: [{ syncedAt: 'desc' }, { title: 'asc' }],
+      take: 100,
+      select: { title: true, slug: true, url: true, source: true },
+    }),
+    db.article.findMany({
+      where: { siteId: site.id },
+      orderBy: { createdAt: 'desc' },
+      take: 30,
+      select: {
+        id: true,
+        title: true,
+        slug: true,
+        status: true,
+        keyword: { select: { term: true } },
+      },
+    }),
+  ]);
+
+  let taxonomy: SiteTaxonomyDTO | null = null;
+  try {
+    taxonomy = await listSiteTaxonomy(db, actor, site.id);
+  } catch {
+    taxonomy = null;
+  }
+
+  const requireDisclaimer = styleGuideRequiresDisclaimer(site.styleGuide);
+  const allowedInternalUrls = internalLinks.map((link) => link.url);
+
+  let existingArticle: ArticleWritingBriefDTO['existingArticle'] = null;
+  if (existingArticleRow) {
+    const storedReport = parseSeoReport(existingArticleRow.qaReport);
+    const report =
+      storedReport ??
+      buildSeoReport({
+        title: existingArticleRow.title,
+        slug: existingArticleRow.slug,
+        metaDescription: existingArticleRow.metaDescription,
+        contentMarkdown: existingArticleRow.contentMarkdown,
+        imagePrompt: existingArticleRow.imagePrompt,
+        keyword: existingArticleRow.keyword.term,
+        bannedPhrases: coerceBannedPhrases(site.styleGuide?.bannedPhrases),
+        inlineImageCount: existingArticleRow.images.length,
+        internalLinkCandidates: internalLinks.length,
+        siteUrl: site.baseUrl,
+        allowedInternalUrls,
+        requireDisclaimer,
+      });
+
+    existingArticle = {
+      id: existingArticleRow.id,
+      status: existingArticleRow.status,
+      title: existingArticleRow.title,
+      slug: existingArticleRow.slug,
+      metaDescription: existingArticleRow.metaDescription,
+      imagePrompt: existingArticleRow.imagePrompt,
+      contentMarkdown: existingArticleRow.contentMarkdown,
+      categorySlug: existingArticleRow.categorySlug,
+      tagSlugs: existingArticleRow.tagSlugs,
+      currentVersion: existingArticleRow.currentVersion,
+      seoIssues: report.checks
+        .filter((check) => check.status !== 'pass')
+        .map((check) => `${check.label}: ${check.detail}`),
+      inlineImages: existingArticleRow.images.map((img) => ({
+        id: img.id,
+        position: img.position,
+        placement: img.placement,
+        alt: img.alt,
+        aspectRatio: img.aspectRatio,
+        prompt: img.prompt,
+        hasImageData: Boolean(img.dataBase64),
+      })),
+      recentReviews: existingArticleRow.reviews,
+    };
+  }
+
+  return {
+    seoDraftingRules: SEO_DRAFTING_RULES,
+    site: {
+      id: site.id,
+      name: site.name,
+      baseUrl: site.baseUrl,
+      articlePathPrefix: site.articlePathPrefix,
+      cmsType: site.cmsType,
+    },
+    styleGuide: site.styleGuide
+      ? {
+          systemPrompt: site.styleGuide.systemPrompt,
+          businessContext: site.styleGuide.businessContext,
+          audienceNotes: site.styleGuide.audienceNotes,
+          seoGuidance: site.styleGuide.seoGuidance,
+          imagePromptInstructions: site.styleGuide.imagePromptInstructions,
+          toneNotes: site.styleGuide.toneNotes,
+          formattingRules: site.styleGuide.formattingRules,
+          readingLevel: site.styleGuide.readingLevel,
+          bannedPhrases: coerceStringArray(site.styleGuide.bannedPhrases),
+          topicPillars: coerceStringArray(site.styleGuide.topicPillars),
+          topicClusters: coerceStringArray(site.styleGuide.topicClusters),
+          excludedTopics: coerceStringArray(site.styleGuide.excludedTopics),
+          geo: site.styleGuide.geo,
+        }
+      : null,
+    keyword: resolvedKeyword,
+    internalLinks,
+    liveSitePosts: liveSitePostsRows,
+    taxonomy,
+    recentArticles: recentArticlesRows.map((row) => ({
+      id: row.id,
+      title: row.title,
+      slug: row.slug,
+      status: row.status,
+      keyword: row.keyword?.term ?? null,
+    })),
+    existingArticle,
+  };
+}
+
+/**
+ * Save a complete SEO article drafted externally (e.g. via Claude or ChatGPT
+ * over MCP). Always lands in `PENDING_REVIEW` with $0 OpenRouter cost — never
+ * auto-approves or publishes (Spec §10.1.1).
+ */
+export async function submitExternalArticleDraft(
+  db: PrismaClient,
+  actor: Actor,
+  rawInput: unknown,
+): Promise<ExternalDraftResult> {
+  authorize(actor, 'article.create');
+  const input = SubmitExternalArticleDraftSchema.parse(rawInput);
+
+  const claimedKeyword = input.keywordId
+    ? await db.keyword.findUnique({ where: { id: input.keywordId } })
+    : null;
+  if (input.keywordId) {
+    if (!claimedKeyword) {
+      throw new Error('Keyword not found.');
+    }
+    if (claimedKeyword.siteId !== input.siteId) {
+      throw new Error('Keyword does not belong to this site.');
+    }
+  }
+
+  const keyword = claimedKeyword?.term ?? parseKeywordSeedList(input.keyword ?? '')[0];
+  if (!keyword) {
+    throw new Error('Provide either keywordId or keyword.');
+  }
+
+  const [site, styleGuide] = await Promise.all([
+    db.site.findUnique({ where: { id: input.siteId } }),
+    db.styleGuide.findUnique({ where: { siteId: input.siteId } }),
+  ]);
+  if (!site) {
+    throw new Error('Site not found.');
+  }
+  if (!styleGuide) {
+    throw new Error('Create or suggest a style guide before submitting article drafts.');
+  }
+
+  let taxonomy: SiteTaxonomyDTO | null = null;
+  try {
+    taxonomy = await listSiteTaxonomy(db, actor, input.siteId);
+  } catch {
+    taxonomy = null;
+  }
+
+  const internalLinks = await listInternalLinkTargets(db, site);
+  const allowedInternalUrls = internalLinks.map((link) => link.url);
+  const requireDisclaimer = styleGuideRequiresDisclaimer(styleGuide);
+  const bannedPhrases = coerceBannedPhrases(styleGuide.bannedPhrases);
+
+  const normalizedSlug = normalizeSlug(input.slug);
+  if (!normalizedSlug) {
+    throw new Error('Slug must contain at least one letter or digit.');
+  }
+  const imagePrompt = input.imagePrompt?.trim() || null;
+
+  const preSaveReport = buildSeoReport({
+    title: input.title,
+    slug: normalizedSlug,
+    metaDescription: input.metaDescription,
+    contentMarkdown: input.contentMarkdown,
+    imagePrompt,
+    keyword,
+    bannedPhrases,
+    inlineImageCount: input.inlineImages.length,
+    internalLinkCandidates: internalLinks.length,
+    siteUrl: site.baseUrl,
+    allowedInternalUrls,
+    requireDisclaimer,
+  });
+
+  const criticalFailureIds = preSaveReport.checks
+    .filter((check) => check.critical && check.status === 'fail')
+    .map((check) => check.id);
+  if (criticalFailureIds.length > 0 && !input.overrideReason) {
+    throw new DraftQualityGateError(preSaveReport);
+  }
+
+  const cleanedMarkdown = stripDisallowedInternalLinks(input.contentMarkdown, {
+    siteBaseUrl: site.baseUrl,
+    allowedUrls: allowedInternalUrls,
+  });
+  const linksStripped = cleanedMarkdown !== input.contentMarkdown;
+
+  const taxonomySelection = taxonomy
+    ? {
+        categorySlug:
+          input.categorySlug && taxonomy.categories.some((c) => c.slug === input.categorySlug)
+            ? input.categorySlug
+            : null,
+        tagSlugs: input.tagSlugs.filter((slug) => taxonomy.tags.some((t) => t.slug === slug)),
+      }
+    : {
+        categorySlug: input.categorySlug?.trim() || null,
+        tagSlugs: input.tagSlugs.map((slug) => slug.trim()).filter(Boolean),
+      };
+
+  const seoReport = linksStripped
+    ? buildSeoReport({
+        title: input.title,
+        slug: normalizedSlug,
+        metaDescription: input.metaDescription,
+        contentMarkdown: cleanedMarkdown,
+        imagePrompt,
+        keyword,
+        bannedPhrases,
+        inlineImageCount: input.inlineImages.length,
+        internalLinkCandidates: internalLinks.length,
+        siteUrl: site.baseUrl,
+        allowedInternalUrls,
+        requireDisclaimer,
+      })
+    : preSaveReport;
+
+  const article = await db.$transaction(async (tx) => {
+    const keywordRow = claimedKeyword
+      ? await tx.keyword.update({
+          where: { id: claimedKeyword.id },
+          data: { status: 'DONE', claimedAt: null },
+        })
+      : await tx.keyword.upsert({
+          where: { siteId_term: { siteId: input.siteId, term: keyword } },
+          create: { siteId: input.siteId, term: keyword, status: 'DONE' },
+          update: { status: 'DONE', claimedAt: null },
+        });
+
+    const existingArticle = await tx.article.findUnique({ where: { keywordId: keywordRow.id } });
+    if (existingArticle) {
+      throw new Error(
+        `An article (${existingArticle.id}) already exists for keyword "${keyword}". Use update_article_draft instead.`,
+      );
+    }
+
+    const created = await tx.article.create({
+      data: {
+        siteId: input.siteId,
+        keywordId: keywordRow.id,
+        title: input.title,
+        slug: normalizedSlug,
+        metaDescription: input.metaDescription,
+        imagePrompt,
+        contentMarkdown: cleanedMarkdown,
+        contentHtml: renderBasicMarkdownToHtml(cleanedMarkdown),
+        status: 'PENDING_REVIEW',
+        wordCount: wordCount(cleanedMarkdown),
+        qaReport: seoReport as Prisma.InputJsonValue,
+        categorySlug: taxonomySelection.categorySlug,
+        tagSlugs: taxonomySelection.tagSlugs,
+        llmModel: input.model,
+        costUsd: 0,
+        currentVersion: 1,
+        autoGenerated: false,
+        revisions: {
+          create: {
+            version: 1,
+            contentMarkdown: cleanedMarkdown,
+            authorType: 'AI',
+            note: 'mcp external draft',
+          },
+        },
+        images: {
+          create: input.inlineImages.map((image, index) => ({
+            position: index,
+            placement: image.placement,
+            alt: image.alt,
+            prompt: image.prompt,
+            aspectRatio: image.aspectRatio,
+          })),
+        },
+      },
+      include: { keyword: true },
+    });
+
+    await recordAudit(tx, {
+      ...auditActorFields(actor),
+      action: 'article.draftedViaMcp',
+      entityType: 'Article',
+      entityId: created.id,
+      metadata: {
+        siteId: input.siteId,
+        keyword,
+        model: input.model,
+        source: 'mcp',
+        ...(input.overrideReason
+          ? { overrideReason: input.overrideReason, criticalFailureIds }
+          : {}),
+      } as Prisma.InputJsonValue,
+    });
+
+    return created;
+  });
+
+  return { article: toArticleDTO(article), seoReport, linksStripped };
+}
+
+/**
+ * Revise an existing article from an external MCP client (e.g. Claude or
+ * ChatGPT). Preserves uploaded/generated in-body images, updates SEO QA,
+ * writes an ArticleRevision, and returns non-PENDING_REVIEW articles to
+ * PENDING_REVIEW via `transitionArticle` (never auto-publishes; Spec §10.1.1).
+ */
+export async function updateExternalArticleDraft(
+  db: PrismaClient,
+  actor: Actor,
+  id: string,
+  rawInput: unknown,
+): Promise<ExternalDraftResult> {
+  authorize(actor, 'article.edit');
+  const input = UpdateExternalArticleDraftSchema.parse(rawInput);
+
+  const current = await db.article.findUnique({
+    where: { id },
+    include: {
+      site: { include: { styleGuide: true } },
+      keyword: true,
+      images: { orderBy: { position: 'asc' } },
+    },
+  });
+  if (!current) {
+    throw new Error('Article not found.');
+  }
+  if (current.status === 'PUBLISHING') {
+    throw new Error('This article is publishing — wait for it to finish before editing.');
+  }
+  if (current.status === 'ARCHIVED') {
+    throw new Error('Archived articles cannot be edited.');
+  }
+  if (
+    (current.status === 'APPROVED' || current.status === 'PUBLISHED') &&
+    isMcpActor(actor) &&
+    !input.allowReopenPublished
+  ) {
+    throw new Error(
+      `Article is ${current.status}. Pass allowReopenPublished: true to reopen it for review.`,
+    );
+  }
+  if (
+    current.status !== 'PENDING_REVIEW' &&
+    !findTransitionRule(current.status, 'PENDING_REVIEW', actorClassOf(actor))
+  ) {
+    throw new Error(`Article in status ${current.status} cannot be reopened for review.`);
+  }
+
+  const internalLinks = await listInternalLinkTargets(db, current.site, id);
+  const allowedInternalUrls = internalLinks.map((link) => link.url);
+  const cleanedMarkdown = stripDisallowedInternalLinks(input.contentMarkdown, {
+    siteBaseUrl: current.site.baseUrl,
+    allowedUrls: allowedInternalUrls,
+  });
+  const linksStripped = cleanedMarkdown !== input.contentMarkdown;
+
+  const nextSlug = input.slug ? normalizeSlug(input.slug) : current.slug;
+  if (input.slug && !nextSlug) {
+    throw new Error('Slug must contain at least one letter or digit.');
+  }
+  const nextMeta =
+    input.metaDescription !== undefined ? input.metaDescription.trim() || null : current.metaDescription;
+  const nextImagePrompt =
+    input.imagePrompt !== undefined ? input.imagePrompt.trim() || null : current.imagePrompt;
+
+  const preservedImages = current.images.filter((img) => img.dataBase64 !== null);
+  const resultingInlineImageCount =
+    input.inlineImages !== undefined
+      ? preservedImages.length + input.inlineImages.length
+      : current.images.length;
+
+  const seoReport = buildSeoReport({
+    title: input.title,
+    slug: nextSlug,
+    metaDescription: nextMeta,
+    contentMarkdown: cleanedMarkdown,
+    imagePrompt: nextImagePrompt,
+    keyword: current.keyword.term,
+    bannedPhrases: coerceBannedPhrases(current.site.styleGuide?.bannedPhrases),
+    inlineImageCount: resultingInlineImageCount,
+    internalLinkCandidates: internalLinks.length,
+    siteUrl: current.site.baseUrl,
+    allowedInternalUrls,
+    requireDisclaimer: styleGuideRequiresDisclaimer(current.site.styleGuide),
+  });
+
+  const saved = await db.$transaction(async (tx) => {
+    const version = current.currentVersion + 1;
+
+    if (input.inlineImages !== undefined) {
+      await tx.articleImage.deleteMany({
+        where: { articleId: id, dataBase64: null },
+      });
+      if (input.inlineImages.length > 0) {
+        const startPosition =
+          preservedImages.length > 0
+            ? Math.max(...preservedImages.map((img) => img.position)) + 1
+            : 0;
+        await tx.articleImage.createMany({
+          data: input.inlineImages.map((img, index) => ({
+            articleId: id,
+            position: startPosition + index,
+            placement: img.placement,
+            alt: img.alt,
+            prompt: img.prompt,
+            aspectRatio: img.aspectRatio,
+          })),
+        });
+      }
+    }
+
+    const updateData = {
+      title: input.title,
+      slug: nextSlug,
+      metaDescription: nextMeta,
+      imagePrompt: nextImagePrompt,
+      contentMarkdown: cleanedMarkdown,
+      contentHtml: renderBasicMarkdownToHtml(cleanedMarkdown),
+      wordCount: wordCount(cleanedMarkdown),
+      qaReport: seoReport as Prisma.InputJsonValue,
+      ...(input.categorySlug !== undefined
+        ? { categorySlug: input.categorySlug?.trim() || null }
+        : {}),
+      ...(input.tagSlugs !== undefined ? { tagSlugs: input.tagSlugs } : {}),
+      ...(input.model ? { llmModel: input.model } : {}),
+      currentVersion: version,
+      revisions: {
+        create: {
+          version,
+          contentMarkdown: cleanedMarkdown,
+          authorType: 'AI' as const,
+          note: input.revisionNote?.trim() || 'mcp draft update',
+        },
+      },
+    };
+
+    const updatedRow = await tx.article.update({
+      where: { id },
+      data: updateData,
+      include: { keyword: true },
+    });
+
+    await recordAudit(tx, {
+      ...auditActorFields(actor),
+      action: 'article.updatedViaMcp',
+      entityType: 'Article',
+      entityId: id,
+      metadata: {
+        version,
+        source: 'mcp',
+        model: input.model ?? current.llmModel ?? null,
+      } as Prisma.InputJsonValue,
+    });
+
+    if (current.status !== 'PENDING_REVIEW') {
+      const reopened = await transitionArticle(tx, current, 'PENDING_REVIEW', actor, {
+        action: 'article.reopenedForReview',
+        reason: 'updated via MCP',
+        metadata: { version, source: 'mcp' },
+      });
+      return { ...reopened, keyword: updatedRow.keyword };
+    }
+
+    return updatedRow;
+  });
+
+  return { article: toArticleDTO(saved), seoReport, linksStripped };
+}
+
+export const ScoreSiteDraftSeoSchema = z.object({
+  articleId: z.string().min(1).optional(),
+  siteId: z.string().min(1).optional(),
+  keyword: z.string().trim().min(1).optional(),
+  title: z.string().optional(),
+  slug: z.string().optional(),
+  metaDescription: z.string().optional(),
+  contentMarkdown: z.string().optional(),
+  imagePrompt: z.string().optional(),
+  inlineImageCount: z.number().int().min(0).max(20).optional(),
+  excludeArticleId: z.string().min(1).optional(),
+});
+
+export interface ScoreSiteDraftSeoResult {
+  seoReport: SeoReport;
+  disallowedInternalLinks: string[];
+  unresolvedVerifyMarkers: string[];
+}
+
+/** Run the deterministic SEO scorer against a site's style guide and internal-link pool. */
+export async function scoreSiteDraftSeo(
+  db: PrismaClient,
+  actor: Actor,
+  rawInput: unknown,
+): Promise<ScoreSiteDraftSeoResult> {
+  authorize(actor, 'site.read');
+  authorize(actor, 'styleGuide.read');
+  const input = ScoreSiteDraftSeoSchema.parse(rawInput);
+
+  const existingArticle = input.articleId
+    ? await db.article.findUnique({
+        where: { id: input.articleId },
+        include: {
+          site: { include: { styleGuide: true } },
+          keyword: true,
+          _count: { select: { images: true } },
+        },
+      })
+    : null;
+  if (input.articleId && !existingArticle) {
+    throw new Error('Article not found.');
+  }
+
+  const site =
+    existingArticle?.site ??
+    (input.siteId
+      ? await db.site.findUnique({
+          where: { id: input.siteId },
+          include: { styleGuide: true },
+        })
+      : null);
+  if (!site) {
+    throw new Error(input.siteId ? 'Site not found.' : 'Provide either articleId or siteId.');
+  }
+
+  const keyword = input.keyword ?? existingArticle?.keyword.term;
+  if (!keyword) {
+    throw new Error('Provide keyword (or articleId).');
+  }
+
+  const excludeId = input.excludeArticleId ?? existingArticle?.id;
+  const internalLinks = await listInternalLinkTargets(db, site, excludeId);
+  const allowedInternalUrls = internalLinks.map((link) => link.url);
+  const contentMarkdown = input.contentMarkdown ?? existingArticle?.contentMarkdown ?? '';
+
+  const seoReport = buildSeoReport({
+    title: input.title ?? existingArticle?.title ?? '',
+    slug: input.slug ?? existingArticle?.slug ?? '',
+    metaDescription: input.metaDescription ?? existingArticle?.metaDescription ?? '',
+    contentMarkdown,
+    imagePrompt: input.imagePrompt ?? existingArticle?.imagePrompt ?? null,
+    keyword,
+    bannedPhrases: coerceBannedPhrases(site.styleGuide?.bannedPhrases),
+    inlineImageCount: input.inlineImageCount ?? existingArticle?._count.images ?? 0,
+    internalLinkCandidates: internalLinks.length,
+    siteUrl: site.baseUrl,
+    allowedInternalUrls,
+    requireDisclaimer: styleGuideRequiresDisclaimer(site.styleGuide),
+  });
+
+  return {
+    seoReport,
+    disallowedInternalLinks: findDisallowedInternalLinks(contentMarkdown, {
+      siteBaseUrl: site.baseUrl,
+      allowedUrls: allowedInternalUrls,
+    }),
+    unresolvedVerifyMarkers: findUnresolvedVerifyMarkers(contentMarkdown),
+  };
 }

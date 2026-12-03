@@ -34,7 +34,13 @@ export default async function AuditPage() {
                       {log.createdAt.toISOString().replace('T', ' ').slice(0, 19)}
                     </td>
                     <td className="max-w-[240px] truncate text-muted">
-                      {log.actor?.email ?? (log.actorType === 'system' ? 'system' : 'unknown')}
+                      {log.actor?.email
+                        ? log.actorType === 'mcp'
+                          ? `${log.actor.email} (MCP)`
+                          : log.actor.email
+                        : log.actorType === 'system'
+                          ? 'system'
+                          : 'unknown'}
                     </td>
                     <td className="font-medium">{log.action}</td>
                     <td className="text-muted">

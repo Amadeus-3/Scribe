@@ -14,6 +14,7 @@ export * from './crypto/encryption';
 export * from './auth/authorize';
 export * from './auth/system-actor';
 export * from './auth/human-actor';
+export * from './auth/mcp-actor';
 export * from './auth/password';
 export * from './auth/auth-token';
 
@@ -68,10 +69,12 @@ export * from './cost/usage';
 // CMS publishers
 export * from './cms/strapi-publisher';
 export * from './cms/strapi-taxonomy';
+export * from './cms/site-posts-sync';
 
 // Services (authorize + Zod + audit-in-transaction)
 export * from './services/pipeline-service';
 export * from './services/site-service';
+export * from './services/site-post-service';
 export * from './services/style-guide-service';
 export * from './services/keyword-service';
 export * from './services/article-service';
@@ -80,6 +83,10 @@ export * from './services/provider-credential-service';
 export * from './services/keyword-discovery-service';
 export * from './services/user-service';
 export * from './services/auth-service';
+export * from './services/mcp-auth-service';
+
+// MCP server
+export * from './mcp/server';
 
 // Database access + generated Prisma types and enums
 export type { Db } from './db/types';

@@ -1,8 +1,8 @@
 import type { Article, ArticleStatus, Prisma } from '@prisma/client';
 import type { Actor } from '../auth/authorize';
-import { isSystemActor } from '../auth/system-actor';
+import { isMcpActor } from '../auth/mcp-actor';
+import { isSystemActor, auditActorFields } from '../auth/system-actor';
 import { isPublishGrant, type PublishGrant } from '../auth/human-actor';
-import { auditActorFields } from '../auth/system-actor';
 import { recordAudit } from '../audit/audit-log';
 import type { Db } from '../db/types';
 
@@ -24,7 +24,7 @@ import type { Db } from '../db/types';
  * published article.
  */
 
-export type ActorClass = 'human' | 'system';
+export type ActorClass = 'human' | 'system' | 'mcp';
 
 export interface TransitionRule {
   to: ArticleStatus;
@@ -130,7 +130,9 @@ export class IllegalArticleTransitionError extends Error {
 }
 
 export function actorClassOf(actor: Actor): ActorClass {
-  return isSystemActor(actor) ? 'system' : 'human';
+  if (isSystemActor(actor)) return 'system';
+  if (isMcpActor(actor)) return 'mcp';
+  return 'human';
 }
 
 /** Pure predicate over the table; used by tests and by the guard below. */

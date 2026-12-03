@@ -6,9 +6,9 @@ import type { Db } from '../db/types';
  * the SAME transaction as the mutation it records so they commit atomically.
  */
 export interface AuditEntry {
-  /** Null for system/cron actions; a user id for human actions. */
+  /** Null for system/cron actions; a user id for human or MCP actions. */
   actorId?: string | null;
-  actorType: 'human' | 'system';
+  actorType: 'human' | 'system' | 'mcp';
   /** e.g. "site.created", "article.approved", "site.credentials.updated". */
   action: string;
   entityType: string;

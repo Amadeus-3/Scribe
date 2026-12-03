@@ -105,8 +105,10 @@ model User {
   image         String?
   authTokens    AuthToken[]
   createdAt     DateTime    @default(now())
-  reviews       Review[]
-  auditLogs     AuditLog[]
+  reviews        Review[]
+  auditLogs      AuditLog[]
+  mcpTokens      McpToken[]
+  oauthAuthCodes OAuthAuthCode[]
 }
 
 /// Why a token is being handed out. INVITE lets an invitee set their first
@@ -166,6 +168,7 @@ model Site {
   styleGuide               StyleGuide?
   keywords                 Keyword[]
   articles                 Article[]
+  sitePosts                SitePost[]
   createdAt                DateTime    @default(now())
 }
 
@@ -389,4 +392,70 @@ model ProviderCredential {
   provider       String   @id
   credentialsEnc String
   updatedAt      DateTime @updatedAt
+}
+
+/// Revocable bearer token for MCP clients (manual API tokens & OAuth 2.1 tokens).
+/// Only the SHA-256 hash of the raw `scr_...` secret is persisted.
+model McpToken {
+  id         String    @id @default(cuid())
+  name       String
+  tokenHash  String    @unique
+  prefix     String
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  clientId   String?
+  expiresAt  DateTime?
+  lastUsedAt DateTime?
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([userId])
+}
+
+/// Dynamically registered OAuth 2.1 public clients (Claude.ai, ChatGPT, etc.).
+model OAuthClient {
+  id           String          @id @default(cuid())
+  clientId     String          @unique
+  clientName   String
+  redirectUris Json // string[] validated by OAuthRedirectUrisSchema
+  createdAt    DateTime        @default(now())
+  authCodes    OAuthAuthCode[]
+}
+
+/// Short-lived, single-use OAuth 2.1 PKCE authorization codes.
+model OAuthAuthCode {
+  id                  String      @id @default(cuid())
+  codeHash            String      @unique
+  clientId            String
+  client              OAuthClient @relation(fields: [clientId], references: [clientId], onDelete: Cascade)
+  userId              String
+  user                User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  redirectUri         String
+  codeChallenge       String
+  codeChallengeMethod String      @default("S256")
+  scope               String      @default("scribe:write")
+  expiresAt           DateTime
+  usedAt              DateTime?
+  createdAt           DateTime    @default(now())
+
+  @@index([userId])
+}
+
+/// Existing live posts synced from the site's CMS (Strapi) or public sitemap.
+/// Merged with Scribe's own PUBLISHED articles for internal-link allowlists
+/// and topic cannibalization checks.
+model SitePost {
+  id         String   @id @default(cuid())
+  siteId     String
+  site       Site     @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  url        String
+  slug       String?
+  title      String
+  source     String // "strapi" | "sitemap"
+  externalId String? // CMS documentId when synced from Strapi
+  syncedAt   DateTime @default(now())
+  createdAt  DateTime @default(now())
+
+  @@unique([siteId, url])
+  @@index([siteId])
 }

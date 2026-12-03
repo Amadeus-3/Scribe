@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   prisma,
   getGeminiCredentialSummary,
@@ -5,12 +7,15 @@ import {
   getGscCredentialSummary,
   getOpenRouterCredentialSummary,
   getSettingsForActor,
+  listUserMcpTokens,
   derivedSpacingMinutes,
   can,
 } from '@scribe/core';
 import { requireActor } from '@/lib/session';
+import { absoluteUrl } from '@/lib/app-url';
 import { PageHeader, Card, Field, Badge, inputClass } from '@/components/ui';
 import { ActionForm } from '@/components/action-form';
+import { InlineActionForm } from '@/components/inline-action-form';
 import {
   updateSettingsAction,
   setGeminiApiKeyAction,
@@ -21,6 +26,8 @@ import {
   sendTestEmailAction,
   syncOpenRouterModelsAction,
   changePasswordAction,
+  createMcpTokenAction,
+  revokeMcpTokenAction,
 } from '@/server/actions';
 
 const GEMINI_IMAGE_MODELS = [
@@ -41,6 +48,29 @@ export default async function SettingsPage({
   const geminiCredential = await getGeminiCredentialSummary(prisma, actor);
   const gscCredential = await getGscCredentialSummary(prisma, actor);
   const emailConfig = await getEmailConfigSummary(prisma, actor);
+  const mcpTokens = await listUserMcpTokens(prisma, actor);
+  const mcpEndpointUrl = absoluteUrl('/api/mcp');
+  const cwd = process.cwd();
+  const repoDir = existsSync(resolve(cwd, 'pnpm-workspace.yaml'))
+    ? cwd
+    : existsSync(resolve(cwd, '../../pnpm-workspace.yaml'))
+      ? resolve(cwd, '../..')
+      : '/path/to/Scribe';
+  const claudeDesktopSnippet = JSON.stringify(
+    {
+      mcpServers: {
+        scribe: {
+          command: 'pnpm',
+          args: ['--silent', '--dir', repoDir, 'mcp:stdio'],
+          env: {
+            SCRIBE_MCP_TOKEN: 'scr_paste_your_token_here',
+          },
+        },
+      },
+    },
+    null,
+    2,
+  );
   const canEdit = can(actor.role, 'settings.update');
   const modelCatalog = settings.openrouter.modelCatalog;
   const catalogSyncedAt = settings.openrouter.modelCatalogSyncedAt
@@ -346,6 +376,102 @@ export default async function SettingsPage({
                 />
               </Field>
             </ActionForm>
+          </Card>
+
+          <Card
+            title="MCP connections (Claude & ChatGPT)"
+            description="Draft and revise articles using your Claude or ChatGPT subscription instead of OpenRouter. Drafts always land in PENDING_REVIEW — MCP clients can never approve or publish."
+          >
+            <div className="grid gap-3 text-xs">
+              <div>
+                <div className="mb-1 font-medium text-fg">Remote MCP URL</div>
+                <code className="block select-all break-all rounded-md border border-border bg-panel-2 px-2.5 py-1.5 text-fg">
+                  {mcpEndpointUrl}
+                </code>
+              </div>
+
+              <ActionForm
+                action={createMcpTokenAction}
+                submitLabel="Create MCP token"
+                className="border-t border-border pt-3"
+              >
+                <Field
+                  label="Token name"
+                  name="name"
+                  hint="Shown once on creation. Use Bearer auth or local stdio."
+                >
+                  <input
+                    id="mcp-token-name"
+                    name="name"
+                    type="text"
+                    required
+                    maxLength={80}
+                    placeholder="Claude Desktop"
+                    className={inputClass}
+                  />
+                </Field>
+              </ActionForm>
+
+              {mcpTokens.length > 0 ? (
+                <div className="grid gap-2 border-t border-border pt-3">
+                  <div className="font-medium text-fg">Active tokens ({mcpTokens.length})</div>
+                  {mcpTokens.map((token) => (
+                    <div
+                      key={token.id}
+                      className="flex items-center justify-between gap-2 rounded-md border border-border bg-panel-2 px-2.5 py-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate font-medium text-fg">{token.name}</div>
+                        <div className="text-[11px] text-muted">
+                          <code>{token.prefix}…</code>
+                          {' · '}
+                          {token.lastUsedAt
+                            ? `used ${token.lastUsedAt.toISOString().slice(0, 10)}`
+                            : `created ${token.createdAt.toISOString().slice(0, 10)}`}
+                        </div>
+                      </div>
+                      <InlineActionForm
+                        action={revokeMcpTokenAction}
+                        submitLabel="Revoke"
+                        submitVariant="danger"
+                      >
+                        <input type="hidden" name="tokenId" value={token.id} />
+                      </InlineActionForm>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+
+              <details className="border-t border-border pt-3 text-muted">
+                <summary className="cursor-pointer font-medium text-fg">
+                  Setup guides (Claude &amp; ChatGPT)
+                </summary>
+                <div className="mt-2 grid gap-2.5 leading-5">
+                  <div>
+                    <div className="font-medium text-fg">1. Claude.ai / ChatGPT (HTTPS OAuth)</div>
+                    <p>
+                      Expose Scribe over HTTPS (e.g. Cloudflare Tunnel or your domain) and add{' '}
+                      <code>{mcpEndpointUrl}</code> as a custom MCP connector — OAuth 2.1 signs you
+                      in automatically.
+                    </p>
+                  </div>
+                  <div>
+                    <div className="font-medium text-fg">2. Claude Code (HTTP + Bearer token)</div>
+                    <code className="mt-1 block select-all break-all rounded-md border border-border bg-panel-2 px-2 py-1.5 text-[11px] text-fg">
+                      {`claude mcp add --transport http scribe ${mcpEndpointUrl} --header "Authorization: Bearer scr_..."`}
+                    </code>
+                  </div>
+                  <div>
+                    <div className="font-medium text-fg">
+                      3. Claude Desktop (Local stdio — no HTTPS needed)
+                    </div>
+                    <pre className="mt-1 overflow-x-auto rounded-md border border-border bg-panel-2 p-2 text-[11px] text-fg">
+                      {claudeDesktopSnippet}
+                    </pre>
+                  </div>
+                </div>
+              </details>
+            </div>
           </Card>
 
           <Card

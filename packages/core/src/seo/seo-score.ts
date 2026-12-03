@@ -1,3 +1,4 @@
+import { findDisallowedInternalLinks } from '../domain/internal-links';
 import {
   type SeoCheck,
   type SeoCheckStatus,
@@ -45,6 +46,23 @@ export interface ScoreArticleSeoInput {
    * treated as external (legacy behavior).
    */
   siteUrl?: string;
+  /**
+   * When provided alongside `siteUrl`, any internal link NOT on this allowlist
+   * is flagged as a critical failure (instead of waiting until save-time stripping).
+   */
+  allowedInternalUrls?: string[];
+  /**
+   * When true, requires an informational / non-advice disclaimer in the body.
+   */
+  requireDisclaimer?: boolean;
+}
+
+const VERIFY_MARKER_RE = /\[VERIFY(?::[^\]]*)?\]/gi;
+
+/** Return unique unresolved `[VERIFY]` / `[VERIFY: ...]` markers in `markdown`. */
+export function findUnresolvedVerifyMarkers(markdown: string): string[] {
+  if (!markdown) return [];
+  return [...new Set(markdown.match(VERIFY_MARKER_RE) ?? [])];
 }
 
 const STOPWORDS = new Set([
@@ -655,8 +673,98 @@ export function scoreArticleSeo(input: ScoreArticleSeoInput): SeoReport {
     });
   }
 
+  const verifyMarkers = findUnresolvedVerifyMarkers(md);
+  checks.push({
+    id: 'unresolved-verify-markers',
+    label: 'Unresolved [VERIFY] markers',
+    category: 'readability',
+    weight: 1,
+    critical: false,
+    ...band(
+      verifyMarkers.length === 0,
+      verifyMarkers.length > 0,
+      'No unresolved [VERIFY] markers.',
+      `${verifyMarkers.length} unresolved [VERIFY] marker(s) (${verifyMarkers.slice(0, 3).join(', ')}) — resolve before approval.`,
+      '',
+    ),
+  });
+
+  const hasQuantFigures =
+    /\$\s?\d|\b\d+(?:\.\d+)?\s?%|\b(?:limit|rate|ap[ry]|fee|penalty|bracket)\b[^.\n]{0,40}\d/i.test(
+      plain,
+    );
+  const hasDatedContext =
+    /\bas of\s+(?:[A-Z][a-z]+\s+\d{4}|\d{4})\b|\b(?:in|for|updated)\s+20\d{2}\b|\b20\d{2}\s+(?:limit|rate|data|report|survey|figures?|tax|brackets?)\b/i.test(
+      plain,
+    );
+  checks.push({
+    id: 'dated-figures',
+    label: 'Dated factual figures',
+    category: 'readability',
+    weight: 1,
+    critical: false,
+    ...band(
+      !hasQuantFigures || hasDatedContext,
+      hasQuantFigures && !hasDatedContext,
+      hasQuantFigures
+        ? 'Factual figures include date context.'
+        : 'No quantitative figures requiring date attribution.',
+      'Add an "as of <Month Year>" date to factual figures and statistics.',
+      '',
+    ),
+  });
+
+  if (input.requireDisclaimer) {
+    const hasDisclaimer =
+      /\b(?:disclaimer|not financial advice|not legal advice|not medical advice|for informational purposes only|educational purposes only|consult a (?:qualified|licensed|certified))\b/i.test(
+        plain,
+      );
+    checks.push({
+      id: 'disclaimer-present',
+      label: 'Required disclaimer',
+      category: 'readability',
+      weight: 1,
+      critical: true,
+      ...band(
+        hasDisclaimer,
+        false,
+        'Includes the required informational / non-advice disclaimer.',
+        '',
+        'Add the required informational / non-advice disclaimer.',
+      ),
+    });
+  }
+
   // ── Links ──────────────────────────────────────────────────────────────────
-  const internalLinks = links.filter((l) => !l.external).length;
+  const disallowedInternalLinks =
+    input.allowedInternalUrls !== undefined && input.siteUrl
+      ? findDisallowedInternalLinks(md, {
+          siteBaseUrl: input.siteUrl,
+          allowedUrls: input.allowedInternalUrls,
+        })
+      : [];
+  const disallowedSet = new Set(disallowedInternalLinks);
+
+  if (input.allowedInternalUrls !== undefined && input.siteUrl) {
+    checks.push({
+      id: 'valid-internal-links',
+      label: 'Valid internal links',
+      category: 'links',
+      weight: 2,
+      critical: true,
+      ...band(
+        disallowedInternalLinks.length === 0,
+        false,
+        'All internal links match known published posts.',
+        '',
+        `Remove or replace disallowed internal link(s) that will be stripped on save: ${disallowedInternalLinks.join(', ')}.`,
+      ),
+    });
+  }
+
+  const internalLinks = links.filter(
+    (l) => !l.external && !disallowedSet.has(l.href.trim()),
+  ).length;
   const suggestsInternal = /internal link|related (article|read|post|guide)|see also/i.test(md);
   // When the site has no other published posts, internal links are impossible —
   // don't penalize their absence (and don't ask the regenerator to add them).

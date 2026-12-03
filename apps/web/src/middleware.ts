@@ -6,6 +6,6 @@ import { authConfig } from './auth.config';
 export default NextAuth(authConfig).auth;
 
 export const config = {
-  // Run on everything except Next internals, the auth API, and static assets.
-  matcher: ['/((?!api/auth|_next/static|_next/image|favicon.ico).*)'],
+  // Run on everything except Next internals, auth/MCP/OAuth APIs, well-known metadata, and static assets.
+  matcher: ['/((?!api/auth|api/mcp|api/oauth|\\.well-known|_next/static|_next/image|favicon.ico).*)'],
 };

@@ -11,6 +11,7 @@ import {
   setSiteStatus,
   setSiteCredentials,
   getSiteCredentials,
+  syncSitePosts,
   addKeywords,
   authorize,
   deleteKeyword,
@@ -31,6 +32,11 @@ import {
   sendEmailWith,
   EmailConfigError,
   EmailSendError,
+  McpAuthError,
+  createMcpToken,
+  revokeMcpToken,
+  createOAuthAuthorizationCode,
+  buildOAuthDenyRedirectUrl,
   setEmailConfig,
   clearEmailConfig,
   sendTestEmail,
@@ -1184,5 +1190,121 @@ export async function sendTestEmailAction(
       };
     }
     return toState('email.test', e);
+  }
+}
+
+// ── MCP connections & OAuth 2.1 consent ──────────────────────────────────────
+
+export async function createMcpTokenAction(
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    const { token, record } = await createMcpToken(prisma, actor, {
+      name: str(formData.get('name')),
+    });
+    revalidatePath('/settings');
+    return {
+      ok: true,
+      message: `Created "${record.name}". Copy this token now — it will not be shown again.`,
+      detail: token,
+    };
+  } catch (e) {
+    return toState('mcp.token.create', e);
+  }
+}
+
+export async function revokeMcpTokenAction(
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    await revokeMcpToken(prisma, actor, str(formData.get('tokenId')));
+    revalidatePath('/settings');
+    return { ok: true, message: 'Token revoked.' };
+  } catch (e) {
+    return toState('mcp.token.revoke', e);
+  }
+}
+
+export async function syncSitePostsAction(
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  const siteId = str(formData.get('siteId'));
+  const rawSource = str(formData.get('source'));
+  const source =
+    rawSource === 'strapi' || rawSource === 'sitemap' ? rawSource : ('auto' as const);
+  try {
+    const actor = await requireActor();
+    const result = await syncSitePosts(prisma, actor, siteId, { source });
+    revalidatePath(`/sites/${siteId}`);
+    return {
+      ok: true,
+      message: `Synced ${result.syncedCount} post(s) from ${result.source}.`,
+    };
+  } catch (e) {
+    return toState('site.posts.sync', e);
+  }
+}
+
+export interface OAuthConsentState {
+  ok: boolean;
+  error?: string;
+  redirectUrl?: string;
+}
+
+function readOAuthParamsFromForm(formData: FormData) {
+  const state = str(formData.get('state'));
+  const scope = str(formData.get('scope'));
+  return {
+    response_type: str(formData.get('response_type')),
+    client_id: str(formData.get('client_id')),
+    redirect_uri: str(formData.get('redirect_uri')),
+    code_challenge: str(formData.get('code_challenge')),
+    code_challenge_method: str(formData.get('code_challenge_method')),
+    ...(state ? { state } : {}),
+    ...(scope ? { scope } : {}),
+  };
+}
+
+export async function approveOAuthAction(
+  _prev: OAuthConsentState,
+  formData: FormData,
+): Promise<OAuthConsentState> {
+  try {
+    const actor = await requireActor();
+    const { redirectUrl } = await createOAuthAuthorizationCode(
+      prisma,
+      actor,
+      readOAuthParamsFromForm(formData),
+    );
+    return { ok: true, redirectUrl };
+  } catch (e) {
+    if (e instanceof McpAuthError) {
+      return { ok: false, error: e.message };
+    }
+    return { ok: false, error: toState('mcp.oauth.approve', e).error ?? 'Authorization failed.' };
+  }
+}
+
+export async function denyOAuthAction(
+  _prev: OAuthConsentState,
+  formData: FormData,
+): Promise<OAuthConsentState> {
+  try {
+    await requireActor();
+    const redirectUrl = await buildOAuthDenyRedirectUrl(
+      prisma,
+      readOAuthParamsFromForm(formData),
+    );
+    return { ok: true, redirectUrl };
+  } catch (e) {
+    if (e instanceof McpAuthError) {
+      return { ok: false, error: e.message };
+    }
+    return { ok: false, error: toState('mcp.oauth.deny', e).error ?? 'Request failed.' };
   }
 }
