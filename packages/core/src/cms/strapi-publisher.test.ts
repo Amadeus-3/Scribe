@@ -129,6 +129,67 @@ describe('embedInlineImagesIntoMarkdown', () => {
   it('returns the markdown unchanged when there are no images', () => {
     expect(embedInlineImagesIntoMarkdown(md, [])).toBe(md);
   });
+
+  it('inserts an image before the paragraph matching a quoted placement snippet', () => {
+    const doc = [
+      '## Principle 3: Keep Costs Low, Because Fees Compound Too',
+      '',
+      'Opening context here.',
+      '',
+      'The expense ratio is the yearly fee a fund takes out of your balance.',
+    ].join('\n');
+    const out = embedInlineImagesIntoMarkdown(doc, [
+      {
+        placement:
+          "Immediately before the paragraph starting 'The expense ratio is the yearly fee a fund takes' in Principle 3",
+        alt: 'Fee impact bar chart',
+        url: 'https://cdn/fees.png',
+      },
+    ]);
+    expect(out).toBe(
+      [
+        '## Principle 3: Keep Costs Low, Because Fees Compound Too',
+        '',
+        'Opening context here.',
+        '',
+        '![Fee impact bar chart](https://cdn/fees.png)',
+        '',
+        'The expense ratio is the yearly fee a fund takes out of your balance.',
+      ].join('\n'),
+    );
+  });
+
+  it('matches colon-prefixed headings like Principle 3', () => {
+    const doc = [
+      '## Principle 3: Keep Costs Low, Because Fees Compound Too',
+      '',
+      'Opening context here.',
+    ].join('\n');
+    const out = embedInlineImagesIntoMarkdown(doc, [
+      {
+        placement: 'Place inside Principle 3 below the heading',
+        alt: 'Fee chart',
+        url: 'https://cdn/fees.png',
+      },
+    ]);
+    expect(out).toContain(
+      '## Principle 3: Keep Costs Low, Because Fees Compound Too\n\n![Fee chart](https://cdn/fees.png)',
+    );
+  });
+
+  it('places unmatched images before a trailing disclaimer rather than after it', () => {
+    const doc = [
+      '## Conclusion',
+      '',
+      'Final takeaway.',
+      '',
+      '**Disclaimer:** Educational content only.',
+    ].join('\n');
+    const out = embedInlineImagesIntoMarkdown(doc, [
+      { placement: 'Unmatched section', alt: 'Chart', url: 'https://cdn/c.png' },
+    ]);
+    expect(out.indexOf('![Chart](https://cdn/c.png)')).toBeLessThan(out.indexOf('**Disclaimer:**'));
+  });
 });
 
 describe('buildStrapiCreateUrl', () => {
@@ -290,5 +351,46 @@ describe('publishToStrapi', () => {
       name: 'how-to-budget-inline-0',
       alternativeText: 'A jar of coins labelled savings',
     });
+  });
+
+  it('includes uploaded inline images when contentFormat is HTML', async () => {
+    const ok = (json: unknown) => ({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      text: async () => '',
+      json: async () => json,
+    });
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValueOnce(ok([{ id: 11, url: 'https://cdn.example.com/inline.png' }]))
+      .mockResolvedValueOnce(ok({ data: { id: 7, documentId: 'doc_123', slug: 'how-to-budget' } }));
+
+    await publishToStrapi({
+      baseUrl: 'https://public.example.com',
+      credentials,
+      article: {
+        ...article,
+        image: null,
+        contentMarkdown: '# How to Budget\n\n## Saving\n\nSave **first**.',
+        contentHtml: '<h1>How to Budget</h1>\n<h2>Saving</h2>\n<p>Save first.</p>',
+        inlineImages: [
+          {
+            mimeType: 'image/png',
+            dataBase64: 'aW5saW5l',
+            alt: 'Savings chart',
+            placement: 'Saving',
+          },
+        ],
+      },
+      fetchFn,
+    });
+
+    const createInit = fetchFn.mock.calls[1]?.[1] as { body: string };
+    const sent = JSON.parse(createInit.body) as { data: { body: string } };
+    expect(sent.data.body).toContain(
+      '<img src="https://cdn.example.com/inline.png" alt="Savings chart" />',
+    );
+    expect(sent.data.body).toContain('<strong>first</strong>');
   });
 });

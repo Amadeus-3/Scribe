@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
+import { renderBasicMarkdownToHtml } from '../domain/markdown';
 import type { StrapiCredentials } from '../domain/site';
 
 interface HttpResponseLike {
@@ -175,10 +176,36 @@ export function buildStrapiArticlePayload(
   return { data };
 }
 
+function normalizePlacementText(value: string): string {
+  return value
+    .replace(/^#+\s*/, '')
+    .replace(/\s*#*$/, '')
+    .replace(/[*_`]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function extractQuotedSnippets(placement: string): string[] {
+  const snippets: string[] = [];
+  for (const match of placement.matchAll(/['"]([^'"]{8,})['"]/g)) {
+    const normalized = normalizePlacementText(match[1] ?? '');
+    if (normalized.length >= 8) {
+      snippets.push(normalized);
+    }
+  }
+  return snippets;
+}
+
 /**
- * Embed uploaded in-body images into Markdown as `![alt](url)`, placed right
- * after the heading named by each image's `placement`. Images with no/unknown
- * placement are appended at the end. Pure and order-preserving.
+ * Embed uploaded in-body images into Markdown as `![alt](url)`.
+ * Matches quoted paragraph snippets first (inserted immediately before the
+ * matching paragraph), then heading titles/prefixes (inserted immediately after
+ * the heading), and falls back to before a trailing disclaimer or end of doc.
  */
 export function embedInlineImagesIntoMarkdown(
   markdown: string,
@@ -186,40 +213,102 @@ export function embedInlineImagesIntoMarkdown(
 ): string {
   if (images.length === 0) return markdown;
 
-  const normalize = (value: string): string => value.replace(/^#+\s*/, '').replace(/\s*#*$/, '').trim().toLowerCase();
   const imageMarkdown = (img: { alt?: string | null; url: string }): string =>
     `![${img.alt ?? ''}](${img.url})`;
 
+  let lines = markdown.split(/\r?\n/);
   let remaining = [...images];
-  const out: string[] = [];
 
-  for (const line of markdown.split(/\r?\n/)) {
-    out.push(line);
+  // Pass 1: quoted paragraph-start / snippet match -> insert immediately before paragraph.
+  const pass1Out: string[] = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed && !trimmed.startsWith('#') && remaining.length > 0) {
+      const normalizedLine = normalizePlacementText(trimmed);
+      const matched = remaining.filter((img) => {
+        if (!img.placement) return false;
+        const snippets = extractQuotedSnippets(img.placement);
+        return snippets.some((snippet) => normalizedLine.includes(snippet));
+      });
+      if (matched.length > 0) {
+        for (const img of matched) {
+          if (pass1Out.length > 0 && pass1Out[pass1Out.length - 1]?.trim() !== '') {
+            pass1Out.push('');
+          }
+          pass1Out.push(imageMarkdown(img), '');
+        }
+        remaining = remaining.filter((img) => !matched.includes(img));
+      }
+    }
+    pass1Out.push(line);
+  }
+  lines = pass1Out;
+
+  // Pass 2: heading match -> insert immediately after matching heading.
+  const pass2Out: string[] = [];
+  for (const line of lines) {
+    pass2Out.push(line);
+    if (remaining.length === 0) continue;
     const heading = line.match(/^#{1,6}\s+(.+)$/);
     if (!heading) continue;
-    const headingText = normalize(heading[1] ?? '');
+    const headingText = normalizePlacementText(heading[1] ?? '');
     if (!headingText) continue;
 
+    const colonIdx = headingText.indexOf(':');
+    const colonPrefix = colonIdx >= 5 ? headingText.slice(0, colonIdx).trim() : '';
+    const colonPrefixPattern =
+      colonPrefix.length >= 5
+        ? new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(colonPrefix)}(?:$|[^a-z0-9])`)
+        : null;
+
     const matched = remaining.filter((img) => {
-      const placement = img.placement ? normalize(img.placement) : '';
-      return (
-        placement.length > 0 &&
-        (headingText === placement ||
-          headingText.includes(placement) ||
-          placement.includes(headingText))
-      );
+      const placement = img.placement ? normalizePlacementText(img.placement) : '';
+      if (!placement) return false;
+      if (
+        headingText === placement ||
+        headingText.includes(placement) ||
+        placement.includes(headingText)
+      ) {
+        return true;
+      }
+      return colonPrefixPattern ? colonPrefixPattern.test(placement) : false;
     });
     for (const img of matched) {
-      out.push('', imageMarkdown(img));
+      pass2Out.push('', imageMarkdown(img));
     }
     remaining = remaining.filter((img) => !matched.includes(img));
   }
+  lines = pass2Out;
 
-  for (const img of remaining) {
-    out.push('', imageMarkdown(img));
+  // Pass 3: unmatched images go immediately before a trailing disclaimer if present, else at end.
+  if (remaining.length > 0) {
+    let disclaimerIdx = -1;
+    for (let i = lines.length - 1; i >= Math.max(0, lines.length - 6); i--) {
+      const trimmed = (lines[i] ?? '').trim();
+      if (/^(?:\*\*)?disclaimer:/i.test(trimmed)) {
+        disclaimerIdx = i;
+        break;
+      }
+    }
+
+    if (disclaimerIdx >= 0) {
+      const before = lines.slice(0, disclaimerIdx);
+      const after = lines.slice(disclaimerIdx);
+      for (const img of remaining) {
+        if (before.length > 0 && before[before.length - 1]?.trim() !== '') {
+          before.push('');
+        }
+        before.push(imageMarkdown(img), '');
+      }
+      lines = [...before, ...after];
+    } else {
+      for (const img of remaining) {
+        lines.push('', imageMarkdown(img));
+      }
+    }
   }
 
-  return out.join('\n');
+  return lines.join('\n');
 }
 
 export function buildStrapiCreateUrl(baseUrl: string, credentials: StrapiCredentials): string {
@@ -334,6 +423,7 @@ export async function publishToStrapi({
   // Upload each in-body image to media, then embed it into the Markdown content
   // at its placement so it renders inline in the published article.
   let contentMarkdown = article.contentMarkdown ?? null;
+  let contentHtml = article.contentHtml ?? null;
   const inlineImages = article.inlineImages ?? [];
   if (inlineImages.length > 0) {
     const embedded: Array<{ placement?: string | null; alt?: string | null; url: string }> = [];
@@ -355,6 +445,9 @@ export async function publishToStrapi({
     }
     if (embedded.length > 0) {
       contentMarkdown = embedInlineImagesIntoMarkdown(contentMarkdown ?? '', embedded);
+      if (credentials.contentFormat === 'HTML') {
+        contentHtml = renderBasicMarkdownToHtml(contentMarkdown);
+      }
     }
   }
 
@@ -374,7 +467,11 @@ export async function publishToStrapi({
       Accept: 'application/json',
     },
     body: JSON.stringify(
-      buildStrapiArticlePayload(credentials, { ...article, contentMarkdown }, uploadedImageId),
+      buildStrapiArticlePayload(
+        credentials,
+        { ...article, contentMarkdown, contentHtml },
+        uploadedImageId,
+      ),
     ),
   });
 

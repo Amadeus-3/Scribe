@@ -19,6 +19,7 @@ import { recordAudit } from '../audit/audit-log';
 import { logger } from '../observability/logger';
 import { decryptSecret } from '../crypto/encryption';
 import { getSettings } from '../domain/settings';
+import { renderBasicMarkdownToHtml } from '../domain/markdown';
 import { parseKeywordSeedList } from '../domain/keyword';
 import {
   buildArticleUrl,
@@ -288,59 +289,7 @@ function parseStoredCmsCredentials(
   return CmsCredentialsSchema.parse('cmsType' in base ? base : { cmsType, ...base });
 }
 
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-export function renderBasicMarkdownToHtml(markdown: string): string {
-  const lines = markdown.split(/\r?\n/);
-  const html: string[] = [];
-  let inList = false;
-
-  const closeList = () => {
-    if (inList) {
-      html.push('</ul>');
-      inList = false;
-    }
-  };
-
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line) {
-      closeList();
-      continue;
-    }
-
-    const heading = line.match(/^(#{1,3})\s+(.+)$/);
-    if (heading) {
-      closeList();
-      const level = heading[1]?.length ?? 2;
-      html.push(`<h${level}>${escapeHtml(heading[2] ?? '')}</h${level}>`);
-      continue;
-    }
-
-    const listItem = line.match(/^[-*]\s+(.+)$/);
-    if (listItem) {
-      if (!inList) {
-        html.push('<ul>');
-        inList = true;
-      }
-      html.push(`<li>${escapeHtml(listItem[1] ?? '')}</li>`);
-      continue;
-    }
-
-    closeList();
-    html.push(`<p>${escapeHtml(line)}</p>`);
-  }
-
-  closeList();
-  return html.join('\n');
-}
+export { renderBasicMarkdownToHtml };
 
 function wordCount(markdown: string): number {
   const words = markdown.trim().match(/\S+/g);
