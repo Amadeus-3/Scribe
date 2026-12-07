@@ -17,6 +17,7 @@ export const ACTIONS = [
   'styleGuide.update',
   'keyword.read',
   'keyword.create',
+  'keyword.update',
   'keyword.delete',
   'article.read',
   'article.create',

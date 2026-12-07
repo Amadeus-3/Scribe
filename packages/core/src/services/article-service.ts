@@ -46,6 +46,7 @@ import {
 import { publishToStrapi, StrapiPublishError } from '../cms/strapi-publisher';
 import { fetchStrapiCollection, resolveDocumentIdsBySlug } from '../cms/strapi-taxonomy';
 import { findUnresolvedVerifyMarkers, scoreArticleSeo } from '../seo/seo-score';
+import { ArticleLintGateError, lintArticle, type ArticleLintReport } from '../seo/article-lint';
 import { parseSeoReport, type SeoReport } from '../seo/seo-report';
 import { claimNextKeyword, reclaimStaleKeywords } from './pipeline-service';
 
@@ -1994,12 +1995,15 @@ export const UpdateExternalArticleDraftSchema = z.object({
   revisionNote: z.string().trim().max(240).optional(),
   model: z.string().trim().min(1).max(120).optional(),
   allowReopenPublished: z.boolean().default(false),
+  overrideReason: z.string().trim().min(5).max(500).optional(),
 });
 
 export interface ExternalDraftResult {
   article: ArticleDTO;
   seoReport: SeoReport;
   linksStripped: boolean;
+  /** Typo and Markdown-format findings (seo/article-lint.ts). */
+  lintReport: ArticleLintReport;
 }
 
 function coerceStringArray(value: unknown): string[] {
@@ -2392,6 +2396,25 @@ export async function submitExternalArticleDraft(
     throw new DraftQualityGateError(preSaveReport);
   }
 
+  // Typo/format gate: errors break the published page or are near-certain typos.
+  const lintReport = lintArticle({
+    contentMarkdown: input.contentMarkdown,
+    title: input.title,
+    metaDescription: input.metaDescription,
+    inlineImages: input.inlineImages.map((image, position) => ({
+      position,
+      placement: image.placement,
+      alt: image.alt,
+    })),
+    requiredDisclaimer: styleGuide.requiredDisclaimer,
+  });
+  const lintErrorIds = lintReport.issues
+    .filter((issue) => issue.severity === 'error')
+    .map((issue) => issue.id);
+  if (lintErrorIds.length > 0 && !input.overrideReason) {
+    throw new ArticleLintGateError(lintReport);
+  }
+
   const cleanedMarkdown = stripDisallowedInternalLinks(input.contentMarkdown, {
     siteBaseUrl: site.baseUrl,
     allowedUrls: allowedInternalUrls,
@@ -2488,7 +2511,7 @@ export async function submitExternalArticleDraft(
         model: input.model,
         source: 'mcp',
         ...(input.overrideReason
-          ? { overrideReason: input.overrideReason, criticalFailureIds }
+          ? { overrideReason: input.overrideReason, criticalFailureIds, lintErrorIds }
           : {}),
       } as Prisma.InputJsonValue,
     });
@@ -2496,7 +2519,7 @@ export async function submitExternalArticleDraft(
     return created;
   });
 
-  return { article: toArticleDTO(article), seoReport, linksStripped };
+  return { article: toArticleDTO(article), seoReport, linksStripped, lintReport };
 }
 
 /**
@@ -2586,6 +2609,29 @@ export async function updateExternalArticleDraft(
     requiredDisclaimer: current.site.styleGuide?.requiredDisclaimer,
   });
 
+  // Typo/format gate, using the inline images the article will have after saving.
+  const lintImages =
+    input.inlineImages !== undefined
+      ? [...preservedImages, ...input.inlineImages]
+      : current.images;
+  const lintReport = lintArticle({
+    contentMarkdown: input.contentMarkdown,
+    title: input.title,
+    metaDescription: nextMeta,
+    inlineImages: lintImages.map((image, position) => ({
+      position,
+      placement: image.placement,
+      alt: image.alt,
+    })),
+    requiredDisclaimer: current.site.styleGuide?.requiredDisclaimer,
+  });
+  const lintErrorIds = lintReport.issues
+    .filter((issue) => issue.severity === 'error')
+    .map((issue) => issue.id);
+  if (lintErrorIds.length > 0 && !input.overrideReason) {
+    throw new ArticleLintGateError(lintReport);
+  }
+
   const saved = await db.$transaction(async (tx) => {
     const version = current.currentVersion + 1;
 
@@ -2651,6 +2697,7 @@ export async function updateExternalArticleDraft(
         version,
         source: 'mcp',
         model: input.model ?? current.llmModel ?? null,
+        ...(input.overrideReason ? { overrideReason: input.overrideReason, lintErrorIds } : {}),
       } as Prisma.InputJsonValue,
     });
 
@@ -2666,7 +2713,7 @@ export async function updateExternalArticleDraft(
     return updatedRow;
   });
 
-  return { article: toArticleDTO(saved), seoReport, linksStripped };
+  return { article: toArticleDTO(saved), seoReport, linksStripped, lintReport };
 }
 
 export const ScoreSiteDraftSeoSchema = z.object({

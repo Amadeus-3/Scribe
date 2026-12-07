@@ -49,6 +49,7 @@ describe('RBAC matrix (Spec §1.4)', () => {
       'site.credentials.manage',
       'styleGuide.update',
       'keyword.create',
+      'keyword.update',
       'keyword.delete',
       'article.create',
       'article.publish',
