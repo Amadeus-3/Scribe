@@ -19,8 +19,15 @@ import {
   submitExternalArticleDraft,
   updateExternalArticleDraft,
 } from '../services/article-service';
-import { addKeywords, listKeywords } from '../services/keyword-service';
+import { addKeywords, importKeywords, listKeywords, updateKeyword } from '../services/keyword-service';
 import { syncSitePosts } from '../services/site-post-service';
+import {
+  editExternalArticleDraft,
+  lintExternalArticle,
+  previewExternalArticle,
+  uploadExternalArticleImage,
+} from '../services/external-article-tools';
+import { ArticleLintGateError, type ArticleLintReport } from '../seo/article-lint';
 
 export const MCP_TOOL_NAMES = [
   'list_sites',
@@ -33,6 +40,11 @@ export const MCP_TOOL_NAMES = [
   'add_keywords',
   'submit_article_draft',
   'update_article_draft',
+  'lint_article',
+  'preview_article',
+  'edit_article_draft',
+  'upload_article_image',
+  'update_keyword',
 ] as const;
 
 export type McpToolName = (typeof MCP_TOOL_NAMES)[number];
@@ -48,6 +60,8 @@ const KEYWORD_STATUSES = [
   'DONE',
   'SKIPPED',
 ] as const satisfies readonly KeywordStatus[];
+
+const SEARCH_INTENTS = ['INFORMATIONAL', 'COMMERCIAL', 'TRANSACTIONAL', 'NAVIGATIONAL'] as const;
 
 const ARTICLE_STATUSES = [
   'QUEUED',
@@ -83,6 +97,16 @@ function jsonToolResult(payload: unknown): CallToolResult {
   };
 }
 
+/** Compact lint output for tool results: counts plus every issue. */
+function lintSummary(report: ArticleLintReport) {
+  return {
+    errorCount: report.errorCount,
+    warningCount: report.warningCount,
+    issues: report.issues,
+    imagePlacements: report.imagePlacements,
+  };
+}
+
 function formatSafeToolError(err: unknown): string {
   if (err instanceof AuthorizationError) {
     return err.message;
@@ -103,6 +127,25 @@ function safeToolHandler<TArgs>(
     try {
       return await fn(args);
     } catch (err) {
+      if (err instanceof ArticleLintGateError) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify(
+                {
+                  error: err.message,
+                  lintErrors: err.lintReport.issues.filter((issue) => issue.severity === 'error'),
+                  lintWarningCount: err.lintReport.warningCount,
+                },
+                null,
+                2,
+              ),
+            },
+          ],
+        };
+      }
       if (err instanceof DraftQualityGateError) {
         return {
           isError: true,
@@ -134,9 +177,11 @@ function safeToolHandler<TArgs>(
  * Construct a per-request Scribe MCP server bound to a narrowed `McpActor`.
  *
  * Security invariant (Spec §10.1.1): This server exposes ONLY reading, live-post
- * syncing, keyword queuing, SEO scoring, and draft creation/revision tools. It
- * NEVER registers approval, publish, rejection, deletion, credential, settings,
- * or user-admin tools — every draft lands in `PENDING_REVIEW` for human approval.
+ * syncing, keyword queuing and editing, SEO scoring, typo/format linting,
+ * publish previews (read-only), draft creation/revision, and draft image upload
+ * tools. It NEVER registers approval, publish, rejection, deletion, credential,
+ * settings, style-guide, or user-admin tools — every draft lands in
+ * `PENDING_REVIEW` for human approval.
  */
 export function createScribeMcpServer(
   db: PrismaClient,
@@ -146,7 +191,7 @@ export function createScribeMcpServer(
   const actor = asMcpActor(rawActor);
   const server = new McpServer({
     name: 'scribe',
-    version: '1.1.0',
+    version: '1.2.0',
   });
 
   server.registerTool(
@@ -435,15 +480,40 @@ export function createScribeMcpServer(
     'add_keywords',
     {
       title: 'Queue keywords',
-      description: 'Add one or more seed keywords to a site’s queue (duplicates are skipped).',
+      description:
+        'Add keywords to a site’s queue (duplicates are skipped). Pass plain `terms`, or `keywords` with research metadata (intent, priority, searchVolume, difficulty). Higher priority is drafted first.',
       inputSchema: {
         siteId: z.string().min(1).describe('Site ID.'),
-        terms: z.array(z.string().min(1)).min(1).max(100).describe('Keyword strings to queue.'),
+        terms: z.array(z.string().min(1)).min(1).max(100).optional().describe('Keyword strings to queue.'),
+        keywords: z
+          .array(
+            z.object({
+              term: z.string().min(1).describe('Keyword phrase.'),
+              intent: z.enum(SEARCH_INTENTS).optional().describe('Search intent.'),
+              priority: z.number().int().min(-1000).max(1000).optional().describe('Higher is drafted first (default 0).'),
+              searchVolume: z.number().int().min(0).optional().describe('Monthly search volume, if known.'),
+              difficulty: z.number().int().min(0).max(100).optional().describe('Keyword difficulty 0-100, if known.'),
+            }),
+          )
+          .min(1)
+          .max(100)
+          .optional()
+          .describe('Keywords with metadata to queue.'),
       },
     },
     safeToolHandler(async (args) => {
-      const created = await addKeywords(db, actor, { siteId: args.siteId, terms: args.terms });
-      return jsonToolResult({ siteId: args.siteId, requested: args.terms.length, created });
+      if (!args.terms?.length && !args.keywords?.length) {
+        throw new Error('Provide terms or keywords.');
+      }
+      let created = 0;
+      if (args.terms?.length) {
+        created += await addKeywords(db, actor, { siteId: args.siteId, terms: args.terms });
+      }
+      if (args.keywords?.length) {
+        created += await importKeywords(db, actor, { siteId: args.siteId, keywords: args.keywords });
+      }
+      const requested = (args.terms?.length ?? 0) + (args.keywords?.length ?? 0);
+      return jsonToolResult({ siteId: args.siteId, requested, created });
     }),
   );
 
@@ -452,7 +522,7 @@ export function createScribeMcpServer(
     {
       title: 'Submit new article draft',
       description:
-        'Save a complete SEO article draft to Scribe in PENDING_REVIEW status ($0 OpenRouter cost). Refuses drafts with failing critical SEO checks unless overrideReason is provided. Never auto-publishes.',
+        'Save a complete SEO article draft to Scribe in PENDING_REVIEW status ($0 OpenRouter cost). Refuses drafts with failing critical SEO checks or typo/format errors (run lint_article first) unless overrideReason is provided. Never auto-publishes.',
       inputSchema: {
         siteId: z.string().min(1).describe('Target site ID.'),
         keywordId: z.string().min(1).optional().describe('Queued/claimed keyword ID from get_writing_brief.'),
@@ -478,7 +548,7 @@ export function createScribeMcpServer(
           .min(5)
           .max(500)
           .optional()
-          .describe('Explicit reason when intentionally saving despite failing critical SEO checks.'),
+          .describe('Explicit reason when intentionally saving despite failing critical SEO checks or lint errors.'),
       },
     },
     safeToolHandler(async (args) => {
@@ -492,6 +562,7 @@ export function createScribeMcpServer(
         currentVersion: result.article.currentVersion,
         linksStripped: result.linksStripped,
         seoReport: result.seoReport,
+        lint: lintSummary(result.lintReport),
         note: `Saved in PENDING_REVIEW. Open ${reviewUrl} in Scribe to resolve any [VERIFY] markers, generate images, approve, and publish.`,
       });
     }),
@@ -502,7 +573,7 @@ export function createScribeMcpServer(
     {
       title: 'Update existing article draft',
       description:
-        'Save a revised draft for an existing Scribe article, recording an AI revision and recalculating SEO QA. Returns the article to PENDING_REVIEW for human approval. Cannot revive REJECTED articles; requires allowReopenPublished=true to reopen APPROVED/PUBLISHED articles.',
+        'Save a revised draft for an existing Scribe article, recording an AI revision and recalculating SEO QA. Refuses typo/format errors unless overrideReason is provided. For small fixes prefer edit_article_draft. Returns the article to PENDING_REVIEW for human approval. Cannot revive REJECTED articles; requires allowReopenPublished=true to reopen APPROVED/PUBLISHED articles.',
       inputSchema: {
         articleId: z.string().min(1).describe('Existing article ID.'),
         title: z.string().min(1).describe('Updated article title.'),
@@ -526,6 +597,12 @@ export function createScribeMcpServer(
           .boolean()
           .optional()
           .describe('Required (true) when updating an already APPROVED or PUBLISHED article.'),
+        overrideReason: z
+          .string()
+          .min(5)
+          .max(500)
+          .optional()
+          .describe('Explicit reason when intentionally saving despite lint errors.'),
       },
     },
     safeToolHandler(async (args) => {
@@ -540,7 +617,177 @@ export function createScribeMcpServer(
         currentVersion: result.article.currentVersion,
         linksStripped: result.linksStripped,
         seoReport: result.seoReport,
+        lint: lintSummary(result.lintReport),
         note: `Updated and placed in PENDING_REVIEW. Open ${reviewUrl} in Scribe to review and approve.`,
+      });
+    }),
+  );
+
+  server.registerTool(
+    'lint_article',
+    {
+      title: 'Lint article for typos and Markdown format (dry run)',
+      description:
+        'Check a draft for near-certain misspellings, repeated words, unclosed bold, broken links, tables whose rows don’t match the header, "---" that turns text into a heading, leftover placeholders, and inline image placements that match nothing. Errors block submit/update; warnings are advisory. Pass articleId to lint a saved draft (with optional overrides), or siteId + contentMarkdown for an unsaved draft. Saves nothing.',
+      inputSchema: {
+        articleId: z.string().min(1).optional().describe('Saved article to lint.'),
+        siteId: z.string().min(1).optional().describe('Site ID, when linting an unsaved draft.'),
+        contentMarkdown: z.string().optional().describe('Markdown body (required with siteId).'),
+        title: z.string().optional().describe('Title to check for typos.'),
+        metaDescription: z.string().optional().describe('Meta description to check for typos.'),
+        inlineImages: z
+          .array(
+            z.object({
+              placement: z.string().optional().describe('Placement text as you will submit it.'),
+              alt: z.string().optional().describe('Alt text.'),
+            }),
+          )
+          .max(10)
+          .optional()
+          .describe('Inline image placements to check against the body.'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    safeToolHandler(async (args) => {
+      const report = await lintExternalArticle(db, actor, args);
+      return jsonToolResult(lintSummary(report));
+    }),
+  );
+
+  server.registerTool(
+    'preview_article',
+    {
+      title: 'Preview article as the CMS will receive it',
+      description:
+        'Return a saved article’s body exactly as the publisher will build it, with every inline image embedded where it will land (placeholder URLs stand in for uploads), plus a lint report. Use it to confirm chart placement before a human approves. Read-only.',
+      inputSchema: {
+        articleId: z.string().min(1).describe('Article ID.'),
+        format: z
+          .enum(['markdown', 'html'])
+          .default('markdown')
+          .describe('markdown (default) or html as rendered for HTML-mode CMS sites.'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    safeToolHandler(async (args) => {
+      const preview = await previewExternalArticle(db, actor, args);
+      return jsonToolResult({
+        ...preview,
+        lintReport: lintSummary(preview.lintReport),
+        reviewUrl: buildReviewUrl(options.appBaseUrl, preview.articleId),
+      });
+    }),
+  );
+
+  server.registerTool(
+    'edit_article_draft',
+    {
+      title: 'Edit article draft with exact find-and-replace',
+      description:
+        'Apply exact find-and-replace edits to a saved draft instead of resending the whole article. Each oldText must appear exactly once (copy it from get_article) unless replaceAll is true. Optionally replace title, slug or metaDescription. Saves through the same SEO and typo/format gates as update_article_draft and returns the article to PENDING_REVIEW.',
+      inputSchema: {
+        articleId: z.string().min(1).describe('Article ID.'),
+        edits: z
+          .array(
+            z.object({
+              oldText: z.string().min(1).describe('Exact text to replace, copied from the current draft.'),
+              newText: z.string().describe('Replacement text (empty string deletes oldText).'),
+              replaceAll: z.boolean().default(false).describe('Replace every occurrence instead of exactly one.'),
+            }),
+          )
+          .max(50)
+          .default([])
+          .describe('Edits applied in order.'),
+        title: z.string().min(1).optional().describe('New title.'),
+        slug: z.string().min(1).optional().describe('New slug.'),
+        metaDescription: z.string().min(1).optional().describe('New meta description.'),
+        revisionNote: z.string().max(240).optional().describe('Short note explaining what changed.'),
+        model: z.string().optional().describe('External model label.'),
+        allowReopenPublished: z
+          .boolean()
+          .optional()
+          .describe('Required (true) when editing an already APPROVED or PUBLISHED article.'),
+        overrideReason: z
+          .string()
+          .min(5)
+          .max(500)
+          .optional()
+          .describe('Explicit reason when intentionally saving despite lint errors.'),
+      },
+    },
+    safeToolHandler(async (args) => {
+      const { articleId, ...rest } = args;
+      const result = await editExternalArticleDraft(db, actor, articleId, rest);
+      const reviewUrl = buildReviewUrl(options.appBaseUrl, result.article.id);
+      return jsonToolResult({
+        articleId: result.article.id,
+        status: result.article.status,
+        appliedEdits: result.appliedEdits,
+        reviewUrl,
+        wordCount: result.article.wordCount,
+        currentVersion: result.article.currentVersion,
+        linksStripped: result.linksStripped,
+        seoScore: result.seoReport.score,
+        seoVerdict: result.seoReport.verdict,
+        seoReport: result.seoReport,
+        lint: lintSummary(result.lintReport),
+      });
+    }),
+  );
+
+  server.registerTool(
+    'upload_article_image',
+    {
+      title: 'Upload hero or inline image',
+      description:
+        'Attach an image file (e.g. one made in ChatGPT) to a draft: the hero image, or an inline image by its imageId from get_article. Accepts base64 bytes or a data: URL; JPEG, PNG, WebP, AVIF or GIF up to 5 MB. Never publishes.',
+      inputSchema: {
+        articleId: z.string().min(1).describe('Article ID.'),
+        imageId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Inline image ID from get_article. Omit to upload the hero image.'),
+        mimeType: z.string().optional().describe('e.g. image/png (optional with a data: URL).'),
+        dataBase64: z.string().min(1).describe('Base64 image bytes or a data: URL.'),
+      },
+    },
+    safeToolHandler(async (args) => {
+      const result = await uploadExternalArticleImage(db, actor, args);
+      return jsonToolResult({
+        ...result,
+        reviewUrl: buildReviewUrl(options.appBaseUrl, result.articleId),
+      });
+    }),
+  );
+
+  server.registerTool(
+    'update_keyword',
+    {
+      title: 'Update keyword',
+      description:
+        'Change a keyword’s intent, priority, search volume or difficulty; skip it (status SKIPPED); re-queue it or release a stale claim (status QUEUED). Keywords that already have an article, or are DONE, keep their pipeline status. Use null to clear a metadata field.',
+      inputSchema: {
+        keywordId: z.string().min(1).describe('Keyword ID from list_keywords.'),
+        status: z.enum(['QUEUED', 'SKIPPED']).optional().describe('QUEUED re-queues or releases a claim; SKIPPED parks it.'),
+        intent: z.enum(SEARCH_INTENTS).nullable().optional().describe('Search intent, or null to clear.'),
+        priority: z.number().int().min(-1000).max(1000).optional().describe('Higher is drafted first.'),
+        searchVolume: z.number().int().min(0).nullable().optional().describe('Monthly search volume, or null.'),
+        difficulty: z.number().int().min(0).max(100).nullable().optional().describe('Difficulty 0-100, or null.'),
+      },
+    },
+    safeToolHandler(async (args) => {
+      const { keywordId, ...changes } = args;
+      const keyword = await updateKeyword(db, actor, keywordId, changes);
+      return jsonToolResult({
+        id: keyword.id,
+        siteId: keyword.siteId,
+        term: keyword.term,
+        status: keyword.status,
+        intent: keyword.intent,
+        priority: keyword.priority,
+        searchVolume: keyword.searchVolume,
+        difficulty: keyword.difficulty,
       });
     }),
   );
@@ -613,7 +860,8 @@ export function createScribeMcpServer(
               '3. Research primary sources on the web for every statistic, limit, rate, or factual claim, and date every figure ("as of Month Year"). Only insert a [VERIFY: ...] marker where no primary source can be confirmed.',
               '4. Draft following styleGuide, bannedPhrases, seoDraftingRules, and include styleGuide.requiredDisclaimer verbatim if set. Link internally ONLY to exact URLs from internalLinks (never invent same-host URLs).',
               '5. Call score_article_seo repeatedly until zero critical checks fail (and address warnings where possible).',
-              '6. Call submit_article_draft (passing your model label in `model`) and share the returned reviewUrl, SEO score, and any remaining [VERIFY] markers for the human reviewer.',
+              '6. Call lint_article with the draft body, title, meta description and inline image placements. Fix every error and every unmatched image placement (quote the start of the target paragraph, with no apostrophe inside the quotes).',
+              '7. Call submit_article_draft (passing your model label in `model`), then preview_article to confirm where each inline image lands. Share the returned reviewUrl, SEO score, lint warnings, and any remaining [VERIFY] markers for the human reviewer.',
             ]
               .filter(Boolean)
               .join('\n'),
@@ -647,8 +895,8 @@ export function createScribeMcpServer(
               'Follow this workflow using the Scribe MCP tools:',
               `1. Call get_writing_brief with { articleId: "${articleId}" } to load the current draft, style guide, SEO issues, and reviewer comments.`,
               '2. Improve the draft to address every SEO issue and review comment while keeping valid internalLinks only and dating all figures.',
-              `3. Call score_article_seo (passing excludeArticleId: "${articleId}") to confirm zero critical checks fail.`,
-              '4. Call update_article_draft with a concise revisionNote and return the updated SEO score and reviewUrl.',
+              `3. Call score_article_seo (passing excludeArticleId: "${articleId}") and lint_article (passing articleId plus your new content) to confirm zero critical checks fail and zero lint errors.`,
+              '4. For targeted fixes call edit_article_draft with exact find-and-replace edits; use update_article_draft only for a full rewrite. Include a concise revisionNote and return the updated SEO score, lint summary and reviewUrl.',
             ]
               .filter(Boolean)
               .join('\n'),

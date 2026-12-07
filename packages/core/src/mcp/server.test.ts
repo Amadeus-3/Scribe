@@ -5,7 +5,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createScribeMcpServer, MCP_RESOURCE_URIS, MCP_TOOL_NAMES } from './server';
 
 describe('createScribeMcpServer (unit)', () => {
-  it('exposes only the 10 read/sync/draft tools and never exposes approve/publish/credential/user tools', () => {
+  it('exposes only read/sync/lint/draft/keyword tools and never exposes approve/publish/credential/user tools', () => {
     expect(MCP_TOOL_NAMES).toEqual([
       'list_sites',
       'get_writing_brief',
@@ -17,7 +17,16 @@ describe('createScribeMcpServer (unit)', () => {
       'add_keywords',
       'submit_article_draft',
       'update_article_draft',
+      'lint_article',
+      'preview_article',
+      'edit_article_draft',
+      'upload_article_image',
+      'update_keyword',
     ]);
+
+    for (const forbidden of ['settings', 'style_guide', 'styleguide']) {
+      expect(MCP_TOOL_NAMES.some((name) => name.includes(forbidden))).toBe(false);
+    }
 
     for (const toolName of MCP_TOOL_NAMES) {
       expect(toolName).not.toMatch(/approve|publish|reject|credential|secret|user|delete/i);
