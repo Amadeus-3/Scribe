@@ -4,6 +4,11 @@ import { functions } from './index';
 import { PIPELINE_TICK_CONFIG } from './pipeline-tick';
 import { ARTICLE_AUTODRAFT_CONFIG } from './article-autodraft';
 import { DISCOVERY_RUN_CONFIG, WEEKLY_DISCOVERY_CONFIG } from './keyword-discovery';
+import { BRAND_EXTRACT_CONFIG } from './brand-extract';
+import { CAMPAIGN_BRIEF_CONFIG } from './campaign-brief';
+import { ASSET_GENERATE_CONFIG } from './asset-generate';
+import { ASSET_QA_CONFIG } from './asset-qa';
+import { ASSET_EXPORT_CONFIG } from './asset-export';
 
 /**
  * Wiring tests, not logic tests. The logic lives in pure functions in
@@ -40,6 +45,11 @@ describe('function registry', () => {
         DISCOVERY_RUN_CONFIG.id,
         PIPELINE_TICK_CONFIG.id,
         ARTICLE_AUTODRAFT_CONFIG.id,
+        BRAND_EXTRACT_CONFIG.id,
+        CAMPAIGN_BRIEF_CONFIG.id,
+        ASSET_GENERATE_CONFIG.id,
+        ASSET_QA_CONFIG.id,
+        ASSET_EXPORT_CONFIG.id,
       ]),
     );
   });

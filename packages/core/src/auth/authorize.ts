@@ -8,6 +8,27 @@ import type { Role } from '@prisma/client';
  * set below can never silently fall out of sync when an action is added.
  */
 export const ACTIONS = [
+  'brand.read',
+  'brand.create',
+  'brand.update',
+  'brand.archive',
+  'brandKit.read',
+  'brandKit.update',
+  'media.read',
+  'media.upload',
+  'media.delete',
+  'campaign.read',
+  'campaign.create',
+  'campaign.update',
+  'campaign.archive',
+  'asset.read',
+  'asset.create',
+  'asset.edit',
+  'asset.approve',
+  'asset.requestChanges',
+  'asset.reject',
+  'asset.export',
+  'asset.archive',
   'site.read',
   'site.create',
   'site.update',
@@ -37,13 +58,25 @@ export const ACTIONS = [
 
 export type Action = (typeof ACTIONS)[number];
 
+export interface ResourceScope {
+  organizationId?: string;
+  brandId?: string;
+}
+
 export interface Actor {
   id: string;
   role: Role;
+  organizationId?: string;
+  brandIds?: readonly string[];
 }
 
 // Read-only surface — available to every role.
 const READ_ACTIONS: readonly Action[] = [
+  'brand.read',
+  'brandKit.read',
+  'media.read',
+  'campaign.read',
+  'asset.read',
   'site.read',
   'styleGuide.read',
   'keyword.read',
@@ -52,10 +85,17 @@ const READ_ACTIONS: readonly Action[] = [
   'auditLog.read',
 ];
 
-// EDITOR: reviews, edits, approves/rejects articles and briefs (Spec §1.4).
-// No credential, user, settings, site, style-guide, or keyword management.
+// EDITOR: reviews, edits, approves/rejects articles, assets, and briefs (Spec §1.4).
+// No credential, user, settings, site, style-guide, brandKit, or keyword management.
 const EDITOR_ACTIONS: readonly Action[] = [
   ...READ_ACTIONS,
+  'media.upload',
+  'asset.edit',
+  'asset.approve',
+  'asset.requestChanges',
+  'asset.reject',
+  'asset.export',
+  'asset.archive',
   'article.edit',
   'article.approve',
   'article.requestChanges',
@@ -74,8 +114,8 @@ const ROLE_ACTIONS: Record<Role, ReadonlySet<Action>> = {
 export class AuthorizationError extends Error {
   readonly action: Action;
   readonly role: Role;
-  constructor(actor: Actor, action: Action) {
-    super(`Role ${actor.role} is not permitted to perform "${action}"`);
+  constructor(actor: Actor, action: Action, detail?: string) {
+    super(detail ?? `Role ${actor.role} is not permitted to perform "${action}"`);
     this.name = 'AuthorizationError';
     this.action = action;
     this.role = actor.role;
@@ -87,9 +127,15 @@ export function can(role: Role, action: Action): boolean {
   return ROLE_ACTIONS[role].has(action);
 }
 
-/** Enforce authorization; throws AuthorizationError when denied. */
-export function authorize(actor: Actor, action: Action): void {
+/** Enforce authorization (role + optional tenant resource scope); throws AuthorizationError when denied. */
+export function authorize(actor: Actor, action: Action, resource?: ResourceScope): void {
   if (!can(actor.role, action)) {
     throw new AuthorizationError(actor, action);
+  }
+  if (resource?.organizationId && actor.organizationId && actor.organizationId !== resource.organizationId) {
+    throw new AuthorizationError(actor, action, 'Resource belongs to a different organization');
+  }
+  if (resource?.brandId && actor.brandIds && !actor.brandIds.includes(resource.brandId)) {
+    throw new AuthorizationError(actor, action, 'Resource belongs to a different brand');
   }
 }

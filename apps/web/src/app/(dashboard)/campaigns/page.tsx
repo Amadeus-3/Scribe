@@ -1,0 +1,146 @@
+import Link from 'next/link';
+import { can, listCampaigns, prisma } from '@scribe/core';
+import { requireActor } from '@/lib/session';
+import { getActiveBrandContext } from '@/lib/brand-context';
+import {
+  Badge,
+  Card,
+  EmptyState,
+  Field,
+  PageHeader,
+  StatusBadge,
+  buttonClass,
+  inputClass,
+} from '@/components/ui';
+import { ActionForm } from '@/components/action-form';
+import { createCampaignAction } from '@/server/actions';
+
+export default async function CampaignsPage() {
+  const actor = await requireActor();
+  const { brands, activeBrand, scope } = await getActiveBrandContext(actor);
+  const campaigns = await listCampaigns(prisma, actor, {}, scope);
+  const canCreate = can(actor.role, 'campaign.create');
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Campaigns"
+        description={
+          activeBrand
+            ? `One brief feeding posts, carousels, stories, decks, and reels for ${activeBrand.name}.`
+            : 'Multi-format brand campaigns across accessible brands.'
+        }
+      />
+
+      <div className="grid gap-4 lg:grid-cols-[1.2fr_380px]">
+        <Card title={`Campaigns (${campaigns.length})`} description="Each asset inside a campaign keeps its own independent review gate.">
+          {campaigns.length === 0 ? (
+            <EmptyState
+              title="No campaigns yet"
+              description="Create a campaign from a topic or repurpose an existing published article."
+            />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[620px] text-sm">
+                <thead>
+                  <tr className="border-b border-border text-left text-xs text-muted">
+                    <th className="pb-2 font-medium">Campaign</th>
+                    <th className="pb-2 font-medium">Source</th>
+                    <th className="pb-2 font-medium">Assets</th>
+                    <th className="pb-2 font-medium">Status</th>
+                    <th className="pb-2 font-medium">Cost</th>
+                    <th className="pb-2 text-right font-medium">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {campaigns.map((c) => (
+                    <tr key={c.id} className="border-b border-border last:border-0">
+                      <td className="py-3">
+                        <Link href={`/campaigns/${c.id}`} className="font-medium text-fg hover:text-accent">
+                          {c.title}
+                        </Link>
+                      </td>
+                      <td>
+                        <Badge tone="muted">{c.source}</Badge>
+                      </td>
+                      <td className="text-xs tabular-nums text-muted">{c.assetCount}</td>
+                      <td>
+                        <StatusBadge status={c.status} />
+                      </td>
+                      <td className="text-xs tabular-nums text-muted">${c.costUsd.toFixed(4)}</td>
+                      <td className="text-right">
+                        <Link
+                          href={`/campaigns/${c.id}`}
+                          className={buttonClass({ variant: 'secondary', size: 'sm' })}
+                        >
+                          Open
+                        </Link>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+
+        <Card title="New Campaign" description="Define one shared topic/brief and fan out planned formats.">
+          {canCreate && brands.length > 0 ? (
+            <ActionForm action={createCampaignAction} submitLabel="Create campaign">
+              <Field label="Brand" name="brandId">
+                <select
+                  id="brandId"
+                  name="brandId"
+                  required
+                  defaultValue={activeBrand?.id ?? brands[0]?.id ?? ''}
+                  className={inputClass}
+                >
+                  {brands.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Campaign title / topic" name="title">
+                <input id="title" name="title" required placeholder="B2B SaaS Pricing Playbook" className={inputClass} />
+              </Field>
+              <Field label="Core message" name="coreMessage">
+                <input id="coreMessage" name="coreMessage" placeholder="Value metrics scale NRR faster than seat pricing." className={inputClass} />
+              </Field>
+              <div className="grid gap-2 sm:grid-cols-3">
+                <Field label="Posts" name="postCount">
+                  <input id="postCount" name="postCount" type="number" min={0} max={10} defaultValue={2} className={inputClass} />
+                </Field>
+                <Field label="Carousels" name="carouselCount">
+                  <input id="carouselCount" name="carouselCount" type="number" min={0} max={5} defaultValue={1} className={inputClass} />
+                </Field>
+                <Field label="Stories" name="storyCount">
+                  <input id="storyCount" name="storyCount" type="number" min={0} max={5} defaultValue={1} className={inputClass} />
+                </Field>
+                <Field label="Decks" name="slidesCount">
+                  <input id="slidesCount" name="slidesCount" type="number" min={0} max={3} defaultValue={0} className={inputClass} />
+                </Field>
+                <Field label="Reels" name="reelCount">
+                  <input id="reelCount" name="reelCount" type="number" min={0} max={3} defaultValue={1} className={inputClass} />
+                </Field>
+                <Field label="Language" name="language">
+                  <select id="language" name="language" defaultValue="en" className={inputClass}>
+                    <option value="en">EN</option>
+                    <option value="ar">AR</option>
+                  </select>
+                </Field>
+              </div>
+              <label className="flex items-center gap-2 text-xs text-muted">
+                <input type="checkbox" name="fanOutNow" defaultChecked />
+                Fan out planned assets immediately
+              </label>
+            </ActionForm>
+          ) : (
+            <p className="text-xs text-muted">Onboard a brand first or check permissions.</p>
+          )}
+        </Card>
+      </div>
+    </div>
+  );
+}

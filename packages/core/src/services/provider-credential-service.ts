@@ -3,6 +3,7 @@ import { authorize, type Action, type Actor } from '../auth/authorize';
 import { recordAudit } from '../audit/audit-log';
 import { decryptSecret, encryptSecret } from '../crypto/encryption';
 import { GscServiceAccountSchema, type GscServiceAccount } from '../keyword-sources/types';
+import { DEFAULT_ORGANIZATION_ID, ensureDefaultOrganization } from '../tenancy/organization';
 
 const OPENROUTER_PROVIDER = 'openrouter';
 const GEMINI_PROVIDER = 'gemini';
@@ -32,10 +33,11 @@ async function getProviderCredentialSummary(
   db: PrismaClient,
   actor: Actor,
   provider: Provider,
+  organizationId: string = DEFAULT_ORGANIZATION_ID,
 ): Promise<ProviderCredentialSummary> {
-  authorize(actor, 'settings.read');
+  authorize(actor, 'settings.read', { organizationId });
   const row = await db.providerCredential.findUnique({
-    where: { provider },
+    where: { organizationId_provider: { organizationId, provider } },
     select: { updatedAt: true },
   });
   const hasEnvFallback = Boolean(envProviderKey(provider));
@@ -53,8 +55,9 @@ async function setProviderApiKey(
   provider: Provider,
   label: string,
   apiKey: string,
+  organizationId: string = DEFAULT_ORGANIZATION_ID,
 ): Promise<void> {
-  authorize(actor, 'settings.update');
+  authorize(actor, 'settings.update', { organizationId });
   const trimmed = apiKey.trim();
   if (!trimmed) {
     throw new Error(`${label} API key is required.`);
@@ -62,9 +65,12 @@ async function setProviderApiKey(
 
   const ciphertext = encryptSecret(JSON.stringify({ apiKey: trimmed }));
   await db.$transaction(async (tx) => {
+    if (organizationId === DEFAULT_ORGANIZATION_ID) {
+      await ensureDefaultOrganization(tx);
+    }
     await tx.providerCredential.upsert({
-      where: { provider },
-      create: { provider, credentialsEnc: ciphertext },
+      where: { organizationId_provider: { organizationId, provider } },
+      create: { organizationId, provider, credentialsEnc: ciphertext },
       update: { credentialsEnc: ciphertext },
     });
     await recordAudit(tx, {
@@ -73,6 +79,7 @@ async function setProviderApiKey(
       action: 'providerCredential.updated',
       entityType: 'ProviderCredential',
       entityId: provider,
+      organizationId,
       metadata: { provider },
     });
   });
@@ -83,10 +90,11 @@ async function getProviderApiKey(
   actor: Actor,
   provider: Provider,
   action: Action = 'settings.update',
+  organizationId: string = DEFAULT_ORGANIZATION_ID,
 ): Promise<string | undefined> {
-  authorize(actor, action);
+  authorize(actor, action, { organizationId });
   const row = await db.providerCredential.findUnique({
-    where: { provider },
+    where: { organizationId_provider: { organizationId, provider } },
   });
   if (!row) return envProviderKey(provider);
 
@@ -153,10 +161,11 @@ function envGscJson(): string | undefined {
 export async function getGscCredentialSummary(
   db: PrismaClient,
   actor: Actor,
+  organizationId: string = DEFAULT_ORGANIZATION_ID,
 ): Promise<ProviderCredentialSummary> {
-  authorize(actor, 'settings.read');
+  authorize(actor, 'settings.read', { organizationId });
   const row = await db.providerCredential.findUnique({
-    where: { provider: GSC_PROVIDER },
+    where: { organizationId_provider: { organizationId, provider: GSC_PROVIDER } },
     select: { updatedAt: true },
   });
   const hasEnvFallback = Boolean(envGscJson());
@@ -172,8 +181,9 @@ export async function setGscServiceAccount(
   db: PrismaClient,
   actor: Actor,
   json: string,
+  organizationId: string = DEFAULT_ORGANIZATION_ID,
 ): Promise<void> {
-  authorize(actor, 'settings.update');
+  authorize(actor, 'settings.update', { organizationId });
   let raw: unknown;
   try {
     raw = JSON.parse(json);
@@ -183,9 +193,12 @@ export async function setGscServiceAccount(
   const sa = GscServiceAccountSchema.parse(raw);
   const ciphertext = encryptSecret(JSON.stringify(sa));
   await db.$transaction(async (tx) => {
+    if (organizationId === DEFAULT_ORGANIZATION_ID) {
+      await ensureDefaultOrganization(tx);
+    }
     await tx.providerCredential.upsert({
-      where: { provider: GSC_PROVIDER },
-      create: { provider: GSC_PROVIDER, credentialsEnc: ciphertext },
+      where: { organizationId_provider: { organizationId, provider: GSC_PROVIDER } },
+      create: { organizationId, provider: GSC_PROVIDER, credentialsEnc: ciphertext },
       update: { credentialsEnc: ciphertext },
     });
     await recordAudit(tx, {
@@ -194,6 +207,7 @@ export async function setGscServiceAccount(
       action: 'providerCredential.updated',
       entityType: 'ProviderCredential',
       entityId: GSC_PROVIDER,
+      organizationId,
       metadata: { provider: GSC_PROVIDER },
     });
   });
@@ -204,9 +218,12 @@ export async function getGscServiceAccount(
   db: PrismaClient,
   actor: Actor,
   action: Action = 'keyword.create',
+  organizationId: string = DEFAULT_ORGANIZATION_ID,
 ): Promise<GscServiceAccount | undefined> {
-  authorize(actor, action);
-  const row = await db.providerCredential.findUnique({ where: { provider: GSC_PROVIDER } });
+  authorize(actor, action, { organizationId });
+  const row = await db.providerCredential.findUnique({
+    where: { organizationId_provider: { organizationId, provider: GSC_PROVIDER } },
+  });
   let raw: unknown;
   try {
     if (row) {

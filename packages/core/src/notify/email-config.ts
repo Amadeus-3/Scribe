@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { authorize, type Actor } from '../auth/authorize';
 import { recordAudit } from '../audit/audit-log';
 import { decryptSecret, encryptSecret } from '../crypto/encryption';
+import { DEFAULT_ORGANIZATION_ID, ensureDefaultOrganization } from '../tenancy/organization';
 
 /**
  * Outbound email (invitations, password resets, review digest) configured from
@@ -80,8 +81,11 @@ function envEmailConfig(env: NodeJS.ProcessEnv = process.env): EmailConfig | nul
 
 async function storedEmailConfig(
   db: PrismaClient,
+  organizationId: string = DEFAULT_ORGANIZATION_ID,
 ): Promise<{ config: EmailConfig | null; updatedAt: Date } | null> {
-  const row = await db.providerCredential.findUnique({ where: { provider: EMAIL_PROVIDER } });
+  const row = await db.providerCredential.findUnique({
+    where: { organizationId_provider: { organizationId, provider: EMAIL_PROVIDER } },
+  });
   if (!row) return null;
   let raw: unknown;
   try {
@@ -126,14 +130,18 @@ export async function setEmailConfig(
   db: PrismaClient,
   actor: Actor,
   input: unknown,
+  organizationId: string = DEFAULT_ORGANIZATION_ID,
 ): Promise<void> {
-  authorize(actor, 'settings.update');
+  authorize(actor, 'settings.update', { organizationId });
   const config = EmailConfigSchema.parse(input);
   const ciphertext = encryptSecret(JSON.stringify(config));
   await db.$transaction(async (tx) => {
+    if (organizationId === DEFAULT_ORGANIZATION_ID) {
+      await ensureDefaultOrganization(tx);
+    }
     await tx.providerCredential.upsert({
-      where: { provider: EMAIL_PROVIDER },
-      create: { provider: EMAIL_PROVIDER, credentialsEnc: ciphertext },
+      where: { organizationId_provider: { organizationId, provider: EMAIL_PROVIDER } },
+      create: { organizationId, provider: EMAIL_PROVIDER, credentialsEnc: ciphertext },
       update: { credentialsEnc: ciphertext },
     });
     await recordAudit(tx, {
@@ -142,16 +150,23 @@ export async function setEmailConfig(
       action: 'providerCredential.updated',
       entityType: 'ProviderCredential',
       entityId: EMAIL_PROVIDER,
+      organizationId,
       metadata: { provider: EMAIL_PROVIDER },
     });
   });
 }
 
 /** Drop the stored config so the environment fallback (if any) applies again. */
-export async function clearEmailConfig(db: PrismaClient, actor: Actor): Promise<void> {
-  authorize(actor, 'settings.update');
+export async function clearEmailConfig(
+  db: PrismaClient,
+  actor: Actor,
+  organizationId: string = DEFAULT_ORGANIZATION_ID,
+): Promise<void> {
+  authorize(actor, 'settings.update', { organizationId });
   await db.$transaction(async (tx) => {
-    const deleted = await tx.providerCredential.deleteMany({ where: { provider: EMAIL_PROVIDER } });
+    const deleted = await tx.providerCredential.deleteMany({
+      where: { organizationId, provider: EMAIL_PROVIDER },
+    });
     if (deleted.count === 0) return;
     await recordAudit(tx, {
       actorId: actor.id,
@@ -159,6 +174,7 @@ export async function clearEmailConfig(db: PrismaClient, actor: Actor): Promise<
       action: 'providerCredential.cleared',
       entityType: 'ProviderCredential',
       entityId: EMAIL_PROVIDER,
+      organizationId,
       metadata: { provider: EMAIL_PROVIDER },
     });
   });

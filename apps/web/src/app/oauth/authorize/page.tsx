@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation';
 import { McpAuthError, prisma, validateOAuthAuthorizeRequest } from '@scribe/core';
 import { auth } from '@/auth';
 import { AuthShell } from '@/components/auth-shell';
+import { CrossMark } from '@/components/brand';
 import { OAuthConsentForm } from '@/components/oauth-consent-form';
 import { Badge, buttonClass } from '@/components/ui';
 
@@ -56,6 +57,7 @@ export default async function OAuthAuthorizePage({
       err instanceof McpAuthError ? err.message : 'Invalid OAuth authorization request.';
     return (
       <AuthShell
+        eyebrow="MCP client consent"
         title="Authorization error"
         description="This MCP connection request could not be verified."
         footer={
@@ -64,8 +66,12 @@ export default async function OAuthAuthorizePage({
           </Link>
         }
       >
-        <p className="rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
-          {message}
+        <p
+          role="alert"
+          className="flex items-start gap-2 rounded-[4px] border border-danger bg-danger/8 px-3 py-2 text-[13px] text-fg"
+        >
+          <CrossMark size={10} color="#FF6B57" className="mt-1" />
+          <span>{message}</span>
         </p>
       </AuthShell>
     );
@@ -78,7 +84,7 @@ export default async function OAuthAuthorizePage({
 
   if (!user || user.status !== 'ACTIVE') {
     return (
-      <AuthShell title="Account unavailable">
+      <AuthShell eyebrow="MCP client consent" title="Account unavailable">
         <p className="text-sm text-muted">
           Your account must be active to authorize an MCP connection.
         </p>
@@ -93,36 +99,38 @@ export default async function OAuthAuthorizePage({
 
   return (
     <AuthShell
-      title="Connect MCP client"
-      description={`${client.clientName} wants to connect to your Scribe workspace.`}
+      eyebrow="MCP client consent"
+      title={`${client.clientName} wants access to Scribe`}
       footer={
         <span>
-          Signed in as <span className="text-fg">{user.email}</span> ({user.role})
+          Signed in as <span className="text-fg">{user.email}</span>{' '}
+          <Badge tone="pill" className="ml-1">
+            {user.role}
+          </Badge>
         </span>
       }
     >
-      <div className="grid gap-3 text-xs leading-5 text-muted">
-        <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-panel-2 px-3 py-2">
-          <span className="font-medium text-fg">{client.clientName}</span>
-          <Badge tone="ok">{user.role}</Badge>
-        </div>
+      <div className="rounded-[4px] border border-border bg-panel p-5">
+        <ul className="grid gap-2.5 text-[13px] leading-[1.45] text-fg-soft">
+          <li className="flex gap-2.5">
+            <span className="font-mono text-accent">+</span>
+            <span>Read articles, briefs, sites, style guides, and keywords</span>
+          </li>
+          <li className="flex gap-2.5">
+            <span className="font-mono text-accent">+</span>
+            <span>Queue keywords, run SEO scoring, and write or update drafts</span>
+          </li>
+          <li className="flex gap-2.5">
+            <span className="font-mono text-danger">×</span>
+            <span>
+              <strong className="text-fg">Never</strong> approve or publish, manage credentials, or
+              change team settings. Only a person can.
+            </span>
+          </li>
+        </ul>
 
-        <div>
-          <div className="font-medium text-fg">This connection will be able to:</div>
-          <ul className="mt-1 list-disc space-y-1 pl-4">
-            <li>Read sites, style guides, keywords, and article drafts.</li>
-            <li>Queue keywords and run Scribe’s SEO scorer.</li>
-            <li>Save and update article drafts in PENDING_REVIEW.</li>
-          </ul>
-        </div>
-
-        <div className="rounded-md border border-accent/30 bg-accent/10 px-3 py-2 text-fg">
-          <span className="font-medium">Human gate enforced:</span> MCP clients cannot approve or
-          publish articles, manage credentials, or change team settings.
-        </div>
+        <OAuthConsentForm clientName={client.clientName} params={params} />
       </div>
-
-      <OAuthConsentForm clientName={client.clientName} params={params} />
     </AuthShell>
   );
 }

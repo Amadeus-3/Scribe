@@ -22,6 +22,11 @@ describe('createScribeMcpServer (unit)', () => {
       'edit_article_draft',
       'upload_article_image',
       'update_keyword',
+      'list_brands',
+      'get_brand_kit',
+      'create_asset',
+      'update_asset_spec',
+      'preview_asset',
     ]);
 
     for (const forbidden of ['settings', 'style_guide', 'styleguide']) {

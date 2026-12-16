@@ -68,7 +68,29 @@ export const REDACT_PATHS: string[] = [
   '*.private_key',
   'client_email',
   '*.client_email',
+  // Storage & TTS secrets
+  'S3_SECRET_ACCESS_KEY',
+  'TTS_API_KEY',
+  'ELEVENLABS_API_KEY',
+  'OPENAI_API_KEY',
+  'secretAccessKey',
+  '*.secretAccessKey',
 ];
+
+/**
+ * Strip query strings and fragments before logging any storage or presigned URL
+ * so `X-Amz-Signature` and temporary credentials can never enter logs.
+ */
+export function stripUrlQuery(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    parsed.search = '';
+    parsed.hash = '';
+    return parsed.toString();
+  } catch {
+    return rawUrl.split(/[?#]/, 1)[0] ?? rawUrl;
+  }
+}
 
 export interface CreateLoggerOptions {
   service?: string;

@@ -2,13 +2,18 @@ import type { Prisma, PrismaClient, StyleGuide } from '@prisma/client';
 import { authorize, type Actor } from '../auth/authorize';
 import { recordAudit } from '../audit/audit-log';
 import { StyleGuideInputSchema } from '../domain/style-guide';
+import { assertSiteInScope, type TenantScope } from '../tenancy/scope';
 
 export async function getStyleGuide(
   db: PrismaClient,
   actor: Actor,
   siteId: string,
+  scope?: TenantScope,
 ): Promise<StyleGuide | null> {
-  authorize(actor, 'styleGuide.read');
+  authorize(actor, 'styleGuide.read', scope);
+  if (scope) {
+    await assertSiteInScope(db, siteId, scope);
+  }
   return db.styleGuide.findUnique({ where: { siteId } });
 }
 
@@ -17,8 +22,9 @@ export async function upsertStyleGuide(
   actor: Actor,
   siteId: string,
   input: unknown,
+  scope?: TenantScope,
 ): Promise<StyleGuide> {
-  authorize(actor, 'styleGuide.update');
+  authorize(actor, 'styleGuide.update', scope);
   const data = StyleGuideInputSchema.parse(input);
   const fields = {
     systemPrompt: data.systemPrompt,
@@ -37,6 +43,13 @@ export async function upsertStyleGuide(
     geo: data.geo ?? null,
   };
   return db.$transaction(async (tx) => {
+    const scoped = scope ? await assertSiteInScope(tx, siteId, scope) : null;
+    if (scoped) {
+      authorize(actor, 'styleGuide.update', {
+        organizationId: scoped.organizationId,
+        brandId: scoped.brandId,
+      });
+    }
     const guide = await tx.styleGuide.upsert({
       where: { siteId },
       create: { siteId, ...fields },
@@ -48,6 +61,7 @@ export async function upsertStyleGuide(
       action: 'styleGuide.upserted',
       entityType: 'StyleGuide',
       entityId: guide.id,
+      ...(scoped ? { organizationId: scoped.organizationId, brandId: scoped.brandId } : {}),
       metadata: { siteId },
     });
     return guide;

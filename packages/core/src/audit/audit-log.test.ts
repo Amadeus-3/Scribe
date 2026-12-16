@@ -45,4 +45,29 @@ describe('recordAudit', () => {
       },
     });
   });
+
+  it('forwards organizationId and brandId when supplied', async () => {
+    const create = vi.fn().mockResolvedValue({});
+    const db = { auditLog: { create } } as unknown as Db;
+    await recordAudit(db, {
+      actorId: 'u1',
+      actorType: 'human',
+      action: 'brand.created',
+      entityType: 'Brand',
+      entityId: 'b1',
+      organizationId: 'org_default',
+      brandId: 'b1',
+    });
+    expect(create).toHaveBeenCalledWith({
+      data: {
+        actorId: 'u1',
+        actorType: 'human',
+        action: 'brand.created',
+        entityType: 'Brand',
+        entityId: 'b1',
+        organizationId: 'org_default',
+        brandId: 'b1',
+      },
+    });
+  });
 });

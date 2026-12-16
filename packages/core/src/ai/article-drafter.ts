@@ -147,6 +147,8 @@ export function buildArticleDraftMessages({
   keyword,
   instructions,
   styleGuide,
+  brandContext,
+  brandVoice,
   taxonomy,
   internalLinks,
   revision,
@@ -168,12 +170,25 @@ export function buildArticleDraftMessages({
     readingLevel?: string | null;
     bannedPhrases?: unknown;
   };
+  brandContext?: {
+    summary?: string;
+    differentiators?: string[];
+    proofPoints?: Array<{ claim: string; sourceUrl: string }>;
+    restrictedClaims?: string[];
+  };
+  brandVoice?: {
+    tone?: string;
+    audience?: string;
+    bannedPhrases?: string[];
+    readingLevel?: string;
+  };
   taxonomy?: DraftTaxonomy;
   revision?: ArticleRevisionContext;
 }): Array<{ role: 'system' | 'user'; content: string }> {
-  const bannedPhrases = Array.isArray(styleGuide.bannedPhrases)
+  const styleBanned = Array.isArray(styleGuide.bannedPhrases)
     ? styleGuide.bannedPhrases.filter((phrase): phrase is string => typeof phrase === 'string')
     : [];
+  const bannedPhrases = [...new Set([...(brandVoice?.bannedPhrases ?? []), ...styleBanned])];
 
   const hasCategories = (taxonomy?.categories.length ?? 0) > 0;
   const hasTags = (taxonomy?.tags.length ?? 0) > 0;
@@ -218,12 +233,37 @@ export function buildArticleDraftMessages({
         `Site URL: ${siteUrl}`,
         `Primary keyword: ${keyword}`,
         instructions ? `Extra article instructions:\n${instructions}` : null,
-        styleGuide.businessContext ? `Business context:\n${styleGuide.businessContext}` : null,
-        styleGuide.audienceNotes ? `Audience notes:\n${styleGuide.audienceNotes}` : null,
+        styleGuide.businessContext
+          ? `Business context:\n${styleGuide.businessContext}`
+          : brandContext?.summary
+            ? `Brand context:\n${brandContext.summary}`
+            : null,
+        brandContext?.differentiators && brandContext.differentiators.length > 0
+          ? `Brand differentiators:\n- ${brandContext.differentiators.join('\n- ')}`
+          : null,
+        brandContext?.proofPoints && brandContext.proofPoints.length > 0
+          ? `Verified brand proof points (cite source URL if used):\n${brandContext.proofPoints
+              .map((p) => `- ${p.claim} (${p.sourceUrl})`)
+              .join('\n')}`
+          : null,
+        brandContext?.restrictedClaims && brandContext.restrictedClaims.length > 0
+          ? `Restricted claims (NEVER make these):\n- ${brandContext.restrictedClaims.join('\n- ')}`
+          : null,
+        styleGuide.audienceNotes
+          ? `Audience notes:\n${styleGuide.audienceNotes}`
+          : brandVoice?.audience
+            ? `Audience notes:\n${brandVoice.audience}`
+            : null,
         styleGuide.seoGuidance ? `SEO guidance:\n${styleGuide.seoGuidance}` : null,
-        styleGuide.toneNotes ? `Tone notes:\n${styleGuide.toneNotes}` : null,
+        styleGuide.toneNotes
+          ? `Tone notes:\n${styleGuide.toneNotes}`
+          : brandVoice?.tone
+            ? `Tone notes:\n${brandVoice.tone}`
+            : null,
         styleGuide.formattingRules ? `Formatting rules:\n${styleGuide.formattingRules}` : null,
-        styleGuide.readingLevel ? `Reading level:\n${styleGuide.readingLevel}` : null,
+        styleGuide.readingLevel ?? brandVoice?.readingLevel
+          ? `Reading level:\n${styleGuide.readingLevel ?? brandVoice?.readingLevel}`
+          : null,
         styleGuide.imagePromptInstructions
           ? `Image prompt instructions:\n${styleGuide.imagePromptInstructions}`
           : null,
@@ -287,6 +327,8 @@ export async function draftArticleWithOpenRouter({
   keyword,
   instructions,
   styleGuide,
+  brandContext,
+  brandVoice,
   taxonomy,
   internalLinks,
   revision,
@@ -299,6 +341,8 @@ export async function draftArticleWithOpenRouter({
   keyword: string;
   instructions?: string;
   styleGuide: Parameters<typeof buildArticleDraftMessages>[0]['styleGuide'];
+  brandContext?: Parameters<typeof buildArticleDraftMessages>[0]['brandContext'];
+  brandVoice?: Parameters<typeof buildArticleDraftMessages>[0]['brandVoice'];
   taxonomy?: DraftTaxonomy;
   internalLinks?: Array<{ title: string; url: string }>;
   revision?: ArticleRevisionContext;
@@ -325,6 +369,8 @@ export async function draftArticleWithOpenRouter({
         keyword,
         instructions,
         styleGuide,
+        brandContext,
+        brandVoice,
         taxonomy,
         internalLinks,
         revision,

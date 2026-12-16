@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { createLogger, REDACT_PATHS } from './logger';
+import { createLogger, REDACT_PATHS, stripUrlQuery } from './logger';
 
 describe('logger redaction', () => {
   it('lists critical secret-bearing fields in the redaction paths', () => {
@@ -9,6 +9,10 @@ describe('logger redaction', () => {
       'ANTHROPIC_API_KEY',
       'AUTH_SECRET',
       'ENCRYPTION_KEY',
+      'S3_SECRET_ACCESS_KEY',
+      'TTS_API_KEY',
+      'secretAccessKey',
+      '*.secretAccessKey',
       'credentialsEnc',
       '*.credentialsEnc',
       'cmsCredentialsEnc',
@@ -26,6 +30,14 @@ describe('logger redaction', () => {
     ]) {
       expect(REDACT_PATHS).toContain(path);
     }
+  });
+
+  it('strips query parameters from presigned URLs before logging', () => {
+    expect(
+      stripUrlQuery(
+        'https://minio.internal/scribe/org/1/file.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=deadbeef',
+      ),
+    ).toBe('https://minio.internal/scribe/org/1/file.png');
   });
 
   it('masks secret-bearing fields in emitted log lines (Spec §10.1.3)', () => {

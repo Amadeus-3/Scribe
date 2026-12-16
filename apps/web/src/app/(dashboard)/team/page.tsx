@@ -45,8 +45,9 @@ export default async function TeamPage() {
   return (
     <>
       <PageHeader
+        eyebrow="Settings · Team"
         title="Team"
-        description="Who can sign in and what they may do. Access is by invitation: nobody can sign up on their own. ADMIN manages everything, EDITOR reviews and approves articles, VIEWER reads. A reset link lets someone who forgot their password choose a new one."
+        description="Who can sign in and what they may do. Access is by invitation: nobody can sign up on their own. ADMIN manages everything, EDITOR reviews and approves articles, VIEWER reads."
       />
       <div className="grid gap-6">
         <Card
@@ -85,23 +86,23 @@ export default async function TeamPage() {
           <div className="overflow-x-auto">
             <table className="w-full min-w-[880px] text-sm">
               <thead>
-                <tr className="border-b border-border text-left text-xs text-muted">
-                  <th className="pb-2 font-medium">Email</th>
-                  <th className="pb-2 font-medium">Status</th>
-                  <th className="pb-2 font-medium">Role</th>
-                  <th className="pb-2 font-medium">Last sign-in</th>
-                  <th className="pb-2 font-medium">Invited by</th>
-                  <th className="pb-2 font-medium">Actions</th>
+                <tr className="border-b border-border text-left font-mono text-[11px] uppercase tracking-[0.06em] text-muted">
+                  <th className="pb-2.5 font-medium">Email</th>
+                  <th className="pb-2.5 font-medium">Status</th>
+                  <th className="pb-2.5 font-medium">Role</th>
+                  <th className="pb-2.5 font-medium">Last sign-in</th>
+                  <th className="pb-2.5 font-medium">Invited by</th>
+                  <th className="pb-2.5 font-medium">Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {team.map((member) => {
                   const isSelf = member.id === actor.id;
                   return (
-                    <tr key={member.id} className="border-b border-border/60 align-top">
+                    <tr key={member.id} className="border-t border-panel-2 align-top">
                       <td className="py-3 pr-3">
-                        <div className="font-medium text-fg">{member.email}</div>
-                        {isSelf ? <div className="text-xs text-muted">you</div> : null}
+                        <div className="font-semibold text-fg">{member.email}</div>
+                        {isSelf ? <div className="font-mono text-[11px] text-accent">you</div> : null}
                       </td>
                       <td className="py-3 pr-3">
                         <Badge tone={statusTone(member.status)}>{member.status}</Badge>
@@ -113,7 +114,7 @@ export default async function TeamPage() {
                             name="role"
                             defaultValue={member.role}
                             aria-label={`Role for ${member.email}`}
-                            className={`${inputClass} h-8 w-32 py-0 text-xs`}
+                            className={`${inputClass} w-32 font-mono text-xs`}
                           >
                             {ROLES.map((role) => (
                               <option key={role} value={role}>

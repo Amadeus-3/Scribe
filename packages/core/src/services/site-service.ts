@@ -2,6 +2,8 @@ import type { CmsType, PrismaClient, Site, SiteStatus } from '@prisma/client';
 import { authorize, type Actor } from '../auth/authorize';
 import { recordAudit } from '../audit/audit-log';
 import { encryptSecret, decryptSecret } from '../crypto/encryption';
+import type { Db } from '../db/types';
+import { slugifyBrandName } from '../domain/brand';
 import { normalizeArticlePathPrefix } from '../domain/internal-links';
 import {
   CmsCredentialsSchema,
@@ -10,6 +12,14 @@ import {
   type CmsCredentials,
   type SiteCredentialsSummary,
 } from '../domain/site';
+import { DEFAULT_ORGANIZATION_ID, ensureDefaultOrganization } from '../tenancy/organization';
+import {
+  CrossTenantAccessError,
+  assertBrandInScope,
+  assertSiteInScope,
+  siteWhere,
+  type TenantScope,
+} from '../tenancy/scope';
 
 /**
  * Site management service (Spec §6, §8, Phase 1). Every function authorizes the
@@ -19,6 +29,7 @@ import {
  */
 export interface SiteDTO {
   id: string;
+  brandId: string;
   name: string;
   baseUrl: string;
   /** Public URL path prefix for posts (e.g. "/blog"); null = site root. */
@@ -26,7 +37,6 @@ export interface SiteDTO {
   cmsType: CmsType;
   defaultAuthor: string | null;
   status: SiteStatus;
-  briefAutoApprove: boolean;
   /** Google Search Console property id (non-secret) for trending-topic discovery. */
   gscPropertyUrl: string | null;
   /** Whether the weekly discovery cron should run for this site. */
@@ -43,13 +53,13 @@ export interface SiteDTO {
 function toSiteDTO(site: Site): SiteDTO {
   return {
     id: site.id,
+    brandId: site.brandId,
     name: site.name,
     baseUrl: site.baseUrl,
     articlePathPrefix: site.articlePathPrefix,
     cmsType: site.cmsType,
     defaultAuthor: site.defaultAuthor,
     status: site.status,
-    briefAutoApprove: site.briefAutoApprove,
     gscPropertyUrl: site.gscPropertyUrl,
     discoveryEnabled: site.discoveryEnabled,
     autopilotEnabled: site.autopilotEnabled,
@@ -95,7 +105,9 @@ function toCredentialsSummary(
         tags: 'tags',
       },
       contentFormat: strapi?.contentFormat ?? 'HTML',
-      publicationStatus: strapi?.publicationStatus ?? 'PUBLISHED',
+      // A site that was never configured starts safe. Stored credentials always
+      // carry their own value, so existing sites keep publishing as they do today.
+      publicationStatus: strapi?.publicationStatus ?? 'DRAFT',
       locale: strapi?.locale ?? null,
       hasSecret: credentials?.cmsType === 'STRAPI' && credentials.apiToken.length > 0,
     };
@@ -108,30 +120,97 @@ function toCredentialsSummary(
   };
 }
 
-export async function listSites(db: PrismaClient, actor: Actor): Promise<SiteDTO[]> {
-  authorize(actor, 'site.read');
-  const sites = await db.site.findMany({ orderBy: { createdAt: 'desc' } });
+async function createAutoBrandForSite(
+  tx: Db,
+  organizationId: string,
+  name: string,
+  baseUrl: string,
+): Promise<{ id: string; organizationId: string }> {
+  if (organizationId === DEFAULT_ORGANIZATION_ID) {
+    await ensureDefaultOrganization(tx);
+  }
+  const baseSlug = slugifyBrandName(name);
+  let slug = baseSlug;
+  for (let suffix = 2; suffix < 100; suffix += 1) {
+    const existing = await tx.brand.findUnique({
+      where: { organizationId_slug: { organizationId, slug } },
+      select: { id: true },
+    });
+    if (!existing) break;
+    slug = `${baseSlug}-${suffix}`;
+  }
+  const brand = await tx.brand.create({
+    data: {
+      organizationId,
+      name,
+      slug,
+      primaryUrl: baseUrl,
+    },
+    select: { id: true, organizationId: true },
+  });
+  return brand;
+}
+
+export async function listSites(
+  db: PrismaClient,
+  actor: Actor,
+  scope?: TenantScope,
+): Promise<SiteDTO[]> {
+  authorize(actor, 'site.read', scope);
+  const sites = await db.site.findMany({
+    where: siteWhere(scope),
+    orderBy: { createdAt: 'desc' },
+  });
   return sites.map(toSiteDTO);
 }
 
-export async function getSite(db: PrismaClient, actor: Actor, id: string): Promise<SiteDTO | null> {
-  authorize(actor, 'site.read');
-  const site = await db.site.findUnique({ where: { id } });
+export async function getSite(
+  db: PrismaClient,
+  actor: Actor,
+  id: string,
+  scope?: TenantScope,
+): Promise<SiteDTO | null> {
+  authorize(actor, 'site.read', scope);
+  const site = await db.site.findFirst({ where: { id, ...siteWhere(scope) } });
   return site ? toSiteDTO(site) : null;
 }
 
-export async function createSite(db: PrismaClient, actor: Actor, input: unknown): Promise<SiteDTO> {
-  authorize(actor, 'site.create');
+export async function createSite(
+  db: PrismaClient,
+  actor: Actor,
+  input: unknown,
+  scope?: TenantScope,
+): Promise<SiteDTO> {
+  authorize(actor, 'site.create', scope);
   const data = SiteInputSchema.parse(input);
+  if (data.brandId && scope?.brandId && data.brandId !== scope.brandId) {
+    throw new CrossTenantAccessError('Brand not found.');
+  }
+  const requestedBrandId = data.brandId ?? scope?.brandId;
+
   return db.$transaction(async (tx) => {
+    const brand = requestedBrandId
+      ? await assertBrandInScope(tx, requestedBrandId, scope)
+      : await createAutoBrandForSite(
+          tx,
+          scope?.organizationId ?? actor.organizationId ?? DEFAULT_ORGANIZATION_ID,
+          data.name,
+          data.baseUrl,
+        );
+
+    authorize(actor, 'site.create', {
+      organizationId: brand.organizationId,
+      brandId: brand.id,
+    });
+
     const site = await tx.site.create({
       data: {
+        brandId: brand.id,
         name: data.name,
         baseUrl: data.baseUrl,
         articlePathPrefix: normalizeArticlePathPrefix(data.articlePathPrefix) || null,
         cmsType: data.cmsType,
         defaultAuthor: data.defaultAuthor ?? null,
-        briefAutoApprove: data.briefAutoApprove,
         gscPropertyUrl: data.gscPropertyUrl ?? null,
         discoveryEnabled: data.discoveryEnabled,
         autopilotEnabled: data.autopilotEnabled,
@@ -144,6 +223,8 @@ export async function createSite(db: PrismaClient, actor: Actor, input: unknown)
       action: 'site.created',
       entityType: 'Site',
       entityId: site.id,
+      organizationId: brand.organizationId,
+      brandId: brand.id,
       metadata: { name: site.name, baseUrl: site.baseUrl },
     });
     return toSiteDTO(site);
@@ -155,10 +236,16 @@ export async function updateSite(
   actor: Actor,
   id: string,
   input: unknown,
+  scope?: TenantScope,
 ): Promise<SiteDTO> {
-  authorize(actor, 'site.update');
+  authorize(actor, 'site.update', scope);
   const data = SiteInputSchema.parse(input);
   return db.$transaction(async (tx) => {
+    const scoped = await assertSiteInScope(tx, id, scope);
+    authorize(actor, 'site.update', {
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
+    });
     const current = await tx.site.findUniqueOrThrow({ where: { id } });
     const cmsTypeChanged = current.cmsType !== data.cmsType;
     const site = await tx.site.update({
@@ -170,7 +257,6 @@ export async function updateSite(
         cmsType: data.cmsType,
         ...(cmsTypeChanged ? { cmsCredentialsEnc: null } : {}),
         defaultAuthor: data.defaultAuthor ?? null,
-        briefAutoApprove: data.briefAutoApprove,
         gscPropertyUrl: data.gscPropertyUrl ?? null,
         discoveryEnabled: data.discoveryEnabled,
         autopilotEnabled: data.autopilotEnabled,
@@ -183,15 +269,27 @@ export async function updateSite(
       action: 'site.updated',
       entityType: 'Site',
       entityId: site.id,
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
       metadata: { cmsType: site.cmsType, credentialsCleared: cmsTypeChanged },
     });
     return toSiteDTO(site);
   });
 }
 
-export async function deleteSite(db: PrismaClient, actor: Actor, id: string): Promise<SiteDTO> {
-  authorize(actor, 'site.delete');
+export async function deleteSite(
+  db: PrismaClient,
+  actor: Actor,
+  id: string,
+  scope?: TenantScope,
+): Promise<SiteDTO> {
+  authorize(actor, 'site.delete', scope);
   return db.$transaction(async (tx) => {
+    const scoped = await assertSiteInScope(tx, id, scope);
+    authorize(actor, 'site.delete', {
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
+    });
     const site = await tx.site.delete({ where: { id } });
     await recordAudit(tx, {
       actorId: actor.id,
@@ -199,6 +297,8 @@ export async function deleteSite(db: PrismaClient, actor: Actor, id: string): Pr
       action: 'site.deleted',
       entityType: 'Site',
       entityId: site.id,
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
       metadata: { name: site.name, baseUrl: site.baseUrl, cmsType: site.cmsType },
     });
     return toSiteDTO(site);
@@ -210,9 +310,15 @@ export async function setSiteStatus(
   actor: Actor,
   id: string,
   status: SiteStatus,
+  scope?: TenantScope,
 ): Promise<SiteDTO> {
-  authorize(actor, 'site.update');
+  authorize(actor, 'site.update', scope);
   return db.$transaction(async (tx) => {
+    const scoped = await assertSiteInScope(tx, id, scope);
+    authorize(actor, 'site.update', {
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
+    });
     const site = await tx.site.update({ where: { id }, data: { status } });
     await recordAudit(tx, {
       actorId: actor.id,
@@ -220,6 +326,8 @@ export async function setSiteStatus(
       action: 'site.status.changed',
       entityType: 'Site',
       entityId: site.id,
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
       metadata: { status },
     });
     return toSiteDTO(site);
@@ -235,14 +343,20 @@ export async function setSiteCredentials(
   actor: Actor,
   id: string,
   credentials: unknown,
+  scope?: TenantScope,
 ): Promise<void> {
-  authorize(actor, 'site.credentials.manage');
+  authorize(actor, 'site.credentials.manage', scope);
   const base = credentials && typeof credentials === 'object' ? credentials : {};
   const parsed = CmsCredentialsSchema.parse(
     'cmsType' in base ? base : { cmsType: 'WORDPRESS', ...base },
   );
   const ciphertext = encryptSecret(JSON.stringify(parsed));
   await db.$transaction(async (tx) => {
+    const scoped = await assertSiteInScope(tx, id, scope);
+    authorize(actor, 'site.credentials.manage', {
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
+    });
     await tx.site.update({
       where: { id },
       data: { cmsType: parsed.cmsType, cmsCredentialsEnc: ciphertext },
@@ -253,6 +367,8 @@ export async function setSiteCredentials(
       action: 'site.credentials.updated',
       entityType: 'Site',
       entityId: id,
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
       // Never record the secret itself.
       metadata:
         parsed.cmsType === 'WORDPRESS'
@@ -276,8 +392,14 @@ export async function getSiteCredentials(
   db: PrismaClient,
   actor: Actor,
   id: string,
+  scope?: TenantScope,
 ): Promise<CmsCredentials | null> {
-  authorize(actor, 'site.credentials.manage');
+  authorize(actor, 'site.credentials.manage', scope);
+  const scoped = await assertSiteInScope(db, id, scope);
+  authorize(actor, 'site.credentials.manage', {
+    organizationId: scoped.organizationId,
+    brandId: scoped.brandId,
+  });
   const site = await db.site.findUnique({ where: { id } });
   if (!site?.cmsCredentialsEnc) return null;
   return parseCmsCredentials(site.cmsType, JSON.parse(decryptSecret(site.cmsCredentialsEnc)));
@@ -291,11 +413,17 @@ export async function getSiteCredentialsSummary(
   db: PrismaClient,
   actor: Actor,
   id: string,
+  scope?: TenantScope,
 ): Promise<SiteCredentialsSummary> {
-  authorize(actor, 'site.credentials.manage');
+  authorize(actor, 'site.credentials.manage', scope);
+  const scoped = await assertSiteInScope(db, id, scope);
+  authorize(actor, 'site.credentials.manage', {
+    organizationId: scoped.organizationId,
+    brandId: scoped.brandId,
+  });
   const site = await db.site.findUnique({ where: { id } });
   if (!site) {
-    throw new Error('Site not found');
+    throw new CrossTenantAccessError('Site not found.');
   }
   let credentials: CmsCredentials | null = null;
   if (site.cmsCredentialsEnc) {

@@ -1,5 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
-import { fetchStrapiCollection, resolveDocumentIdsBySlug } from './strapi-taxonomy';
+import {
+  fetchStrapiCollection,
+  resolveDocumentIdsBySlug,
+  StrapiTaxonomyError,
+} from './strapi-taxonomy';
 import type { StrapiCredentials } from '../domain/site';
 
 const credentials: StrapiCredentials = {
@@ -82,5 +86,59 @@ describe('fetchStrapiCollection', () => {
     await expect(
       fetchStrapiCollection({ baseUrl: 'https://x.example.com', credentials, pluralApiId: 'tags', fetchFn }),
     ).rejects.toThrow();
+  });
+
+  it('reports an unreachable CMS as a taxonomy error', async () => {
+    const fetchFn = vi.fn(async () => {
+      throw new TypeError('fetch failed');
+    });
+    await expect(
+      fetchStrapiCollection({
+        baseUrl: 'https://x.example.com',
+        credentials,
+        pluralApiId: 'tags',
+        fetchFn,
+      }),
+    ).rejects.toThrow(StrapiTaxonomyError);
+  });
+
+  it('gives up on a CMS that never answers', async () => {
+    const fetchFn = vi.fn(
+      (_url: string, init?: { signal?: AbortSignal }) =>
+        new Promise<never>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        }),
+    );
+    await expect(
+      fetchStrapiCollection({
+        baseUrl: 'https://x.example.com',
+        credentials,
+        pluralApiId: 'tags',
+        fetchFn,
+        timeoutMs: 20,
+      }),
+    ).rejects.toThrow('Strapi tags fetch timed out after 20ms.');
+  });
+
+  it('gives up on a CMS that answers but never finishes sending', async () => {
+    const fetchFn = vi.fn(async (_url: string, init?: { signal?: AbortSignal }) => ({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      text: async () => '',
+      json: () =>
+        new Promise<never>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        }),
+    }));
+    await expect(
+      fetchStrapiCollection({
+        baseUrl: 'https://x.example.com',
+        credentials,
+        pluralApiId: 'categories',
+        fetchFn,
+        timeoutMs: 20,
+      }),
+    ).rejects.toThrow('Strapi categories fetch timed out after 20ms.');
   });
 });

@@ -1,7 +1,14 @@
 import { Buffer } from 'node:buffer';
-import type { Article, ArticleImage, Prisma, PrismaClient, PublishRecord } from '@prisma/client';
+import type {
+  Article,
+  ArticleImage,
+  Prisma,
+  PrismaClient,
+  PublishRecord,
+  Site,
+} from '@prisma/client';
 import { z } from 'zod';
-import { authorize, type Actor } from '../auth/authorize';
+import { authorize, can, type Actor } from '../auth/authorize';
 import { isMcpActor } from '../auth/mcp-actor';
 import { auditActorFields, isSystemActor } from '../auth/system-actor';
 import {
@@ -28,6 +35,12 @@ import {
 } from '../domain/internal-links';
 import { CmsCredentialsSchema, type CmsCredentials } from '../domain/site';
 import {
+  PublishModeSchema,
+  deriveSendPhase,
+  type PublishTarget,
+  type SendPhase,
+} from '../domain/publish-status';
+import {
   draftArticleWithOpenRouter,
   classifyArticleTaxonomyWithOpenRouter,
   suggestInlineImagesWithOpenRouter,
@@ -48,6 +61,13 @@ import { fetchStrapiCollection, resolveDocumentIdsBySlug } from '../cms/strapi-t
 import { findUnresolvedVerifyMarkers, scoreArticleSeo } from '../seo/seo-score';
 import { ArticleLintGateError, lintArticle, type ArticleLintReport } from '../seo/article-lint';
 import { parseSeoReport, type SeoReport } from '../seo/seo-report';
+import type { MediaStorage } from '../media/storage';
+import {
+  articleWhere,
+  assertArticleInScope,
+  assertSiteInScope,
+  type TenantScope,
+} from '../tenancy/scope';
 import { claimNextKeyword, reclaimStaleKeywords } from './pipeline-service';
 
 export interface ArticleDTO {
@@ -310,6 +330,14 @@ function normalizeSlug(slug: string): string {
     .slice(0, 120);
 }
 
+/**
+ * Browsers submit textarea line breaks as CRLF. Stored as is, "\r\n\r\n" is no
+ * longer a paragraph break to anything that splits Markdown on blank lines.
+ */
+function normalizeNewlines(value: string): string {
+  return value.replace(/\r\n?/g, '\n');
+}
+
 function coerceBannedPhrases(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((p): p is string => typeof p === 'string') : [];
 }
@@ -464,7 +492,7 @@ async function createDraftRecords(
     }
 
     const contentHtml = renderBasicMarkdownToHtml(draft.contentMarkdown);
-    const article = await tx.article.create({
+    const created = await tx.article.create({
       data: {
         siteId: input.siteId,
         keywordId: keyword.id,
@@ -474,7 +502,7 @@ async function createDraftRecords(
         imagePrompt: draft.imagePrompt,
         contentMarkdown: draft.contentMarkdown,
         contentHtml,
-        status: 'PENDING_REVIEW',
+        status: 'QUEUED',
         wordCount: wordCount(draft.contentMarkdown),
         qaReport: seoReport as Prisma.InputJsonValue,
         categorySlug: taxonomySelection.categorySlug,
@@ -506,7 +534,7 @@ async function createDraftRecords(
     });
 
     await recordUsage(tx, {
-      articleId: article.id,
+      articleId: created.id,
       provider: 'openrouter',
       model,
       purpose: 'draft',
@@ -514,25 +542,33 @@ async function createDraftRecords(
       costUsd: usageEntry.costUsd,
     });
 
-    await recordAudit(tx, {
-      ...auditActorFields(actor),
-      action: 'article.drafted',
-      entityType: 'Article',
-      entityId: article.id,
-      metadata: {
-        siteId: input.siteId,
-        keyword: input.keyword,
-        model,
-      } as Prisma.InputJsonValue,
-    });
+    const transitioned = await transitionArticle(
+      tx,
+      { id: created.id, status: created.status },
+      'PENDING_REVIEW',
+      actor,
+      {
+        action: 'article.drafted',
+        metadata: {
+          siteId: input.siteId,
+          keyword: input.keyword,
+          model,
+        },
+      },
+    );
 
-    return article;
+    return { ...transitioned, keyword: created.keyword };
   });
 }
 
-export async function listArticles(db: PrismaClient, actor: Actor): Promise<ArticleDTO[]> {
-  authorize(actor, 'article.read');
+export async function listArticles(
+  db: PrismaClient,
+  actor: Actor,
+  scope?: TenantScope,
+): Promise<ArticleDTO[]> {
+  authorize(actor, 'article.read', scope);
   const articles = await db.article.findMany({
+    where: articleWhere(scope),
     orderBy: { createdAt: 'desc' },
     include: { keyword: true },
   });
@@ -543,8 +579,12 @@ export async function listSiteArticles(
   db: PrismaClient,
   actor: Actor,
   siteId: string,
+  scope?: TenantScope,
 ): Promise<ArticleDTO[]> {
-  authorize(actor, 'article.read');
+  authorize(actor, 'article.read', scope);
+  if (scope) {
+    await assertSiteInScope(db, siteId, scope);
+  }
   const articles = await db.article.findMany({
     where: { siteId },
     orderBy: { createdAt: 'desc' },
@@ -557,9 +597,13 @@ export async function getArticle(
   db: PrismaClient,
   actor: Actor,
   id: string,
+  scope?: TenantScope,
 ): Promise<ArticleDTO | null> {
-  authorize(actor, 'article.read');
-  const article = await db.article.findUnique({ where: { id }, include: { keyword: true } });
+  authorize(actor, 'article.read', scope);
+  const article = await db.article.findFirst({
+    where: { id, ...articleWhere(scope) },
+    include: { keyword: true },
+  });
   return article ? toArticleDTO(article) : null;
 }
 
@@ -704,7 +748,7 @@ export async function listSiteTaxonomy(
   db: PrismaClient,
   actor: Actor,
   siteId: string,
-  options: { fetchFn?: Parameters<typeof fetchStrapiCollection>[0]['fetchFn'] } = {},
+  options: Pick<Parameters<typeof fetchStrapiCollection>[0], 'fetchFn' | 'timeoutMs'> = {},
 ): Promise<SiteTaxonomyDTO | null> {
   authorize(actor, 'article.read');
   const site = await db.site.findUnique({ where: { id: siteId } });
@@ -720,13 +764,13 @@ export async function listSiteTaxonomy(
       baseUrl: site.baseUrl,
       credentials,
       pluralApiId: credentials.categoryApiId,
-      fetchFn: options.fetchFn,
+      ...options,
     }),
     fetchStrapiCollection({
       baseUrl: site.baseUrl,
       credentials,
       pluralApiId: credentials.tagApiId,
-      fetchFn: options.fetchFn,
+      ...options,
     }),
   ]);
   return {
@@ -742,9 +786,13 @@ export async function generateArticleDraft(
   options: {
     apiKey?: string;
     fetchFn?: Parameters<typeof draftArticleWithOpenRouter>[0]['fetchFn'];
+    scope?: TenantScope;
   },
 ): Promise<ArticleDTO> {
-  authorize(actor, 'article.create');
+  authorize(actor, 'article.create', options.scope);
+  if (options.scope) {
+    await assertSiteInScope(db, input.siteId, options.scope);
+  }
 
   // Automated path: the term comes from the claimed row verbatim, never parsed.
   const claimedKeyword = input.keywordId
@@ -1014,8 +1062,9 @@ export async function updateArticleDraft(
   actor: Actor,
   id: string,
   input: UpdateArticleDraftInput,
+  scope?: TenantScope,
 ): Promise<ArticleDTO> {
-  authorize(actor, 'article.edit');
+  authorize(actor, 'article.edit', scope);
   if (!input.title.trim()) {
     throw new Error('Title is required.');
   }
@@ -1023,7 +1072,12 @@ export async function updateArticleDraft(
     throw new Error('Article content is required.');
   }
 
+  const contentMarkdown = normalizeNewlines(input.contentMarkdown);
+
   return db.$transaction(async (tx) => {
+    if (scope) {
+      await assertArticleInScope(tx, id, scope);
+    }
     const current = await tx.article.findUniqueOrThrow({
       where: { id },
       include: {
@@ -1034,14 +1088,14 @@ export async function updateArticleDraft(
     });
     const version = current.currentVersion + 1;
     const nextSlug = input.slug ? normalizeSlug(input.slug) : current.slug;
-    const nextMeta = input.metaDescription?.trim() || null;
-    const nextImagePrompt = input.imagePrompt?.trim() || null;
+    const nextMeta = normalizeNewlines(input.metaDescription ?? '').trim() || null;
+    const nextImagePrompt = normalizeNewlines(input.imagePrompt ?? '').trim() || null;
     const internalLinkCandidates = (await listInternalLinkTargets(db, current.site, id)).length;
     const seoReport = buildSeoReport({
       title: input.title.trim(),
       slug: nextSlug,
       metaDescription: nextMeta,
-      contentMarkdown: input.contentMarkdown,
+      contentMarkdown,
       imagePrompt: nextImagePrompt,
       keyword: current.keyword.term,
       bannedPhrases: coerceBannedPhrases(current.site.styleGuide?.bannedPhrases),
@@ -1057,9 +1111,9 @@ export async function updateArticleDraft(
         slug: nextSlug,
         metaDescription: nextMeta,
         imagePrompt: nextImagePrompt,
-        contentMarkdown: input.contentMarkdown,
-        contentHtml: renderBasicMarkdownToHtml(input.contentMarkdown),
-        wordCount: wordCount(input.contentMarkdown),
+        contentMarkdown,
+        contentHtml: renderBasicMarkdownToHtml(contentMarkdown),
+        wordCount: wordCount(contentMarkdown),
         qaReport: seoReport as Prisma.InputJsonValue,
         ...(input.categorySlug !== undefined
           ? { categorySlug: input.categorySlug.trim() || null }
@@ -1069,7 +1123,7 @@ export async function updateArticleDraft(
         revisions: {
           create: {
             version,
-            contentMarkdown: input.contentMarkdown,
+            contentMarkdown,
             authorType: 'HUMAN',
             editedById: actor.id,
             note: 'human edit',
@@ -1118,9 +1172,13 @@ export async function regenerateArticleDraft(
   options: {
     apiKey?: string;
     fetchFn?: Parameters<typeof draftArticleWithOpenRouter>[0]['fetchFn'];
+    scope?: TenantScope;
   },
 ): Promise<ArticleDTO> {
-  authorize(actor, 'article.edit');
+  authorize(actor, 'article.edit', options.scope);
+  if (options.scope) {
+    await assertArticleInScope(db, id, options.scope);
+  }
   const article = await db.article.findUnique({
     where: { id },
     include: {
@@ -1134,6 +1192,9 @@ export async function regenerateArticleDraft(
   }
   if (article.status === 'PUBLISHING') {
     throw new Error('This article is publishing — wait for it to finish before regenerating.');
+  }
+  if (!findTransitionRule(article.status, 'PENDING_REVIEW', actorClassOf(actor))) {
+    throw new Error(`Article in status ${article.status} cannot be regenerated.`);
   }
   if (!article.site.styleGuide) {
     throw new Error('Create or suggest a style guide before regenerating articles.');
@@ -1217,32 +1278,42 @@ export async function regenerateArticleDraft(
   const updated = await db.$transaction(async (tx) => {
     const current = await tx.article.findUniqueOrThrow({ where: { id } });
     const version = current.currentVersion + 1;
-    const saved = await tx.article.update({
-      where: { id },
-      data: {
-        title: draft.title,
-        slug: nextSlug,
-        metaDescription: draft.metaDescription,
-        imagePrompt: draft.imagePrompt,
-        contentMarkdown: draft.contentMarkdown,
-        contentHtml: renderBasicMarkdownToHtml(draft.contentMarkdown),
-        wordCount: wordCount(draft.contentMarkdown),
-        qaReport: seoReport as Prisma.InputJsonValue,
-        status: 'PENDING_REVIEW',
-        regenAttempts: { increment: 1 },
-        currentVersion: version,
-        revisions: {
-          create: {
-            version,
-            contentMarkdown: draft.contentMarkdown,
-            authorType: 'AI',
-            note: input.comments?.trim()
-              ? 'ai regeneration (comments + SEO)'
-              : 'ai regeneration (SEO)',
+    const saved = await transitionArticle(
+      tx,
+      { id: current.id, status: current.status },
+      'PENDING_REVIEW',
+      actor,
+      {
+        action: 'article.regenerated',
+        metadata: {
+          version,
+          hasComments: Boolean(input.comments?.trim()),
+          seoIssueCount: seoIssues.length,
+        },
+        data: {
+          title: draft.title,
+          slug: nextSlug,
+          metaDescription: draft.metaDescription,
+          imagePrompt: draft.imagePrompt,
+          contentMarkdown: draft.contentMarkdown,
+          contentHtml: renderBasicMarkdownToHtml(draft.contentMarkdown),
+          wordCount: wordCount(draft.contentMarkdown),
+          qaReport: seoReport as Prisma.InputJsonValue,
+          regenAttempts: { increment: 1 },
+          currentVersion: version,
+          revisions: {
+            create: {
+              version,
+              contentMarkdown: draft.contentMarkdown,
+              authorType: 'AI',
+              note: input.comments?.trim()
+                ? 'ai regeneration (comments + SEO)'
+                : 'ai regeneration (SEO)',
+            },
           },
         },
       },
-    });
+    );
     await recordUsage(tx, {
       articleId: id,
       provider: 'openrouter',
@@ -1251,22 +1322,14 @@ export async function regenerateArticleDraft(
       usage,
       costUsd: regenCostUsd,
     });
-    await recordAudit(tx, {
-      ...auditActorFields(actor),
-      action: 'article.regenerated',
-      entityType: 'Article',
-      entityId: id,
-      metadata: {
-        version,
-        hasComments: Boolean(input.comments?.trim()),
-        seoIssueCount: seoIssues.length,
-      },
-    });
     return saved;
   });
 
   return toArticleDTO(updated);
 }
+
+const DRAFT_CHANGED_MESSAGE =
+  'This draft changed since you opened it. Copy any edits you want to keep, then reload the page to review the latest version.';
 
 async function recordReviewDecision(
   db: PrismaClient,
@@ -1276,7 +1339,10 @@ async function recordReviewDecision(
   status: Article['status'],
   action: string,
   reason?: string,
+  scope?: TenantScope,
+  expectedVersion?: number,
 ): Promise<{ article: ArticleDTO; reviewId: string }> {
+  const scoped = scope ? await assertArticleInScope(db, id, scope) : null;
   const current = await db.article.findUnique({ where: { id }, select: { id: true, status: true } });
   if (!current) {
     throw new Error('Article not found.');
@@ -1297,8 +1363,15 @@ async function recordReviewDecision(
     const article = await transitionArticle(tx, current, status, actor, {
       action,
       ...(reason ? { reason } : {}),
+      ...(scoped ? { organizationId: scoped.organizationId, brandId: scoped.brandId } : {}),
       metadata: { reviewId: review.id },
     });
+
+    // Checked after the status write, which locks the row: throwing here rolls
+    // the decision back, so nobody signs a version they never saw.
+    if (expectedVersion !== undefined && article.currentVersion !== expectedVersion) {
+      throw new ArticleApprovalBlockedError(DRAFT_CHANGED_MESSAGE);
+    }
 
     return { article: toArticleDTO(article), reviewId: review.id };
   });
@@ -1312,6 +1385,13 @@ export type PublishQueueOutcome =
   | 'not_configured'
   | 'blocked_preconditions'
   | 'emit_failed';
+
+export interface ApproveArticleOptions {
+  emit?: ArticleApprovedEmitter;
+  scope?: TenantScope;
+  /** Refuse unless this is still the article's current version. */
+  expectedVersion?: number;
+}
 
 export interface ApproveArticleResult {
   article: ArticleDTO;
@@ -1334,11 +1414,14 @@ export async function approveArticle(
   db: PrismaClient,
   actor: Actor,
   id: string,
-  options: { emit?: ArticleApprovedEmitter } = {},
+  options: ApproveArticleOptions = {},
 ): Promise<ApproveArticleResult> {
-  authorize(actor, 'article.approve');
+  authorize(actor, 'article.approve', options.scope);
   if (isSystemActor(actor) || isMcpActor(actor)) {
     throw new Error('Approval requires an authenticated human reviewer.');
+  }
+  if (options.scope) {
+    await assertArticleInScope(db, id, options.scope);
   }
 
   const existing = await db.article.findUnique({
@@ -1359,6 +1442,9 @@ export async function approveArticle(
     'APPROVED',
     'APPROVED',
     'article.approved',
+    undefined,
+    options.scope,
+    options.expectedVersion,
   );
 
   if (!options.emit) {
@@ -1402,13 +1488,39 @@ export async function approveArticle(
   }
 }
 
-/** Human-readable reason this article cannot publish right now, or null. */
-async function publishPreconditionFailure(db: PrismaClient, id: string): Promise<string | null> {
-  const article = await db.article.findUnique({ where: { id }, include: { site: true } });
-  if (!article) return 'Article not found.';
-  if (article.site.status !== 'ACTIVE') {
-    return 'The site is paused. Activate it before publishing.';
+/** What approving does for articles on this site, from its stored CMS settings. */
+function resolvePublishTarget(
+  site: Pick<Site, 'status' | 'cmsType' | 'cmsCredentialsEnc'>,
+): PublishTarget {
+  if (site.status !== 'ACTIVE') {
+    return {
+      mode: 'unavailable',
+      blocker: 'The site is paused. Activate it before publishing.',
+    };
   }
+  try {
+    const credentials = parseStoredCmsCredentials(site.cmsType, site.cmsCredentialsEnc);
+    if (credentials.cmsType !== 'STRAPI') {
+      return {
+        mode: 'unavailable',
+        blocker: 'Publishing is currently available for Strapi sites only.',
+      };
+    }
+    return {
+      mode: credentials.publicationStatus === 'PUBLISHED' ? 'live' : 'draft',
+      blocker: null,
+    };
+  } catch {
+    return {
+      mode: 'unavailable',
+      blocker: 'Add CMS credentials for this site before publishing.',
+    };
+  }
+}
+
+function contentPublishBlocker(
+  article: Pick<Article, 'title' | 'contentMarkdown' | 'contentHtml'>,
+): string | null {
   if (!article.title?.trim()) return 'Add an article title before publishing.';
   if (!article.contentMarkdown?.trim() && !article.contentHtml?.trim()) {
     return 'Add article content before publishing.';
@@ -1417,15 +1529,232 @@ async function publishPreconditionFailure(db: PrismaClient, id: string): Promise
   if (unresolvedMarkers.length > 0) {
     return `Resolve ${unresolvedMarkers.length} [VERIFY] marker(s) before publishing.`;
   }
-  try {
-    const credentials = parseStoredCmsCredentials(article.site.cmsType, article.site.cmsCredentialsEnc);
-    if (credentials.cmsType !== 'STRAPI') {
-      return 'Publishing is currently available for Strapi sites only.';
-    }
-  } catch {
-    return 'Add CMS credentials for this site before publishing.';
-  }
   return null;
+}
+
+/** Human-readable reason this article cannot publish right now, or null. */
+async function publishPreconditionFailure(db: PrismaClient, id: string): Promise<string | null> {
+  const article = await db.article.findUnique({ where: { id }, include: { site: true } });
+  if (!article) return 'Article not found.';
+  return resolvePublishTarget(article.site).blocker ?? contentPublishBlocker(article);
+}
+
+export interface ArticlePublishStatusDTO {
+  articleId: string;
+  title: string | null;
+  cmsType: CmsCredentials['cmsType'];
+  /** What the site is set to do on approval: go live, save a draft, or nothing. */
+  target: PublishTarget;
+  /** Null until the article is approved. */
+  phase: SendPhase | null;
+  /** Why an approved article has not been sent, when we know. */
+  reason: string | null;
+  url: string | null;
+}
+
+/**
+ * The truth about where an article is going and how far it got. Safe for anyone
+ * who may read articles: it exposes the publish setting, never the credentials.
+ */
+export async function getArticlePublishStatus(
+  db: PrismaClient,
+  actor: Actor,
+  id: string,
+  scope?: TenantScope,
+): Promise<ArticlePublishStatusDTO | null> {
+  authorize(actor, 'article.read', scope);
+  const article = await db.article.findFirst({
+    where: { id, ...articleWhere(scope) },
+    select: {
+      id: true,
+      title: true,
+      status: true,
+      currentVersion: true,
+      contentMarkdown: true,
+      contentHtml: true,
+      site: { select: { status: true, cmsType: true, cmsCredentialsEnc: true } },
+      publishRecords: {
+        orderBy: { createdAt: 'desc' },
+        select: { idempotencyKey: true, status: true, error: true, url: true },
+      },
+      reviews: {
+        where: { decision: 'APPROVED' },
+        orderBy: { createdAt: 'desc' },
+        take: 1,
+        select: { createdAt: true, reviewer: { select: { role: true } } },
+      },
+    },
+  });
+  if (!article) return null;
+
+  const target = resolvePublishTarget(article.site);
+  const approval = article.reviews[0] ?? null;
+  const currentRecord = article.publishRecords.find(
+    (record) => record.idempotencyKey === `publish:${id}:${article.currentVersion}`,
+  );
+  // The worker refuses to publish on an approval whose reviewer may not publish,
+  // so say who has to act instead of claiming it is on its way.
+  const approverBlocker =
+    approval && !can(approval.reviewer.role, 'article.publish')
+      ? 'An admin has to send it. Editors can approve but not publish.'
+      : null;
+  const blocker = target.blocker ?? contentPublishBlocker(article) ?? approverBlocker;
+  const phase = deriveSendPhase({
+    status: article.status,
+    versionSent: currentRecord?.status === 'success',
+    blocker,
+    approvedAt: approval?.createdAt ?? null,
+    now: new Date(),
+  });
+
+  return {
+    articleId: article.id,
+    title: article.title,
+    cmsType: article.site.cmsType,
+    target,
+    phase,
+    reason:
+      phase === 'failed'
+        ? (currentRecord?.error ?? article.publishRecords[0]?.error ?? null)
+        : phase === 'not_sent'
+          ? blocker
+          : null,
+    url: article.publishRecords.find((record) => record.status === 'success')?.url ?? null,
+  };
+}
+
+const ArticleReviewExpectationSchema = z.object({
+  expectedVersion: z.number().int().positive(),
+  expectedMode: PublishModeSchema,
+});
+
+export interface ArticleReviewSubmission {
+  /** The version the reviewer had on screen. */
+  expectedVersion: number;
+  /** What the confirmation told the reviewer approving would do. */
+  expectedMode: PublishTarget['mode'];
+  /** Everything in the editor; omitted when the reviewer cannot edit. */
+  edits?: UpdateArticleDraftInput;
+}
+
+function draftEditsDiffer(
+  current: Pick<
+    Article,
+    | 'title'
+    | 'slug'
+    | 'metaDescription'
+    | 'imagePrompt'
+    | 'contentMarkdown'
+    | 'categorySlug'
+    | 'tagSlugs'
+  >,
+  edits: UpdateArticleDraftInput,
+): boolean {
+  const text = (value: string | null | undefined) => normalizeNewlines(value ?? '').trim();
+  const sameTags = (a: string[], b: string[]) =>
+    a.length === b.length && [...a].sort().join('\n') === [...b].sort().join('\n');
+  return (
+    text(edits.title) !== text(current.title) ||
+    text(edits.metaDescription) !== text(current.metaDescription) ||
+    text(edits.imagePrompt) !== text(current.imagePrompt) ||
+    text(edits.contentMarkdown) !== text(current.contentMarkdown) ||
+    Boolean(edits.slug && normalizeSlug(edits.slug) !== normalizeSlug(current.slug ?? '')) ||
+    (edits.categorySlug !== undefined &&
+      text(edits.categorySlug) !== text(current.categorySlug)) ||
+    (edits.tagSlugs !== undefined && !sameTags(edits.tagSlugs, current.tagSlugs))
+  );
+}
+
+/**
+ * Approve exactly what the reviewer has on screen.
+ *
+ * Unsaved edits are saved as a new version first, then that version is signed.
+ * It refuses, saving nothing, when the draft or the site's publish setting
+ * changed after the page loaded: a signature only means something if the person
+ * saw both the text and where it is going.
+ */
+export async function approveReviewedArticle(
+  db: PrismaClient,
+  actor: Actor,
+  id: string,
+  submission: ArticleReviewSubmission,
+  options: Omit<ApproveArticleOptions, 'expectedVersion'> = {},
+): Promise<ApproveArticleResult> {
+  // Checked before anything is written, so a caller who may not approve cannot
+  // use this path to save edits either.
+  authorize(actor, 'article.approve', options.scope);
+  if (isSystemActor(actor) || isMcpActor(actor)) {
+    throw new Error('Approval requires an authenticated human reviewer.');
+  }
+  const expected = ArticleReviewExpectationSchema.parse(submission);
+  const { edits } = submission;
+
+  const current = await db.article.findFirst({
+    where: { id, ...articleWhere(options.scope) },
+    include: { site: true },
+  });
+  if (!current) {
+    throw new ArticleApprovalBlockedError('Article not found.');
+  }
+  if (current.status !== 'PENDING_REVIEW' && current.status !== 'CHANGES_REQUESTED') {
+    throw new ArticleApprovalBlockedError(
+      'This draft already has a decision. Reload the page to see it.',
+    );
+  }
+  if (current.currentVersion !== expected.expectedVersion) {
+    throw new ArticleApprovalBlockedError(DRAFT_CHANGED_MESSAGE);
+  }
+  if (resolvePublishTarget(current.site).mode !== expected.expectedMode) {
+    throw new ArticleApprovalBlockedError(
+      "This site's publishing settings changed since you opened the draft. Reload the page to see what approving will do now.",
+    );
+  }
+
+  let signedVersion = current.currentVersion;
+  if (edits && draftEditsDiffer(current, edits)) {
+    if (!edits.title.trim() || !edits.contentMarkdown.trim()) {
+      throw new ArticleApprovalBlockedError('Add a title and content before approving.');
+    }
+    const unresolvedMarkers = findUnresolvedVerifyMarkers(edits.contentMarkdown);
+    if (unresolvedMarkers.length > 0) {
+      throw new ArticleApprovalBlockedError(
+        `Resolve ${unresolvedMarkers.length} [VERIFY] marker(s) before approving: ${unresolvedMarkers.slice(0, 3).join(', ')}.`,
+      );
+    }
+    const saved = await updateArticleDraft(db, actor, id, edits, options.scope);
+    signedVersion = saved.currentVersion;
+  }
+
+  return approveArticle(db, actor, id, { ...options, expectedVersion: signedVersion });
+}
+
+/** The next undecided draft after this one, oldest first, wrapping to the start. */
+export async function findNextArticleToReview(
+  db: PrismaClient,
+  actor: Actor,
+  currentId: string,
+  scope?: TenantScope,
+): Promise<string | null> {
+  authorize(actor, 'article.read', scope);
+  const current = await db.article.findUnique({
+    where: { id: currentId },
+    select: { createdAt: true },
+  });
+  const where: Prisma.ArticleWhereInput = {
+    ...articleWhere(scope),
+    status: 'PENDING_REVIEW',
+    id: { not: currentId },
+  };
+  const orderBy = { createdAt: 'asc' } as const;
+  const later = current
+    ? await db.article.findFirst({
+        where: { ...where, createdAt: { gte: current.createdAt } },
+        orderBy,
+        select: { id: true },
+      })
+    : null;
+  const next = later ?? (await db.article.findFirst({ where, orderBy, select: { id: true } }));
+  return next?.id ?? null;
 }
 
 export async function requestArticleChanges(
@@ -1433,8 +1762,9 @@ export async function requestArticleChanges(
   actor: Actor,
   id: string,
   reason?: string,
+  scope?: TenantScope,
 ): Promise<ArticleDTO> {
-  authorize(actor, 'article.requestChanges');
+  authorize(actor, 'article.requestChanges', scope);
   const { article } = await recordReviewDecision(
     db,
     actor,
@@ -1443,6 +1773,7 @@ export async function requestArticleChanges(
     'CHANGES_REQUESTED',
     'article.changesRequested',
     reason,
+    scope,
   );
   return article;
 }
@@ -1452,8 +1783,9 @@ export async function rejectArticle(
   actor: Actor,
   id: string,
   reason?: string,
+  scope?: TenantScope,
 ): Promise<ArticleDTO> {
-  authorize(actor, 'article.reject');
+  authorize(actor, 'article.reject', scope);
   const { article } = await recordReviewDecision(
     db,
     actor,
@@ -1462,6 +1794,7 @@ export async function rejectArticle(
     'REJECTED',
     'article.rejected',
     reason,
+    scope,
   );
   return article;
 }
@@ -1519,6 +1852,7 @@ export async function publishArticleToCms(
     fetchFn?: Parameters<typeof publishToStrapi>[0]['fetchFn'];
     /** Present when this publish came from an `article.approved` event. */
     approval?: { origin: PublishOrigin; reviewId: string };
+    storage?: MediaStorage;
   } = {},
 ): Promise<ArticleDTO> {
   const grant = await assertHumanPublishActor(db, {
@@ -1530,7 +1864,11 @@ export async function publishArticleToCms(
 
   const article = await db.article.findUnique({
     where: { id },
-    include: { site: true, images: { orderBy: { position: 'asc' } } },
+    include: {
+      site: true,
+      heroMediaFile: true,
+      images: { orderBy: { position: 'asc' }, include: { mediaFile: true } },
+    },
   });
   if (!article) {
     throw new ArticlePublishError('Article not found.');
@@ -1594,20 +1932,60 @@ export async function publishArticleToCms(
     tagDocumentIds = resolveDocumentIdsBySlug(tags, article.tagSlugs);
   }
 
-  // In-body images that have an asset; uploaded to media and embedded on publish.
-  const inlineImages = article.images.flatMap((image) => {
-    if (!image.dataBase64 || !image.mimeType) return [];
-    const ext = image.mimeType.split('/')[1] ?? 'png';
-    return [
-      {
-        mimeType: image.mimeType,
-        dataBase64: image.dataBase64,
-        alt: image.alt,
-        placement: image.placement,
-        filename: `${article.slug ?? article.id}-inline-${image.position}.${ext}`,
-      },
-    ];
-  });
+  // In-body images that have an asset (object storage first, legacy base64 fallback).
+  const inlineImages: Array<{
+    mimeType: string;
+    dataBase64: string;
+    alt: string | null;
+    placement: string | null;
+    filename: string;
+  }> = [];
+  for (const image of article.images) {
+    let mimeType = image.mimeType;
+    let dataBase64 = image.dataBase64;
+    if (options.storage && image.mediaFile) {
+      const obj = await options.storage.get(image.mediaFile.storageKey);
+      if (obj) {
+        mimeType = image.mediaFile.mimeType;
+        dataBase64 = obj.body.toString('base64');
+      }
+    }
+    if (!dataBase64 || !mimeType) continue;
+    const ext = mimeType.split('/')[1] ?? 'png';
+    inlineImages.push({
+      mimeType,
+      dataBase64,
+      alt: image.alt,
+      placement: image.placement,
+      filename: `${article.slug ?? article.id}-inline-${image.position}.${ext}`,
+    });
+  }
+
+  let heroImagePayload: {
+    mimeType: string;
+    dataBase64: string;
+    filename: string;
+    alt: string;
+  } | null = null;
+  if (options.storage && article.heroMediaFile) {
+    const obj = await options.storage.get(article.heroMediaFile.storageKey);
+    if (obj) {
+      const mime = article.heroMediaFile.mimeType;
+      heroImagePayload = {
+        mimeType: mime,
+        dataBase64: obj.body.toString('base64'),
+        filename: `${article.slug ?? article.id}.${mime.split('/')[1] ?? 'png'}`,
+        alt: article.title,
+      };
+    }
+  } else if (article.imageMimeType && article.imageDataBase64) {
+    heroImagePayload = {
+      mimeType: article.imageMimeType,
+      dataBase64: article.imageDataBase64,
+      filename: `${article.slug ?? article.id}.${article.imageMimeType.split('/')[1] ?? 'png'}`,
+      alt: article.title,
+    };
+  }
 
   // If this article was published before, update that CMS entry in place rather
   // than creating a duplicate (the enhance → republish loop). Deliberately
@@ -1647,16 +2025,7 @@ export async function publishArticleToCms(
         metaDescription: article.metaDescription,
         contentMarkdown: article.contentMarkdown,
         contentHtml: article.contentHtml,
-        image:
-          article.imageMimeType && article.imageDataBase64
-            ? {
-                mimeType: article.imageMimeType,
-                dataBase64: article.imageDataBase64,
-                filename: `${article.slug ?? article.id}.${article.imageMimeType.split('/')[1] ?? 'png'}`,
-                // No stored hero alt; the title is a concise, descriptive default.
-                alt: article.title,
-              }
-            : null,
+        image: heroImagePayload,
         inlineImages,
         categoryDocumentId,
         tagDocumentIds,
@@ -2470,7 +2839,7 @@ export async function submitExternalArticleDraft(
         imagePrompt,
         contentMarkdown: cleanedMarkdown,
         contentHtml: renderBasicMarkdownToHtml(cleanedMarkdown),
-        status: 'PENDING_REVIEW',
+        status: 'QUEUED',
         wordCount: wordCount(cleanedMarkdown),
         qaReport: seoReport as Prisma.InputJsonValue,
         categorySlug: taxonomySelection.categorySlug,
@@ -2500,23 +2869,26 @@ export async function submitExternalArticleDraft(
       include: { keyword: true },
     });
 
-    await recordAudit(tx, {
-      ...auditActorFields(actor),
-      action: 'article.draftedViaMcp',
-      entityType: 'Article',
-      entityId: created.id,
-      metadata: {
-        siteId: input.siteId,
-        keyword,
-        model: input.model,
-        source: 'mcp',
-        ...(input.overrideReason
-          ? { overrideReason: input.overrideReason, criticalFailureIds, lintErrorIds }
-          : {}),
-      } as Prisma.InputJsonValue,
-    });
+    const transitioned = await transitionArticle(
+      tx,
+      { id: created.id, status: created.status },
+      'PENDING_REVIEW',
+      actor,
+      {
+        action: 'article.draftedViaMcp',
+        metadata: {
+          siteId: input.siteId,
+          keyword,
+          model: input.model,
+          source: 'mcp',
+          ...(input.overrideReason
+            ? { overrideReason: input.overrideReason, criticalFailureIds, lintErrorIds }
+            : {}),
+        },
+      },
+    );
 
-    return created;
+    return { ...transitioned, keyword: created.keyword };
   });
 
   return { article: toArticleDTO(article), seoReport, linksStripped, lintReport };

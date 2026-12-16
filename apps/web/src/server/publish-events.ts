@@ -3,9 +3,17 @@ import { EventSchemas, Inngest } from 'inngest';
 import {
   PIPELINE_EVENTS,
   ArticleApprovedDataSchema,
+  AssetApprovedDataSchema,
+  AssetRenderRequestedDataSchema,
+  BrandExtractRequestedDataSchema,
+  CampaignRequestedDataSchema,
   TickRequestedDataSchema,
   type ArticleApprovedEmitter,
   type ArticleApprovedData,
+  type AssetApprovedData,
+  type AssetRenderRequestedData,
+  type BrandExtractRequestedData,
+  type CampaignRequestedData,
   type TickRequestedData,
 } from '@scribe/core';
 
@@ -24,6 +32,10 @@ const inngest = new Inngest({
   schemas: new EventSchemas().fromZod({
     [PIPELINE_EVENTS.articleApproved]: { data: ArticleApprovedDataSchema },
     [PIPELINE_EVENTS.tickRequested]: { data: TickRequestedDataSchema },
+    [PIPELINE_EVENTS.assetApproved]: { data: AssetApprovedDataSchema },
+    [PIPELINE_EVENTS.assetRenderRequested]: { data: AssetRenderRequestedDataSchema },
+    [PIPELINE_EVENTS.campaignRequested]: { data: CampaignRequestedDataSchema },
+    [PIPELINE_EVENTS.brandExtractRequested]: { data: BrandExtractRequestedDataSchema },
   }),
 });
 
@@ -48,4 +60,24 @@ export const emitArticleApproved: ArticleApprovedEmitter = async (
 /** Ask the autopilot to evaluate now instead of waiting for the next tick. */
 export async function emitTickRequested(data: TickRequestedData): Promise<void> {
   await inngest.send({ name: PIPELINE_EVENTS.tickRequested, data });
+}
+
+export async function emitAssetApproved(data: AssetApprovedData): Promise<void> {
+  await inngest.send({
+    name: PIPELINE_EVENTS.assetApproved,
+    id: `${PIPELINE_EVENTS.assetApproved}:${data.reviewId}`,
+    data,
+  });
+}
+
+export async function emitAssetRenderRequested(data: AssetRenderRequestedData): Promise<void> {
+  await inngest.send({ name: PIPELINE_EVENTS.assetRenderRequested, data });
+}
+
+export async function emitCampaignRequested(data: CampaignRequestedData): Promise<void> {
+  await inngest.send({ name: PIPELINE_EVENTS.campaignRequested, data });
+}
+
+export async function emitBrandExtractRequested(data: BrandExtractRequestedData): Promise<void> {
+  await inngest.send({ name: PIPELINE_EVENTS.brandExtractRequested, data });
 }

@@ -56,7 +56,9 @@ describe('email config (Spec §10.3: secrets encrypted at rest)', () => {
     await expect(setEmailConfig(db, editor, input)).rejects.toThrow(AuthorizationError);
     await setEmailConfig(db, admin, input);
 
-    const row = await db.providerCredential.findUniqueOrThrow({ where: { provider: 'smtp' } });
+    const row = await db.providerCredential.findUniqueOrThrow({
+      where: { organizationId_provider: { organizationId: 'org_default', provider: 'smtp' } },
+    });
     expect(row.credentialsEnc).not.toContain('secret-pass');
     expect(row.credentialsEnc).not.toContain('mail.test.local');
     expect(

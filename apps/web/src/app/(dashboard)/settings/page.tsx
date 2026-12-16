@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import Link from 'next/link';
 import {
   prisma,
   getGeminiCredentialSummary,
@@ -13,7 +14,7 @@ import {
 } from '@scribe/core';
 import { requireActor } from '@/lib/session';
 import { absoluteUrl } from '@/lib/app-url';
-import { PageHeader, Card, Field, Badge, inputClass } from '@/components/ui';
+import { PageHeader, Card, Field, Badge, buttonClass, inputClass } from '@/components/ui';
 import { ActionForm } from '@/components/action-form';
 import { InlineActionForm } from '@/components/inline-action-form';
 import {
@@ -92,8 +93,15 @@ export default async function SettingsPage({
   );
 
   const checkbox = (name: string, checked: boolean, label: string) => (
-    <label className="mt-1 flex items-center gap-2 rounded-md border border-border bg-panel-2 px-3 py-2 text-sm">
-      <input type="checkbox" name={name} defaultChecked={checked} disabled={!canEdit} /> {label}
+    <label className="mt-1 flex min-h-11 cursor-pointer items-center gap-2.5 rounded-[4px] border border-border-field bg-bg px-3 py-2 text-sm">
+      <input
+        type="checkbox"
+        name={name}
+        defaultChecked={checked}
+        disabled={!canEdit}
+        className="size-4 accent-[#7CC8F0]"
+      />
+      <span>{label}</span>
     </label>
   );
 
@@ -141,11 +149,26 @@ export default async function SettingsPage({
 
   return (
     <>
-      <PageHeader title="Settings" description="Budgets, batch sizes, and model selection." />
+      <PageHeader
+        title="Settings"
+        description="Budget, AI models, keys and email."
+        actions={
+          <>
+            {can(actor.role, 'user.manage') ? (
+              <Link href="/team" className={buttonClass({ variant: 'secondary', size: 'sm' })}>
+                Team
+              </Link>
+            ) : null}
+            <Link href="/audit" className={buttonClass({ variant: 'secondary', size: 'sm' })}>
+              Audit log
+            </Link>
+          </>
+        }
+      />
       {justSetUp ? (
         <div
           role="status"
-          className="mb-6 rounded-lg border border-accent/40 bg-accent/10 px-4 py-3 text-sm leading-6 text-fg"
+          className="mb-6 rounded-[4px] border border-accent bg-accent/10 px-4 py-3 text-sm leading-6 text-fg"
         >
           <span className="font-medium">Your administrator account is ready.</span> Two things make
           the rest work: email delivery below (so invitations and reset links can be emailed; until
@@ -173,8 +196,6 @@ export default async function SettingsPage({
                 'keyword_buffer_target',
                 settings.keyword_buffer_target,
               )}
-              {numberField('Briefs per run', 'briefs_per_run', settings.briefs_per_run)}
-              {numberField('Max regen attempts', 'max_regen', settings.max_regen)}
             </div>
             <div className="mt-1 grid grid-cols-3 gap-3">
               {textModelField('Brief model', 'models.brief', settings.models.brief)}

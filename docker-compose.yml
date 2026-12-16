@@ -21,7 +21,7 @@ services:
     ports:
       # Host port 5434 (container stays 5432) so Scribe's DB coexists with other
       # local Postgres stacks that use host 5432/5433.
-      - '5434:5432'
+      - '127.0.0.1:5434:5432'
     volumes:
       - scribe_pgdata:/var/lib/postgresql/data
     healthcheck:

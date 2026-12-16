@@ -1,9 +1,37 @@
 'use server';
 
+import { cookies } from 'next/headers';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import {
   prisma,
+  createBrand,
+  getBrand,
+  updateBrand,
+  setBrandStatus,
+  parseLanguageList,
+  saveBrandKit,
+  runBrandExtraction,
+  applyBrandKitSuggestion,
+  dismissBrandKitSuggestion,
+  getOrDefaultBrandKitSnapshot,
+  createAsset,
+  getAsset,
+  updateAssetSpec,
+  approveAsset,
+  requestAssetChanges,
+  rejectAsset,
+  createMediaStorageFromEnv,
+  uploadMediaFile,
+  deleteMediaFile,
+  evaluateAssetQa,
+  transitionAsset,
+  createCampaign,
+  saveCampaignBrief,
+  fanOutCampaignAssets,
+  repurposeArticleIntoCampaign,
+  defaultTemplateForKind,
+  SYSTEM_ACTOR,
   createSite,
   getSite,
   updateSite,
@@ -48,6 +76,7 @@ import {
   OpenRouterError,
   StyleGuideSuggestionError,
   ArticleDraftError,
+  StrapiTaxonomyError,
   assertWithinBudget,
   recordUsage,
   computeTextCostUsd,
@@ -62,7 +91,10 @@ import {
   regenerateArticleDraft,
   autoAssignArticleTaxonomy,
   suggestArticleInlineImages,
-  approveArticle,
+  approveReviewedArticle,
+  can,
+  findNextArticleToReview,
+  PublishModeSchema,
   requestArticleChanges,
   rejectArticle,
   publishArticleToCms,
@@ -78,10 +110,15 @@ import {
   setGeminiApiKey,
   setOpenRouterApiKey,
   logger,
+  type AssetKind,
+  type BrandStatus,
+  type Prisma,
   type SettingKey,
+  type UpdateArticleDraftInput,
 } from '@scribe/core';
-import { emitArticleApproved, emitTickRequested } from './publish-events';
+import { emitArticleApproved, emitAssetApproved, emitTickRequested } from './publish-events';
 import { requireActor } from '@/lib/session';
+import { BRAND_COOKIE_NAME, getActiveBrandContext } from '@/lib/brand-context';
 import { absoluteUrl, appHost } from '@/lib/app-url';
 import { toState, str, type FormState } from './form-state';
 
@@ -101,22 +138,115 @@ function fileFromForm(value: FormDataEntryValue | null): File | null {
     : null;
 }
 
+export async function setActiveBrandAction(brandId: string): Promise<void> {
+  const actor = await requireActor();
+  const store = await cookies();
+  const trimmed = brandId.trim();
+
+  if (!trimmed || trimmed === 'all') {
+    store.delete(BRAND_COOKIE_NAME);
+    revalidatePath('/', 'layout');
+    return;
+  }
+
+  const brand = await getBrand(prisma, actor, trimmed);
+  if (!brand) {
+    throw new Error('Brand not found.');
+  }
+
+  store.set(BRAND_COOKIE_NAME, brand.id, {
+    httpOnly: true,
+    sameSite: 'lax',
+    path: '/',
+  });
+  revalidatePath('/', 'layout');
+}
+
+export async function createBrandAction(_prev: FormState, formData: FormData): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    const slug = optStr(formData.get('slug'));
+    const languages = parseLanguageList(str(formData.get('languages')));
+    const timezone = optStr(formData.get('timezone')) ?? 'UTC';
+    await createBrand(prisma, actor, {
+      name: str(formData.get('name')),
+      ...(slug ? { slug } : {}),
+      primaryUrl: str(formData.get('primaryUrl')),
+      languages,
+      timezone,
+    });
+    revalidatePath('/brands');
+    revalidatePath('/sites');
+    revalidatePath('/');
+    return { ok: true, message: 'Brand created.' };
+  } catch (e) {
+    return toState('brand.create', e);
+  }
+}
+
+export async function updateBrandAction(
+  brandId: string,
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    const slug = optStr(formData.get('slug'));
+    const languages = parseLanguageList(str(formData.get('languages')));
+    const timezone = optStr(formData.get('timezone')) ?? 'UTC';
+    await updateBrand(prisma, actor, brandId, {
+      name: str(formData.get('name')),
+      ...(slug ? { slug } : {}),
+      primaryUrl: str(formData.get('primaryUrl')),
+      languages,
+      timezone,
+    });
+    revalidatePath('/brands');
+    revalidatePath(`/brands/${brandId}`);
+    revalidatePath('/');
+    return { ok: true, message: 'Brand updated.' };
+  } catch (e) {
+    return toState('brand.update', e);
+  }
+}
+
+export async function setBrandStatusAction(
+  brandId: string,
+  status: BrandStatus,
+  _prev: FormState,
+  _formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    await setBrandStatus(prisma, actor, brandId, status);
+    revalidatePath('/brands');
+    revalidatePath(`/brands/${brandId}`);
+    revalidatePath('/');
+    return { ok: true, message: `Brand marked ${status.toLowerCase()}.` };
+  } catch (e) {
+    return toState('brand.status', e);
+  }
+}
+
 export async function createSiteAction(_prev: FormState, formData: FormData): Promise<FormState> {
   try {
     const actor = await requireActor();
+    const brandId = optStr(formData.get('brandId'));
     await createSite(prisma, actor, {
+      ...(brandId ? { brandId } : {}),
       name: str(formData.get('name')),
       baseUrl: str(formData.get('baseUrl')),
       articlePathPrefix: optStr(formData.get('articlePathPrefix')),
       cmsType: str(formData.get('cmsType')) === 'WORDPRESS' ? 'WORDPRESS' : 'STRAPI',
       defaultAuthor: optStr(formData.get('defaultAuthor')),
-      briefAutoApprove: formData.get('briefAutoApprove') === 'on',
       gscPropertyUrl: optStr(formData.get('gscPropertyUrl')),
       discoveryEnabled: formData.get('discoveryEnabled') === 'on',
       autopilotEnabled: formData.get('autopilotEnabled') === 'on',
       autopilotArticlesPerWeek: numFromForm(formData.get('autopilotArticlesPerWeek')) ?? null,
     });
     revalidatePath('/sites');
+    revalidatePath('/brands');
+    revalidatePath('/');
     return { ok: true, message: 'Site created.' };
   } catch (e) {
     return toState('site.create', e);
@@ -133,7 +263,6 @@ export async function updateSiteAction(_prev: FormState, formData: FormData): Pr
       articlePathPrefix: optStr(formData.get('articlePathPrefix')),
       cmsType: str(formData.get('cmsType')) === 'STRAPI' ? 'STRAPI' : 'WORDPRESS',
       defaultAuthor: optStr(formData.get('defaultAuthor')),
-      briefAutoApprove: formData.get('briefAutoApprove') === 'on',
       gscPropertyUrl: optStr(formData.get('gscPropertyUrl')),
       discoveryEnabled: formData.get('discoveryEnabled') === 'on',
       autopilotEnabled: formData.get('autopilotEnabled') === 'on',
@@ -485,6 +614,24 @@ export async function generateFromKeywordAction(
   redirect(`/articles/${articleId}`);
 }
 
+/** Everything the review editor holds, as posted by Save edits and by Approve. */
+function draftEditsFromForm(formData: FormData): UpdateArticleDraftInput {
+  const hasTaxonomyPicker = formData.get('taxonomyPicker') === '1';
+  return {
+    title: str(formData.get('title')),
+    slug: optStr(formData.get('slug')),
+    metaDescription: optStr(formData.get('metaDescription')),
+    imagePrompt: optStr(formData.get('imagePrompt')),
+    contentMarkdown: str(formData.get('contentMarkdown')),
+    ...(hasTaxonomyPicker
+      ? {
+          categorySlug: str(formData.get('categorySlug')),
+          tagSlugs: formData.getAll('tagSlugs').map(String),
+        }
+      : {}),
+  };
+}
+
 export async function updateArticleDraftAction(
   _prev: FormState,
   formData: FormData,
@@ -492,20 +639,7 @@ export async function updateArticleDraftAction(
   try {
     const actor = await requireActor();
     const id = str(formData.get('id'));
-    const hasTaxonomyPicker = formData.get('taxonomyPicker') === '1';
-    await updateArticleDraft(prisma, actor, id, {
-      title: str(formData.get('title')),
-      slug: optStr(formData.get('slug')),
-      metaDescription: optStr(formData.get('metaDescription')),
-      imagePrompt: optStr(formData.get('imagePrompt')),
-      contentMarkdown: str(formData.get('contentMarkdown')),
-      ...(hasTaxonomyPicker
-        ? {
-            categorySlug: str(formData.get('categorySlug')),
-            tagSlugs: formData.getAll('tagSlugs').map(String),
-          }
-        : {}),
-    });
+    await updateArticleDraft(prisma, actor, id, draftEditsFromForm(formData));
     revalidatePath('/articles');
     revalidatePath(`/articles/${id}`);
     return { ok: true, message: 'Article saved.' };
@@ -533,6 +667,17 @@ export async function autoAssignTaxonomyAction(
         'classify failed',
       );
       return { ok: false, error: e.message };
+    }
+    if (e instanceof StrapiTaxonomyError) {
+      logger.warn(
+        { action: 'article.taxonomy.assign', errorMessage: e.message },
+        'CMS lists unavailable',
+      );
+      return {
+        ok: false,
+        error:
+          'Couldn’t load categories and tags from your CMS. Check that it is online, then try again.',
+      };
     }
     return toState('article.taxonomy.assign', e);
   }
@@ -610,35 +755,53 @@ export async function suggestInlineImagesAction(
   }
 }
 
+/**
+ * Approve what is on screen: unsaved edits are saved and signed together, then
+ * the reviewer moves on to the next draft. How the send went is read back from
+ * the article itself (see SendStatus), because this button is gone by then.
+ */
 export async function approveArticleAction(
   _prev: FormState,
   formData: FormData,
 ): Promise<FormState> {
+  let destination: string;
   try {
     const actor = await requireActor();
     const id = str(formData.get('id'));
-    const result = await approveArticle(prisma, actor, id, { emit: emitArticleApproved });
+    const mayPublish = can(actor.role, 'article.publish');
+    const result = await approveReviewedArticle(
+      prisma,
+      actor,
+      id,
+      {
+        expectedVersion: Number(str(formData.get('expectedVersion'))),
+        expectedMode: PublishModeSchema.parse(formData.get('expectedMode')),
+        // Disabled fields are not posted, so a missing body means "cannot edit".
+        edits: formData.has('contentMarkdown') ? draftEditsFromForm(formData) : undefined,
+      },
+      // The worker refuses an approval from someone who may not publish; an
+      // admin sends those with the Publish button instead.
+      mayPublish ? { emit: emitArticleApproved } : {},
+    );
     revalidatePath('/articles');
+    revalidatePath('/inbox');
     revalidatePath(`/articles/${id}`);
 
-    // The approval always stands; only the publishing half can degrade, and the
-    // reviewer is told exactly how so they can use the Publish button.
-    switch (result.publish) {
-      case 'queued':
-        return { ok: true, message: 'Article approved. Publishing to the CMS now.' };
-      case 'blocked_preconditions':
-        return {
-          ok: true,
-          message: `Article approved, but not published: ${result.publishNote}`,
-        };
-      case 'emit_failed':
-        return { ok: true, message: `Article approved. ${result.publishNote}` };
-      default:
-        return { ok: true, message: 'Article approved.' };
+    if (result.publish === 'blocked_preconditions') {
+      // Stay here: this page now shows what has to be fixed before it can go out.
+      return { ok: true };
+    }
+    if (result.publish === 'emit_failed') {
+      destination = `/articles/${id}?queue=failed`;
+    } else {
+      const { scope } = await getActiveBrandContext(actor);
+      const nextId = await findNextArticleToReview(prisma, actor, id, scope);
+      destination = nextId ? `/articles/${nextId}?signed=${id}` : `/inbox?signed=${id}`;
     }
   } catch (e) {
     return toState('article.approve', e);
   }
+  redirect(destination);
 }
 
 export async function requestArticleChangesAction(
@@ -683,7 +846,7 @@ export async function publishArticleAction(
     await publishArticleToCms(prisma, actor, id);
     revalidatePath('/articles');
     revalidatePath(`/articles/${id}`);
-    return { ok: true, message: 'Article published to the CMS.' };
+    return { ok: true, message: 'Sent to the CMS.' };
   } catch (e) {
     if (e instanceof ArticlePublishError) {
       logger.warn({ action: 'article.publish', errorMessage: e.message }, 'publish failed');
@@ -804,8 +967,6 @@ const NUMERIC_SETTINGS: SettingKey[] = [
   'monthly_budget_usd',
   'per_article_cost_ceiling_usd',
   'keyword_buffer_target',
-  'briefs_per_run',
-  'max_regen',
   'autopilot_articles_per_week',
   'autopilot_min_spacing_minutes',
   'autopilot_max_unreviewed',
@@ -1307,5 +1468,729 @@ export async function denyOAuthAction(
       return { ok: false, error: e.message };
     }
     return { ok: false, error: toState('mcp.oauth.deny', e).error ?? 'Request failed.' };
+  }
+}
+
+function splitCsvLines(raw: string): string[] {
+  return raw
+    .split(/[\n,]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
+
+function parseProofPointLines(
+  raw: string,
+): Array<{ claim: string; sourceUrl: string }> {
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .map((line) => {
+      const sep = line.indexOf('|');
+      if (sep <= 0) {
+        return { claim: line, sourceUrl: 'user_provided' };
+      }
+      const claim = line.slice(0, sep).trim();
+      const maybeUrl = line.slice(sep + 1).trim();
+      return {
+        claim,
+        sourceUrl: maybeUrl.startsWith('http://') || maybeUrl.startsWith('https://')
+          ? maybeUrl
+          : 'user_provided',
+      };
+    });
+}
+
+async function resolveOptionalOpenRouterKey(actor: Awaited<ReturnType<typeof requireActor>>): Promise<string | undefined> {
+  try {
+    const key = await getOpenRouterApiKey(prisma, actor);
+    return key ?? process.env.OPENROUTER_API_KEY ?? undefined;
+  } catch {
+    return process.env.OPENROUTER_API_KEY ?? undefined;
+  }
+}
+
+export async function saveBrandKitAction(
+  brandId: string,
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    const prevSnapshot = await getOrDefaultBrandKitSnapshot(prisma, actor, brandId);
+    const paletteColors = splitCsvLines(str(formData.get('paletteColors'))).slice(0, 6);
+    const radiusRaw = Number(str(formData.get('cornerRadiusPx')) || prevSnapshot.visualStyle.cornerRadiusPx);
+    const emojiRaw = str(formData.get('emojiPolicy'));
+    const emojiPolicy =
+      emojiRaw === 'none' || emojiRaw === 'sparing' || emojiRaw === 'expressive'
+        ? emojiRaw
+        : prevSnapshot.voice.emojiPolicy;
+    const imageryRaw = str(formData.get('imageryStyle'));
+    const imageryStyle =
+      imageryRaw === 'photo' ||
+      imageryRaw === 'illustration' ||
+      imageryRaw === '3d' ||
+      imageryRaw === 'flat' ||
+      imageryRaw === 'abstract'
+        ? imageryRaw
+        : prevSnapshot.visualStyle.imageryStyle;
+    const motionRaw = str(formData.get('motionIntensity'));
+    const motionIntensity =
+      motionRaw === 'calm' || motionRaw === 'balanced' || motionRaw === 'energetic'
+        ? motionRaw
+        : prevSnapshot.visualStyle.motionIntensity;
+
+    const saved = await saveBrandKit(prisma, actor, brandId, {
+      paletteColors: paletteColors.length > 0 ? paletteColors : prevSnapshot.palette.inputs,
+      typography: {
+        ...prevSnapshot.typography,
+        heading: {
+          ...prevSnapshot.typography.heading,
+          family: optStr(formData.get('headingFont')) ?? prevSnapshot.typography.heading.family,
+        },
+        body: {
+          ...prevSnapshot.typography.body,
+          family: optStr(formData.get('bodyFont')) ?? prevSnapshot.typography.body.family,
+        },
+      },
+      voice: {
+        ...prevSnapshot.voice,
+        tone: optStr(formData.get('tone')) ?? prevSnapshot.voice.tone,
+        audience: optStr(formData.get('audience')) ?? prevSnapshot.voice.audience,
+        readingLevel: optStr(formData.get('readingLevel')) ?? prevSnapshot.voice.readingLevel,
+        emojiPolicy,
+        defaultCta: optStr(formData.get('defaultCta')) ?? prevSnapshot.voice.defaultCta,
+        bannedPhrases: splitCsvLines(str(formData.get('bannedPhrases'))),
+        hashtagSets: splitCsvLines(str(formData.get('hashtagSets'))),
+        requiredDisclaimer: optStr(formData.get('requiredDisclaimer')) ?? null,
+      },
+      context: {
+        ...prevSnapshot.context,
+        summary: str(formData.get('contextSummary')).trim(),
+        differentiators: str(formData.get('differentiators'))
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+        restrictedClaims: str(formData.get('restrictedClaims'))
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+        proofPoints: parseProofPointLines(str(formData.get('proofPoints'))),
+        terminology: {
+          preferred: splitCsvLines(str(formData.get('terminologyPreferred'))),
+          productNames: splitCsvLines(str(formData.get('productNames'))),
+          avoid: splitCsvLines(str(formData.get('terminologyAvoid'))),
+        },
+      },
+      visualStyle: {
+        ...prevSnapshot.visualStyle,
+        imageryStyle,
+        promptSuffix: str(formData.get('promptSuffix')).trim() || prevSnapshot.visualStyle.promptSuffix,
+        cornerRadiusPx: Number.isFinite(radiusRaw)
+          ? Math.max(0, Math.min(48, Math.round(radiusRaw)))
+          : prevSnapshot.visualStyle.cornerRadiusPx,
+        motionIntensity,
+      },
+      handles: {
+        instagram: optStr(formData.get('handleInstagram')),
+        linkedin: optStr(formData.get('handleLinkedin')),
+        tiktok: optStr(formData.get('handleTiktok')),
+        youtube: optStr(formData.get('handleYoutube')),
+        x: optStr(formData.get('handleX')),
+        linkInBioPolicy:
+          optStr(formData.get('linkInBioPolicy')) ?? prevSnapshot.handles.linkInBioPolicy,
+      },
+    });
+    revalidatePath(`/brands/${brandId}/kit`);
+    revalidatePath(`/brands/${brandId}`);
+    return { ok: true, message: `Saved Brand Kit v${saved.version}.` };
+  } catch (e) {
+    return toState('brandKit.update', e);
+  }
+}
+
+export async function extractBrandFromSiteAction(
+  brandId: string,
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    const brand = await getBrand(prisma, actor, brandId);
+    if (!brand) {
+      return { ok: false, error: 'Brand not found.' };
+    }
+    const baseUrl = optStr(formData.get('url')) ?? brand.primaryUrl;
+    const openRouterApiKey = await resolveOptionalOpenRouterKey(actor);
+    const suggestion = await runBrandExtraction(prisma, actor, brandId, {
+      baseUrl,
+      openRouterApiKey,
+      scope: { organizationId: brand.organizationId, brandId },
+    });
+    revalidatePath(`/brands/${brandId}/kit`);
+    return {
+      ok: true,
+      message: `Extraction ready (${suggestion.payload.paletteColors.length} colors, ${suggestion.payload.logoCandidates.length} logos). Review below before applying.`,
+    };
+  } catch (e) {
+    return toState('brandKit.extract', e);
+  }
+}
+
+export async function applyBrandKitSuggestionAction(
+  brandId: string,
+  suggestionId: string,
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    const useExtractedColors = str(formData.get('useExtractedColors')) === 'on';
+    const saved = await applyBrandKitSuggestion(prisma, actor, suggestionId, { useExtractedColors });
+    revalidatePath(`/brands/${brandId}/kit`);
+    return { ok: true, message: `Applied suggestion into Brand Kit v${saved.version}.` };
+  } catch (e) {
+    return toState('brandKit.suggestionApply', e);
+  }
+}
+
+export async function dismissBrandKitSuggestionAction(
+  brandId: string,
+  suggestionId: string,
+  _prev: FormState,
+  _formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    await dismissBrandKitSuggestion(prisma, actor, suggestionId);
+    revalidatePath(`/brands/${brandId}/kit`);
+    return { ok: true, message: 'Suggestion dismissed.' };
+  } catch (e) {
+    return toState('brandKit.suggestionDismiss', e);
+  }
+}
+
+export async function onboardBrandAction(
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    const brand = await createBrand(prisma, actor, {
+      name: str(formData.get('name')),
+      primaryUrl: str(formData.get('primaryUrl')),
+      languages: parseLanguageList(str(formData.get('languages')) || 'en'),
+      timezone: optStr(formData.get('timezone')) ?? 'UTC',
+    });
+
+    const paletteColors = splitCsvLines(str(formData.get('paletteColors'))).slice(0, 6);
+    await saveBrandKit(prisma, actor, brand.id, {
+      paletteColors: paletteColors.length > 0 ? paletteColors : ['#2563eb', '#0f172a', '#f59e0b'],
+      typography: {
+        heading: {
+          family: optStr(formData.get('headingFont')) ?? 'Inter',
+          weights: [600, 700],
+          source: 'google',
+        },
+        body: {
+          family: optStr(formData.get('bodyFont')) ?? 'Inter',
+          weights: [400, 500],
+          source: 'google',
+        },
+      },
+      voice: {
+        tone: optStr(formData.get('tone')) ?? 'Clear, authoritative, practical',
+        audience: optStr(formData.get('audience')) ?? 'Decision-makers',
+      },
+      context: {
+        summary: str(formData.get('contextSummary')).trim(),
+      },
+      handles: {
+        instagram: optStr(formData.get('handleInstagram')),
+        linkedin: optStr(formData.get('handleLinkedin')),
+      },
+    });
+
+    if (str(formData.get('runExtraction')) === 'on') {
+      try {
+        const openRouterApiKey = await resolveOptionalOpenRouterKey(actor);
+        await runBrandExtraction(prisma, actor, brand.id, {
+          baseUrl: brand.primaryUrl,
+          openRouterApiKey,
+          scope: { organizationId: brand.organizationId, brandId: brand.id },
+        });
+      } catch (extractErr) {
+        logger.warn({ err: extractErr, brandId: brand.id }, 'Best-effort onboarding extraction failed');
+      }
+    }
+
+    const store = await cookies();
+    store.set(BRAND_COOKIE_NAME, brand.id, {
+      path: '/',
+      httpOnly: false,
+      sameSite: 'lax',
+      maxAge: 60 * 60 * 24 * 365,
+    });
+    revalidatePath('/brands');
+    revalidatePath(`/brands/${brand.id}/kit`);
+    return {
+      ok: true,
+      message: `Created "${brand.name}" and Brand Kit v1.`,
+      detail: brand.id,
+    };
+  } catch (e) {
+    return toState('brand.onboard', e);
+  }
+}
+
+export async function uploadMediaAssetFileAction(
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    const { scope } = await getActiveBrandContext(actor);
+    const brandId = optStr(formData.get('brandId')) ?? scope?.brandId;
+    if (!brandId) {
+      return { ok: false, error: 'Select an active brand first.' };
+    }
+    const file = fileFromForm(formData.get('file'));
+    if (!file) {
+      return { ok: false, error: 'Select a file to upload.' };
+    }
+    const bytes = Buffer.from(await file.arrayBuffer());
+    const storage = createMediaStorageFromEnv();
+    const { file: saved } = await uploadMediaFile(
+      prisma,
+      storage,
+      actor,
+      {
+        brandId,
+        bytes,
+        source: 'UPLOAD',
+        description: optStr(formData.get('description')) ?? file.name,
+        tags: splitCsvLines(str(formData.get('tags'))),
+        provenance: {
+          filename: file.name,
+          uploadedById: actor.id,
+        },
+      },
+      scope,
+    );
+    revalidatePath('/media');
+    return { ok: true, message: `Uploaded "${file.name}" (${saved.mimeType}).`, detail: saved.id };
+  } catch (e) {
+    return toState('media.upload', e);
+  }
+}
+
+export async function deleteMediaAssetFileAction(
+  mediaFileId: string,
+  _prev: FormState,
+  _formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    const { scope } = await getActiveBrandContext(actor);
+    const storage = createMediaStorageFromEnv();
+    await deleteMediaFile(
+      prisma,
+      storage,
+      actor,
+      mediaFileId,
+      {
+        checkExtraReferences: async (fid) =>
+          (await prisma.assetOutput.count({ where: { mediaFileId: fid } })) > 0,
+      },
+      scope,
+    );
+    revalidatePath('/media');
+    return { ok: true, message: 'Media file deleted.' };
+  } catch (e) {
+    return toState('media.delete', e);
+  }
+}
+
+export async function createQuickAssetAction(
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    const { scope } = await getActiveBrandContext(actor);
+    const brandId = optStr(formData.get('brandId')) ?? scope?.brandId;
+    if (!brandId) {
+      return { ok: false, error: 'Create or select a brand first.' };
+    }
+    const kind = str(formData.get('kind')) as AssetKind;
+    const formatProfiles = formData.getAll('formatProfiles').map(String).filter(Boolean);
+    const asset = await createAsset(
+      prisma,
+      actor,
+      {
+        brandId,
+        kind,
+        title: str(formData.get('title')),
+        language: optStr(formData.get('language')) ?? 'en',
+        templateId: optStr(formData.get('templateId')) ?? 'post.quote.v1',
+        aspectRatio: optStr(formData.get('aspectRatio')) ?? '4:5',
+        formatProfiles,
+      },
+      scope,
+    );
+    const brand = await getBrand(prisma, actor, brandId);
+    const kit = await getOrDefaultBrandKitSnapshot(prisma, actor, brandId);
+    const qa = evaluateAssetQa({
+      kind: asset.kind,
+      spec: asset.spec,
+      copy: asset.copy,
+      formatProfiles: asset.formatProfiles,
+      brandKit: kit,
+    });
+    const rendering = await transitionAsset(
+      prisma,
+      { id: asset.id, brandId: asset.brandId, status: asset.status },
+      'RENDERING',
+      SYSTEM_ACTOR,
+      { action: 'asset.render.start', organizationId: brand?.organizationId ?? scope?.organizationId },
+    );
+    await transitionAsset(
+      prisma,
+      { id: rendering.id, brandId: rendering.brandId, status: rendering.status },
+      'PENDING_REVIEW',
+      SYSTEM_ACTOR,
+      {
+        action: 'asset.render.complete',
+        organizationId: brand?.organizationId ?? scope?.organizationId,
+        qaReport: qa as unknown as Prisma.InputJsonValue,
+      },
+    );
+    revalidatePath('/assets');
+    revalidatePath('/inbox');
+    return {
+      ok: true,
+      message: `Created ${asset.kind.toLowerCase()} "${asset.title}" for review (${brand?.name ?? brandId}).`,
+      detail: asset.id,
+    };
+  } catch (e) {
+    return toState('asset.create', e);
+  }
+}
+
+export async function updateAssetSpecAction(
+  assetId: string,
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    const { scope } = await getActiveBrandContext(actor);
+    const specJson = JSON.parse(str(formData.get('specJson')));
+    const copyJson = JSON.parse(str(formData.get('copyJson')) || '{}');
+    const updated = await updateAssetSpec(
+      prisma,
+      actor,
+      assetId,
+      {
+        title: optStr(formData.get('title')),
+        templateId: optStr(formData.get('templateId')),
+        spec: specJson,
+        copy: copyJson,
+        note: optStr(formData.get('note')) ?? 'Studio edit',
+      },
+      scope,
+    );
+    const kit = await getOrDefaultBrandKitSnapshot(prisma, actor, updated.brandId);
+    const qa = evaluateAssetQa({
+      kind: updated.kind,
+      spec: updated.spec,
+      copy: updated.copy,
+      formatProfiles: updated.formatProfiles,
+      brandKit: kit,
+    });
+    const finalStatusAsset = updated.status === 'QUEUED'
+      ? await transitionAsset(
+          prisma,
+          { id: updated.id, brandId: updated.brandId, status: updated.status },
+          'RENDERING',
+          SYSTEM_ACTOR,
+          { action: 'asset.render.start', organizationId: scope?.organizationId },
+        )
+      : updated;
+    if (finalStatusAsset.status === 'RENDERING') {
+      await transitionAsset(
+        prisma,
+        { id: finalStatusAsset.id, brandId: finalStatusAsset.brandId, status: finalStatusAsset.status },
+        'PENDING_REVIEW',
+        SYSTEM_ACTOR,
+        {
+          action: 'asset.render.complete',
+          organizationId: scope?.organizationId,
+          qaReport: qa as unknown as Prisma.InputJsonValue,
+        },
+      );
+    } else {
+      await prisma.mediaAsset.update({
+        where: { id: updated.id },
+        data: { qaReport: qa as unknown as Prisma.InputJsonValue },
+      });
+    }
+    revalidatePath(`/assets/${assetId}`);
+    revalidatePath('/assets');
+    revalidatePath('/inbox');
+    return { ok: true, message: `Saved v${updated.currentVersion} and re-evaluated QA.` };
+  } catch (e) {
+    return toState('asset.edit', e);
+  }
+}
+
+export async function approveAssetAction(
+  assetId: string,
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    const { scope } = await getActiveBrandContext(actor);
+    const { asset, review } = await approveAsset(
+      prisma,
+      actor,
+      assetId,
+      optStr(formData.get('reason')),
+      scope,
+    );
+    const brand = await getBrand(prisma, actor, asset.brandId);
+    try {
+      await emitAssetApproved({
+        organizationId: brand?.organizationId ?? scope?.organizationId ?? 'org_default',
+        brandId: asset.brandId,
+        assetId: asset.id,
+        actorId: actor.id,
+        reviewId: review.id,
+        version: review.version,
+        approvedAt: review.createdAt.toISOString(),
+      });
+    } catch (emitErr) {
+      logger.warn({ err: emitErr, assetId }, 'Best-effort asset.approved emit failed');
+    }
+    revalidatePath(`/assets/${assetId}`);
+    revalidatePath('/assets');
+    revalidatePath('/inbox');
+    return { ok: true, message: `Approved v${asset.currentVersion}. Clean downloads are now unlocked.` };
+  } catch (e) {
+    return toState('asset.approve', e);
+  }
+}
+
+export async function requestAssetChangesAction(
+  assetId: string,
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    const { scope } = await getActiveBrandContext(actor);
+    await requestAssetChanges(
+      prisma,
+      actor,
+      assetId,
+      optStr(formData.get('reason')) ?? 'Changes requested',
+      scope,
+    );
+    revalidatePath(`/assets/${assetId}`);
+    revalidatePath('/assets');
+    revalidatePath('/inbox');
+    return { ok: true, message: 'Requested changes on asset.' };
+  } catch (e) {
+    return toState('asset.requestChanges', e);
+  }
+}
+
+export async function rejectAssetAction(
+  assetId: string,
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    const { scope } = await getActiveBrandContext(actor);
+    const detail = await getAsset(prisma, actor, assetId, scope);
+    if (!detail) return { ok: false, error: 'Asset not found.' };
+    await rejectAsset(
+      prisma,
+      actor,
+      assetId,
+      optStr(formData.get('reason')) ?? 'Rejected',
+      scope,
+    );
+    revalidatePath(`/assets/${assetId}`);
+    revalidatePath('/assets');
+    revalidatePath('/inbox');
+    return { ok: true, message: 'Asset rejected.' };
+  } catch (e) {
+    return toState('asset.reject', e);
+  }
+}
+
+export async function createCampaignAction(
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    const { scope } = await getActiveBrandContext(actor);
+    const brandId = optStr(formData.get('brandId')) ?? scope?.brandId;
+    if (!brandId) {
+      return { ok: false, error: 'Create or select a brand first.' };
+    }
+    const language = optStr(formData.get('language')) ?? 'en';
+    const counts: Array<{ kind: AssetKind; count: number }> = [
+      { kind: 'POST', count: Number(str(formData.get('postCount')) || 0) },
+      { kind: 'CAROUSEL', count: Number(str(formData.get('carouselCount')) || 0) },
+      { kind: 'STORY', count: Number(str(formData.get('storyCount')) || 0) },
+      { kind: 'SLIDES', count: Number(str(formData.get('slidesCount')) || 0) },
+      { kind: 'REEL', count: Number(str(formData.get('reelCount')) || 0) },
+    ];
+    const plan = counts
+      .filter((c) => Number.isFinite(c.count) && c.count > 0)
+      .map((c) => ({
+        ...defaultTemplateForKind(c.kind),
+        kind: c.kind,
+        count: Math.min(10, Math.round(c.count)),
+        language,
+      }));
+    if (plan.length === 0) {
+      plan.push({ ...defaultTemplateForKind('CAROUSEL'), kind: 'CAROUSEL', count: 1, language });
+    }
+
+    const title = str(formData.get('title'));
+    const coreMessage = optStr(formData.get('coreMessage')) ?? title;
+    const campaign = await createCampaign(
+      prisma,
+      actor,
+      {
+        brandId,
+        title,
+        source: 'MANUAL',
+        brief: {
+          topic: title,
+          angle: optStr(formData.get('angle')) ?? 'Educational breakdown',
+          audience: optStr(formData.get('audience')) ?? 'Decision-makers',
+          coreMessage: coreMessage.slice(0, 200),
+          keyPoints: [
+            optStr(formData.get('point1')) ?? `Core context on ${title}`,
+            optStr(formData.get('point2')) ?? 'Actionable framework',
+            optStr(formData.get('point3')) ?? 'Next steps and takeaways',
+          ],
+          facts: [],
+          cta: { text: optStr(formData.get('ctaText')) ?? 'Learn more' },
+          keywords: [title],
+          doNotSay: [],
+        },
+        plan,
+      },
+      scope,
+    );
+
+    if (str(formData.get('fanOutNow')) === 'on') {
+      await fanOutCampaignAssets(prisma, actor, campaign.id, scope);
+    }
+
+    revalidatePath('/campaigns');
+    revalidatePath('/assets');
+    return {
+      ok: true,
+      message: `Created campaign "${campaign.title}".`,
+      detail: campaign.id,
+    };
+  } catch (e) {
+    return toState('campaign.create', e);
+  }
+}
+
+export async function saveCampaignBriefAction(
+  campaignId: string,
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    const { scope } = await getActiveBrandContext(actor);
+    const keyPoints = str(formData.get('keyPoints'))
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    while (keyPoints.length < 3) {
+      keyPoints.push(`Takeaway ${keyPoints.length + 1}`);
+    }
+
+    await saveCampaignBrief(
+      prisma,
+      actor,
+      campaignId,
+      {
+        topic: str(formData.get('topic')),
+        angle: str(formData.get('angle')),
+        audience: str(formData.get('audience')),
+        coreMessage: str(formData.get('coreMessage')).slice(0, 200),
+        keyPoints: keyPoints.slice(0, 7),
+        facts: [],
+        cta: { text: optStr(formData.get('ctaText')) ?? 'Learn more' },
+        keywords: splitCsvLines(str(formData.get('keywords'))),
+        doNotSay: splitCsvLines(str(formData.get('doNotSay'))),
+      },
+      scope,
+    );
+    revalidatePath(`/campaigns/${campaignId}`);
+    return { ok: true, message: 'Campaign brief saved.' };
+  } catch (e) {
+    return toState('campaign.briefSave', e);
+  }
+}
+
+export async function fanOutCampaignAssetsAction(
+  campaignId: string,
+  _prev: FormState,
+  _formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    const { scope } = await getActiveBrandContext(actor);
+    const { createdAssetIds } = await fanOutCampaignAssets(prisma, actor, campaignId, scope);
+    revalidatePath(`/campaigns/${campaignId}`);
+    revalidatePath('/assets');
+    return {
+      ok: true,
+      message: `Generated ${createdAssetIds.length} queued media asset(s) from the campaign plan.`,
+    };
+  } catch (e) {
+    return toState('campaign.fanOut', e);
+  }
+}
+
+export async function repurposeArticleAction(
+  articleId: string,
+  _prev: FormState,
+  _formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    const { scope } = await getActiveBrandContext(actor);
+    const { campaign, createdAssetIds } = await repurposeArticleIntoCampaign(
+      prisma,
+      actor,
+      articleId,
+      scope,
+    );
+    revalidatePath('/campaigns');
+    revalidatePath('/assets');
+    revalidatePath(`/articles/${articleId}`);
+    return {
+      ok: true,
+      message: `Repurposed into campaign with ${createdAssetIds.length} social assets.`,
+      detail: campaign.id,
+    };
+  } catch (e) {
+    return toState('article.repurpose', e);
   }
 }

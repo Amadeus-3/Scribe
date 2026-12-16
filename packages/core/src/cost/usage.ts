@@ -34,9 +34,14 @@ export type UsagePurpose =
   | 'hero_image'
   | 'inline_image'
   | 'discovery_relevance'
-  | 'discovery_web';
+  | 'discovery_web'
+  | 'campaign_brief'
+  | 'asset_spec'
+  | 'tts_voiceover'
+  | 'render_asset';
 
-export type CostProvider = 'openrouter' | 'gemini';
+export type CostProvider = 'openrouter' | 'gemini' | 'elevenlabs' | 'openai_tts' | 'renderer';
+export type UsageUnit = 'tokens' | 'image' | 'audio_seconds' | 'video_seconds' | 'render_seconds';
 
 /** Raw OpenRouter `usage` object (all fields optional/defensive). */
 interface OpenRouterUsageRaw {
@@ -119,16 +124,24 @@ export function monthStartUtc(now: Date): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0));
 }
 
+export type BudgetScope = 'monthly' | 'article' | 'campaign' | 'asset';
+
 /** Thrown by the budget guard before a call that would exceed a configured ceiling. */
 export class BudgetExceededError extends Error {
-  readonly scope: 'monthly' | 'article';
+  readonly scope: BudgetScope;
   readonly limitUsd: number;
   readonly spentUsd: number;
-  constructor(scope: 'monthly' | 'article', limitUsd: number, spentUsd: number) {
-    super(
+  constructor(scope: BudgetScope, limitUsd: number, spentUsd: number) {
+    const label =
       scope === 'monthly'
-        ? `Monthly AI budget reached: $${spentUsd.toFixed(2)} of $${limitUsd.toFixed(2)} spent. Raise monthly_budget_usd in Settings to continue.`
-        : `Per-article AI budget reached: $${spentUsd.toFixed(2)} of $${limitUsd.toFixed(2)} spent on this article. Raise per_article_cost_ceiling_usd in Settings to continue.`,
+        ? 'Monthly AI budget'
+        : scope === 'article'
+          ? 'Per-article AI budget'
+          : scope === 'campaign'
+            ? 'Per-campaign AI budget'
+            : 'Per-asset AI budget';
+    super(
+      `${label} reached: $${spentUsd.toFixed(2)} of $${limitUsd.toFixed(2)} spent. Raise the budget setting to continue.`,
     );
     this.name = 'BudgetExceededError';
     this.scope = scope;
@@ -137,11 +150,19 @@ export class BudgetExceededError extends Error {
   }
 }
 
-/** Month-to-date spend across all AI calls, in USD. */
-export async function monthToDateSpendUsd(db: Db, now: Date = new Date()): Promise<number> {
+/** Month-to-date spend across AI calls, in USD, optionally scoped by org/brand. */
+export async function monthToDateSpendUsd(
+  db: Db,
+  now: Date = new Date(),
+  scope: { organizationId?: string; brandId?: string } = {},
+): Promise<number> {
   const agg = await db.usageRecord.aggregate({
     _sum: { costUsd: true },
-    where: { createdAt: { gte: monthStartUtc(now) } },
+    where: {
+      createdAt: { gte: monthStartUtc(now) },
+      ...(scope.organizationId ? { organizationId: scope.organizationId } : {}),
+      ...(scope.brandId ? { brandId: scope.brandId } : {}),
+    },
   });
   return Number(agg._sum.costUsd ?? 0);
 }
@@ -159,22 +180,47 @@ async function articleSpendUsd(db: Db, articleId: string): Promise<number> {
   return Number(agg._sum.costUsd ?? 0);
 }
 
+async function campaignSpendUsd(db: Db, campaignId: string): Promise<number> {
+  const agg = await db.usageRecord.aggregate({
+    _sum: { costUsd: true },
+    where: { campaignId },
+  });
+  return Number(agg._sum.costUsd ?? 0);
+}
+
+async function assetSpendUsd(db: Db, assetId: string): Promise<number> {
+  const agg = await db.usageRecord.aggregate({
+    _sum: { costUsd: true },
+    where: { assetId },
+  });
+  return Number(agg._sum.costUsd ?? 0);
+}
+
 /**
- * Budget guard — call BEFORE each AI request. Throws BudgetExceededError when
- * month-to-date spend has reached `monthly_budget_usd`, or (when articleId is
- * given) when the article's spend has reached `per_article_cost_ceiling_usd`.
+ * Budget guard — call BEFORE each AI/TTS request. Throws BudgetExceededError when
+ * monthly, per-article, per-campaign, or per-asset spend has reached its ceiling.
  * A ceiling of 0 disables that scope (treated as "unlimited").
  */
 export async function assertWithinBudget(
   db: Db,
-  args: { articleId?: string | null; now?: Date } = {},
+  args: {
+    articleId?: string | null;
+    campaignId?: string | null;
+    assetId?: string | null;
+    organizationId?: string;
+    brandId?: string;
+    now?: Date;
+  } = {},
 ): Promise<void> {
-  const settings = await getSettings(db);
+  const settings = await getSettings(db, args.organizationId);
   const now = args.now ?? new Date();
 
   const monthlyLimit = settings.monthly_budget_usd;
   if (monthlyLimit > 0) {
-    const spent = await monthToDateSpendUsd(db, now);
+    const spent = await monthToDateSpendUsd(db, now, {
+      organizationId: args.organizationId,
+      brandId: args.brandId,
+    });
     if (spent >= monthlyLimit) {
       throw new BudgetExceededError('monthly', monthlyLimit, spent);
     }
@@ -187,30 +233,57 @@ export async function assertWithinBudget(
       throw new BudgetExceededError('article', articleLimit, spent);
     }
   }
+
+  const campaignLimit = settings.per_campaign_cost_ceiling_usd;
+  if (args.campaignId && campaignLimit > 0) {
+    const spent = await campaignSpendUsd(db, args.campaignId);
+    if (spent >= campaignLimit) {
+      throw new BudgetExceededError('campaign', campaignLimit, spent);
+    }
+  }
+
+  const assetLimit = settings.per_asset_cost_ceiling_usd;
+  if (args.assetId && assetLimit > 0) {
+    const spent = await assetSpendUsd(db, args.assetId);
+    if (spent >= assetLimit) {
+      throw new BudgetExceededError('asset', assetLimit, spent);
+    }
+  }
 }
 
 /**
- * Record one UsageRecord row and, for article-scoped calls, increment the
- * article's denormalized spend. Accepts a transaction client so it can commit in
- * the same transaction as the mutation it accompanies.
+ * Record one UsageRecord row and increment article/campaign/asset denormalized
+ * spend when scoped.
  */
 export async function recordUsage(
   db: Db,
   args: {
+    organizationId?: string | null;
+    brandId?: string | null;
     articleId?: string | null;
+    campaignId?: string | null;
+    assetId?: string | null;
     provider: CostProvider;
     model: string;
     purpose: UsagePurpose;
+    unit?: UsageUnit;
+    quantity?: number | null;
     usage: LlmUsage;
     costUsd: number;
   },
 ): Promise<void> {
   await db.usageRecord.create({
     data: {
+      ...(args.organizationId !== undefined ? { organizationId: args.organizationId } : {}),
+      ...(args.brandId !== undefined ? { brandId: args.brandId } : {}),
       articleId: args.articleId ?? null,
+      campaignId: args.campaignId ?? null,
+      assetId: args.assetId ?? null,
       provider: args.provider,
       model: args.model,
       purpose: args.purpose,
+      ...(args.unit !== undefined ? { unit: args.unit } : {}),
+      ...(args.quantity !== undefined ? { quantity: args.quantity } : {}),
       inputTokens: args.usage.inputTokens,
       outputTokens: args.usage.outputTokens,
       cachedTokens: args.usage.cachedTokens,
@@ -220,6 +293,18 @@ export async function recordUsage(
   if (args.articleId) {
     await db.article.update({
       where: { id: args.articleId },
+      data: { costUsd: { increment: args.costUsd } },
+    });
+  }
+  if (args.campaignId) {
+    await db.campaign.update({
+      where: { id: args.campaignId },
+      data: { costUsd: { increment: args.costUsd } },
+    });
+  }
+  if (args.assetId) {
+    await db.mediaAsset.update({
+      where: { id: args.assetId },
       data: { costUsd: { increment: args.costUsd } },
     });
   }

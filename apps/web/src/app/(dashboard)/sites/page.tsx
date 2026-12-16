@@ -1,6 +1,8 @@
 import Link from 'next/link';
 import { prisma, listSites, can } from '@scribe/core';
 import { requireActor } from '@/lib/session';
+import { STUDIO_ENABLED } from '@/lib/features';
+import { getActiveBrandContext } from '@/lib/brand-context';
 import {
   Badge,
   Card,
@@ -17,14 +19,19 @@ import { createSiteAction } from '@/server/actions';
 
 export default async function SitesPage() {
   const actor = await requireActor();
-  const sites = await listSites(prisma, actor);
+  const { brands, activeBrand, activeBrandId, scope } = await getActiveBrandContext(actor);
+  const sites = await listSites(prisma, actor, scope);
   const canCreate = can(actor.role, 'site.create');
 
   return (
     <>
       <PageHeader
         title="Sites"
-        description="Configure each blog once, then generate and publish articles from its site page."
+        description={
+          activeBrand
+            ? `Sites belonging to ${activeBrand.name}.`
+            : 'Configure each blog once, then generate and publish articles from its site page.'
+        }
       />
       <div className="grid gap-4 lg:grid-cols-[1fr_360px]">
         <Card title="Connected blogs" description="Open a site to edit its style guide, CMS mapping, keywords, and drafts.">
@@ -35,25 +42,24 @@ export default async function SitesPage() {
             />
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[720px] text-sm">
+              <table className="w-full min-w-[480px] text-sm">
                 <thead>
-                  <tr className="border-b border-border text-left text-xs text-muted">
-                    <th className="pb-2 font-medium">Site</th>
-                    <th className="pb-2 font-medium">CMS</th>
-                    <th className="pb-2 font-medium">State</th>
-                    <th className="pb-2 font-medium">Credentials</th>
-                    <th className="pb-2 font-medium">Created</th>
-                    <th className="pb-2 text-right font-medium">Action</th>
+                  <tr className="border-b border-border text-left font-mono text-[11px] uppercase tracking-[0.06em] text-muted">
+                    <th className="pb-2.5 font-medium">Site</th>
+                    <th className="pb-2.5 font-medium">CMS</th>
+                    <th className="pb-2.5 font-medium">State</th>
+                    <th className="pb-2.5 font-medium">Credentials</th>
+                    <th className="pb-2.5 text-right font-medium">Action</th>
                   </tr>
                 </thead>
                 <tbody>
                   {sites.map((s) => (
-                    <tr key={s.id} className="border-b border-border last:border-0">
+                    <tr key={s.id} className="border-t border-panel-2">
                       <td className="max-w-[260px] py-3">
-                        <Link href={`/sites/${s.id}`} className="block truncate font-medium text-fg hover:text-accent">
+                        <Link href={`/sites/${s.id}`} className="block truncate font-bold text-fg no-underline hover:text-accent">
                           {s.name}
                         </Link>
-                        <div className="mt-0.5 truncate text-xs text-muted">{s.baseUrl}</div>
+                        <div className="mt-0.5 truncate font-mono text-[11px] text-muted">{s.baseUrl}</div>
                       </td>
                       <td>
                         <Badge tone="muted">{s.cmsType}</Badge>
@@ -68,7 +74,6 @@ export default async function SitesPage() {
                           <Badge tone="warn">missing</Badge>
                         )}
                       </td>
-                      <td className="text-xs text-muted">{s.createdAt.toISOString().slice(0, 10)}</td>
                       <td className="text-right">
                         <Link href={`/sites/${s.id}`} className={buttonClass({ variant: 'secondary', size: 'sm' })}>
                           Open
@@ -100,6 +105,27 @@ export default async function SitesPage() {
               description="Just the basics here. You'll connect CMS credentials, write the style guide, and add keywords on the site's page next."
             >
               <ActionForm action={createSiteAction} submitLabel="Create site">
+                {STUDIO_ENABLED || brands.length > 1 ? (
+                  <Field
+                    label="Brand"
+                    name="brandId"
+                    hint="Optional — leave blank to create a matching brand automatically."
+                  >
+                    <select
+                      id="brandId"
+                      name="brandId"
+                      defaultValue={activeBrandId ?? ''}
+                      className={inputClass}
+                    >
+                      <option value="">Auto-create brand for this site</option>
+                      {brands.map((brand) => (
+                        <option key={brand.id} value={brand.id}>
+                          {brand.name}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                ) : null}
                 <Field label="Name" name="name">
                   <input id="name" name="name" required className={inputClass} />
                 </Field>
@@ -134,9 +160,6 @@ export default async function SitesPage() {
                 <Field label="Default author" name="defaultAuthor" hint="Optional CMS author">
                   <input id="defaultAuthor" name="defaultAuthor" className={inputClass} />
                 </Field>
-                <label className="flex items-center gap-2 rounded-md border border-border bg-panel-2 px-3 py-2 text-sm">
-                  <input type="checkbox" name="briefAutoApprove" defaultChecked /> Auto-approve briefs
-                </label>
               </ActionForm>
             </Card>
           ) : null}

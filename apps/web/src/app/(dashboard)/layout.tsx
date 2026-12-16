@@ -1,65 +1,79 @@
 import type { ReactNode } from 'react';
-import { prisma } from '@scribe/core';
+import {
+  articleWhere,
+  getSettings,
+  mediaAssetWhere,
+  prisma,
+} from '@scribe/core';
 import { requireActor } from '@/lib/session';
-import { can } from '@scribe/core';
+import { getActiveBrandContext } from '@/lib/brand-context';
+import { STUDIO_ENABLED } from '@/lib/features';
 import { signOutAction } from '@/server/auth-actions';
-import { NavLink } from '@/components/nav-link';
+import { BrandSwitcher } from '@/components/brand-switcher';
+import { DashboardSidebar } from '@/components/dashboard-sidebar';
 import { Badge, buttonClass } from '@/components/ui';
 
 export default async function DashboardLayout({ children }: { children: ReactNode }) {
   const actor = await requireActor();
-  const user = await prisma.user.findUnique({
-    where: { id: actor.id },
-    select: { email: true },
-  });
+  const [user, brandContext] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: actor.id },
+      select: { email: true },
+    }),
+    getActiveBrandContext(actor),
+  ]);
+
+  const { scope } = brandContext;
+  const aFilter = articleWhere(scope);
+  const assetFilter = mediaAssetWhere(scope);
+
+  const [pendingArticles, pendingAssets, settings] = await Promise.all([
+    prisma.article.count({
+      where: { ...aFilter, status: { in: ['PENDING_REVIEW', 'CHANGES_REQUESTED'] } },
+    }),
+    prisma.mediaAsset.count({
+      where: { ...assetFilter, status: { in: ['PENDING_REVIEW', 'CHANGES_REQUESTED'] } },
+    }),
+    getSettings(prisma, scope?.organizationId),
+  ]);
+
+  const inboxCount = pendingArticles + pendingAssets;
 
   return (
-    <div className="min-h-dvh bg-bg text-fg lg:grid lg:grid-cols-[260px_1fr]">
-      <aside className="border-b border-border bg-panel/95 p-4 lg:border-b-0 lg:border-r">
-        <div className="mb-4 flex items-center justify-between gap-3 lg:block">
-          <div>
-            <div className="text-base font-semibold tracking-tight">Scribe</div>
-            <div className="mt-0.5 text-xs text-muted">AI article operations</div>
-          </div>
-          <Badge tone={actor.role === 'ADMIN' ? 'ok' : 'muted'}>{actor.role}</Badge>
-        </div>
-        <nav className="grid gap-1 sm:grid-cols-6 lg:grid-cols-1">
-          <NavLink href="/" description="Pipeline status">
-            Dashboard
-          </NavLink>
-          <NavLink href="/sites" description="Context and CMS">
-            Sites
-          </NavLink>
-          <NavLink href="/articles" description="Review and publish">
-            Articles
-          </NavLink>
-          <NavLink href="/settings" description="Models and keys">
-            Settings
-          </NavLink>
-          <NavLink href="/audit" description="Activity history">
-            Audit log
-          </NavLink>
-          {can(actor.role, 'user.manage') ? (
-            <NavLink href="/team" description="Accounts and roles">
-              Team
-            </NavLink>
+    <div className="min-h-dvh bg-bg text-fg lg:flex">
+      <DashboardSidebar
+        inboxCount={inboxCount}
+        autopilotEnabled={settings.autopilot_enabled}
+      />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-2.5 sm:px-7">
+          {/* With a single brand there is nothing to switch between. */}
+          {STUDIO_ENABLED || brandContext.brands.length > 1 ? (
+            <BrandSwitcher
+              brands={brandContext.brands}
+              activeBrandId={brandContext.activeBrandId}
+            />
           ) : null}
-        </nav>
-        <div className="mt-4 hidden rounded-lg border border-border bg-panel-2 p-3 text-xs leading-5 text-muted lg:block">
-          <div className="font-medium text-fg">Main flow</div>
-          <div className="mt-1">
-            Configure site, save style guide, generate draft, review, publish.
+          <div className="ml-auto flex items-center gap-3.5 text-[13px] text-muted">
+            <Badge tone="pill">{actor.role}</Badge>
+            <span className="hidden max-w-[220px] truncate sm:inline">{user?.email}</span>
+            <form action={signOutAction}>
+              <button
+                type="submit"
+                className={buttonClass({
+                  variant: 'secondary',
+                  size: 'sm',
+                  className: 'bg-transparent',
+                })}
+              >
+                Sign out
+              </button>
+            </form>
           </div>
-        </div>
-      </aside>
-      <div className="flex min-w-0 flex-col">
-        <header className="flex min-h-14 items-center justify-between gap-3 border-b border-border bg-bg/80 px-4 py-2.5 sm:px-6">
-          <span className="min-w-0 truncate text-xs text-muted">{user?.email}</span>
-          <form action={signOutAction}>
-            <button className={buttonClass({ variant: 'secondary', size: 'sm' })}>Sign out</button>
-          </form>
         </header>
-        <main className="min-w-0 flex-1 p-4 sm:p-6">{children}</main>
+        <main className="mx-auto w-full max-w-[1240px] flex-1 min-w-0 px-4 py-6 sm:px-7 sm:py-8">
+          {children}
+        </main>
       </div>
     </div>
   );

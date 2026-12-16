@@ -3,6 +3,7 @@ import type { ArticleStatus } from '@prisma/client';
 import {
   TRANSITIONS,
   actorClassOf,
+  articleStateMachine,
   findTransitionRule,
   type TransitionRule,
 } from './article-transitions';
@@ -54,6 +55,9 @@ describe('the transition table', () => {
         );
       }
     }
+    expect(() =>
+      articleStateMachine.assertTargetsRestrictedTo(HUMAN_ONLY_TARGETS, 'human'),
+    ).not.toThrow();
   });
 
   it('requires a publish grant on every edge into PUBLISHING or PUBLISHED', () => {
@@ -109,6 +113,13 @@ describe('the transition table', () => {
     expect(findTransitionRule('APPROVED', 'PUBLISHING', 'mcp')).toBeUndefined();
     expect(findTransitionRule('PUBLISHING', 'PUBLISHED', 'mcp')).toBeUndefined();
     expect(findTransitionRule('REJECTED', 'PENDING_REVIEW', 'mcp')).toBeUndefined();
+  });
+
+  it('allows QUEUED -> PENDING_REVIEW for every actor class and forbids ARCHIVED -> PENDING_REVIEW', () => {
+    for (const actorClass of ['human', 'system', 'mcp'] as const) {
+      expect(findTransitionRule('QUEUED', 'PENDING_REVIEW', actorClass)).toBeDefined();
+      expect(findTransitionRule('ARCHIVED', 'PENDING_REVIEW', actorClass)).toBeUndefined();
+    }
   });
 });
 

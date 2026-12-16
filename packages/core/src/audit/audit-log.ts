@@ -13,6 +13,8 @@ export interface AuditEntry {
   action: string;
   entityType: string;
   entityId: string;
+  organizationId?: string | null;
+  brandId?: string | null;
   metadata?: Prisma.InputJsonValue;
 }
 
@@ -24,6 +26,8 @@ export async function recordAudit(db: Db, entry: AuditEntry): Promise<void> {
       action: entry.action,
       entityType: entry.entityType,
       entityId: entry.entityId,
+      ...(entry.organizationId !== undefined ? { organizationId: entry.organizationId } : {}),
+      ...(entry.brandId !== undefined ? { brandId: entry.brandId } : {}),
       ...(entry.metadata !== undefined ? { metadata: entry.metadata } : {}),
     },
   });

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { parseEnv } from 'node:util';
 import { describe, it, expect } from 'vitest';
 import { loadEnv } from './env';
 
@@ -46,5 +48,38 @@ describe('SETUP_TOKEN', () => {
       'long-enough-token',
     );
     expect(() => loadEnv({ ...valid, SETUP_TOKEN: 'short' })).toThrow(/SETUP_TOKEN/);
+  });
+});
+
+describe('blank values', () => {
+  it('treats a blank optional variable as unset', () => {
+    const env = loadEnv({
+      ...valid,
+      ANTHROPIC_API_KEY: '',
+      EMAIL_SERVER: '',
+      SENTRY_DSN: '',
+      S3_REGION: '',
+    });
+    expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(env.EMAIL_SERVER).toBeUndefined();
+    expect(env.SENTRY_DSN).toBeUndefined();
+    expect(env.S3_REGION).toBe('us-east-1');
+  });
+
+  it('still refuses a blank required variable', () => {
+    expect(() => loadEnv({ ...valid, DATABASE_URL: '' })).toThrow(/DATABASE_URL/);
+  });
+
+  it('accepts .env.example once the two secrets are filled in', () => {
+    const example = parseEnv(
+      readFileSync(new URL('../../../../.env.example', import.meta.url), 'utf8'),
+    );
+    // The setup guide asks for exactly these two; everything else must work as shipped.
+    const env = loadEnv({
+      ...example,
+      AUTH_SECRET: valid.AUTH_SECRET,
+      ENCRYPTION_KEY: valid.ENCRYPTION_KEY,
+    });
+    expect(env.APP_BASE_URL).toBe('http://localhost:4000');
   });
 });

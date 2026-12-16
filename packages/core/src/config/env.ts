@@ -22,9 +22,6 @@ const base64Bytes = (len: number) =>
     { message: `must decode to ${len} bytes from base64` },
   );
 
-/** A URL string, or an explicitly empty string for optional endpoints. */
-const urlOrEmpty = z.union([z.string().url(), z.literal('')]);
-
 export const EnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   APP_BASE_URL: z.string().url(),
@@ -46,10 +43,7 @@ export const EnvSchema = z.object({
   AUTH_SECRET: z.string().min(16, 'must be at least 16 characters'),
   // Optional: when set, /setup demands it before creating the first admin.
   // For operators who expose the server publicly before finishing setup.
-  SETUP_TOKEN: z.preprocess(
-    (v) => (v === '' ? undefined : v),
-    z.string().min(8, 'must be at least 8 characters').optional(),
-  ),
+  SETUP_TOKEN: z.string().min(8, 'must be at least 8 characters').optional(),
   // Optional SMTP fallback for invitations, resets and the review digest; the
   // dashboard (Settings > Email) takes precedence.
   EMAIL_SERVER: z.string().min(1).optional(),
@@ -59,21 +53,41 @@ export const EnvSchema = z.object({
   ENCRYPTION_KEY: base64Bytes(32),
 
   // Observability (optional)
-  SENTRY_DSN: urlOrEmpty.optional(),
-  ALERT_WEBHOOK_URL: urlOrEmpty.optional(),
+  SENTRY_DSN: z.string().url().optional(),
+  ALERT_WEBHOOK_URL: z.string().url().optional(),
 
   // Keyword sourcing / trending-topic discovery. Optional env fallbacks; the
   // preferred path is the encrypted ProviderCredential rows (Settings UI).
   KEYWORD_API_KEY: z.string().optional(),
   // Google Search Console service-account JSON (read-only). Secret — never log.
   GSC_SERVICE_ACCOUNT_JSON: z.string().optional(),
+
+  // Object storage (MinIO / S3 / R2). When unset, falls back to local directory storage.
+  S3_ENDPOINT: z.string().url().optional(),
+  S3_REGION: z.string().min(1).default('us-east-1'),
+  S3_BUCKET: z.string().min(1).optional(),
+  S3_ACCESS_KEY_ID: z.string().min(1).optional(),
+  S3_SECRET_ACCESS_KEY: z.string().min(1).optional(),
+  S3_FORCE_PATH_STYLE: z.enum(['true', 'false']).default('true'),
+  MEDIA_STORAGE_DIR: z.string().min(1).optional(),
+  MEDIA_SERVE_MODE: z.enum(['proxy', 'presigned']).default('proxy'),
+
+  // Speech / TTS provider key (optional env fallback; encrypted ProviderCredential preferred).
+  TTS_API_KEY: z.string().min(1).optional(),
 });
 
 export type Env = z.infer<typeof EnvSchema>;
 
-/** Parse and validate an environment record. Throws a readable error on failure. */
+/**
+ * Parse and validate an environment record. Throws a readable error on failure.
+ *
+ * A blank value (`KEY=`) is how .env files and Docker Compose spell "not set",
+ * so blanks are dropped first: optional keys fall back to their default and
+ * required ones are reported as missing.
+ */
 export function loadEnv(raw: NodeJS.ProcessEnv = process.env): Env {
-  const parsed = EnvSchema.safeParse(raw);
+  const filled = Object.fromEntries(Object.entries(raw).filter(([, value]) => value !== ''));
+  const parsed = EnvSchema.safeParse(filled);
   if (!parsed.success) {
     const issues = parsed.error.issues
       .map((issue) => `  - ${issue.path.join('.') || '(root)'}: ${issue.message}`)

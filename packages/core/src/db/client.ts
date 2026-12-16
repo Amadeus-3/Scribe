@@ -1,4 +1,5 @@
 import { PrismaClient } from '@prisma/client';
+import { prismaLogLevels } from './prisma-log-levels';
 
 /**
  * Shared Prisma client singleton (Spec §3.1). Both the web app and the worker
@@ -10,7 +11,7 @@ const globalForPrisma = globalThis as unknown as { scribePrisma?: PrismaClient }
 export const prisma: PrismaClient =
   globalForPrisma.scribePrisma ??
   new PrismaClient({
-    log: process.env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'],
+    log: prismaLogLevels(process.env),
   });
 
 if (process.env.NODE_ENV !== 'production') {

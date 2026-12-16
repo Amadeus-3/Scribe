@@ -18,6 +18,13 @@ export const PIPELINE_EVENTS = {
   tickRequested: 'scribe/pipeline.tick.requested',
   /** Named exactly as Spec §10.1.1 names it. */
   articleApproved: 'article.approved',
+  brandExtractRequested: 'scribe/brand.extract.requested',
+  campaignRequested: 'scribe/campaign.requested',
+  assetGenerateRequested: 'scribe/asset.generate.requested',
+  assetRenderRequested: 'scribe/asset.render.requested',
+  assetRendered: 'scribe/asset.rendered',
+  /** Named per plan §8.9 — clean export re-verifies AssetReview + version in DB. */
+  assetApproved: 'asset.approved',
 } as const;
 
 export const KeywordClaimedDataSchema = z.object({
@@ -84,3 +91,68 @@ export const ArticleApprovedDataSchema = z.object({
   approvedAt: z.string().datetime(),
 });
 export type ArticleApprovedData = z.infer<typeof ArticleApprovedDataSchema>;
+
+export const BrandExtractRequestedDataSchema = z.object({
+  organizationId: z.string().min(1),
+  brandId: z.string().min(1),
+  url: z.string().url().optional(),
+  actorId: z.string().min(1).nullable().optional(),
+});
+export type BrandExtractRequestedData = z.infer<typeof BrandExtractRequestedDataSchema>;
+
+export const CampaignRequestedDataSchema = z.object({
+  organizationId: z.string().min(1),
+  brandId: z.string().min(1),
+  campaignId: z.string().min(1),
+  actorId: z.string().min(1).nullable().optional(),
+});
+export type CampaignRequestedData = z.infer<typeof CampaignRequestedDataSchema>;
+
+export const AssetGenerateRequestedDataSchema = z.object({
+  organizationId: z.string().min(1),
+  brandId: z.string().min(1),
+  assetId: z.string().min(1),
+  campaignId: z.string().min(1).nullable().optional(),
+  actorId: z.string().min(1).nullable().optional(),
+});
+export type AssetGenerateRequestedData = z.infer<typeof AssetGenerateRequestedDataSchema>;
+
+export const StillRenderFramePayloadSchema = z.object({
+  index: z.number().int().nonnegative(),
+  renderHash: z.string().min(1),
+  html: z.string().min(1),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+});
+
+export const AssetRenderRequestedDataSchema = z.object({
+  organizationId: z.string().min(1),
+  brandId: z.string().min(1),
+  assetId: z.string().min(1),
+  version: z.number().int().positive(),
+  producePdf: z.boolean().optional(),
+  pdfTitle: z.string().optional(),
+  frames: z.array(StillRenderFramePayloadSchema).optional(),
+});
+export type AssetRenderRequestedData = z.infer<typeof AssetRenderRequestedDataSchema>;
+
+export const AssetRenderedDataSchema = z.object({
+  organizationId: z.string().min(1),
+  brandId: z.string().min(1),
+  assetId: z.string().min(1),
+  version: z.number().int().positive(),
+  outputCount: z.number().int().nonnegative(),
+  renderSeconds: z.number().nonnegative(),
+});
+export type AssetRenderedData = z.infer<typeof AssetRenderedDataSchema>;
+
+export const AssetApprovedDataSchema = z.object({
+  organizationId: z.string().min(1),
+  brandId: z.string().min(1),
+  assetId: z.string().min(1),
+  actorId: z.string().min(1),
+  reviewId: z.string().min(1),
+  version: z.number().int().positive(),
+  approvedAt: z.string().datetime(),
+});
+export type AssetApprovedData = z.infer<typeof AssetApprovedDataSchema>;

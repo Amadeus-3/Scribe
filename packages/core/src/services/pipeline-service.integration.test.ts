@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
-import { getTestPrisma, truncateAll } from '../test/db';
+import { createTestBrand, getTestPrisma, truncateAll } from '../test/db';
 import type { Actor } from '../auth/authorize';
 import { SYSTEM_ACTOR } from '../auth/system-actor';
 import { rollingWindowStart } from '../pipeline/pacing';
@@ -17,6 +17,7 @@ const db = getTestPrisma();
 
 let admin: Actor;
 let siteId: string;
+let brandId: string;
 
 beforeAll(async () => {
   await db.$connect();
@@ -30,8 +31,11 @@ beforeEach(async () => {
   await truncateAll(db);
   const a = await db.user.create({ data: { email: 'admin@test.local', role: 'ADMIN' } });
   admin = { id: a.id, role: 'ADMIN' };
+  const brand = await createTestBrand(db);
+  brandId = brand.id;
   const site = await db.site.create({
     data: {
+      brandId,
       name: 'Blog',
       baseUrl: 'https://blog.example.com',
       autopilotEnabled: true,
@@ -108,7 +112,7 @@ describe('claimNextKeyword (atomicity IS the behaviour)', () => {
 
   it('does not cross site boundaries', async () => {
     const other = await db.site.create({
-      data: { name: 'Other', baseUrl: 'https://other.example.com' },
+      data: { brandId, name: 'Other', baseUrl: 'https://other.example.com' },
     });
     await db.keyword.create({ data: { siteId: other.id, term: 'theirs' } });
     await expect(claimNextKeyword(db, siteId)).resolves.toBeNull();
@@ -193,10 +197,16 @@ describe('requeueKeyword', () => {
 describe('listAutopilotSites', () => {
   it('includes only ACTIVE, autopilot-enabled sites that have a style guide', async () => {
     await db.site.create({
-      data: { name: 'No style guide', baseUrl: 'https://a.example.com', autopilotEnabled: true },
+      data: {
+        brandId,
+        name: 'No style guide',
+        baseUrl: 'https://a.example.com',
+        autopilotEnabled: true,
+      },
     });
     await db.site.create({
       data: {
+        brandId,
         name: 'Autopilot off',
         baseUrl: 'https://b.example.com',
         styleGuide: { create: { systemPrompt: 'x' } },
@@ -204,6 +214,7 @@ describe('listAutopilotSites', () => {
     });
     await db.site.create({
       data: {
+        brandId,
         name: 'Paused',
         baseUrl: 'https://c.example.com',
         status: 'PAUSED',
@@ -218,7 +229,12 @@ describe('listAutopilotSites', () => {
 
   it('surfaces sites blocked purely by a missing style guide', async () => {
     await db.site.create({
-      data: { name: 'Needs guide', baseUrl: 'https://a.example.com', autopilotEnabled: true },
+      data: {
+        brandId,
+        name: 'Needs guide',
+        baseUrl: 'https://a.example.com',
+        autopilotEnabled: true,
+      },
     });
     const blocked = await listAutopilotSitesBlockedOnStyleGuide(db);
     expect(blocked.map((s) => s.name)).toEqual(['Needs guide']);

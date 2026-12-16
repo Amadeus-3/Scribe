@@ -5,14 +5,15 @@ const isProd = process.env.NODE_ENV === 'production';
 
 // Pragmatic CSP: there is no app-authored inline <script>/dangerouslySetInnerHTML,
 // so 'unsafe-inline' here only covers Next's own hydration runtime. img-src allows
-// data:/blob:/https: because hero & in-body images render as base64 data URLs and
-// remote CMS URLs in the review UI. Applied in production only so dev HMR (eval +
+// data:/blob:/https: for local previews and remote CMS URLs in the review UI
+// (stored article images come from 'self'). Applied in production only so dev HMR (eval +
 // websockets) is untouched.
 const contentSecurityPolicy = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https:",
+  "media-src 'self' blob:",
   "font-src 'self' data:",
   // *.ingest.*.sentry.io covers region-scoped ingest hosts (o123.ingest.us.sentry.io).
   "connect-src 'self' https://*.sentry.io https://*.ingest.sentry.io https://*.ingest.*.sentry.io",
@@ -48,14 +49,14 @@ const nextConfig: NextConfig = {
       bodySizeLimit: '7mb',
     },
   },
-  // @scribe/core is consumed as TypeScript source; Next must transpile it.
-  transpilePackages: ['@scribe/core'],
+  // @scribe/core and @scribe/templates are consumed as TypeScript source; Next must transpile them.
+  transpilePackages: ['@scribe/core', '@scribe/templates'],
   // pino's dev pretty-transport runs in a worker thread that loads
   // `thread-stream/lib/worker.js` from disk. Bundled, that path points into
   // .next/server and the thread dies with MODULE_NOT_FOUND, so pino must stay
   // a runtime require. Both are also direct deps of this app: under pnpm Next
   // only externalizes what it can resolve from here.
-  serverExternalPackages: ['pino', 'pino-pretty'],
+  serverExternalPackages: ['@prisma/client', 'pino', 'pino-pretty', 'sharp'],
   async headers() {
     return [{ source: '/(.*)', headers: securityHeaders }];
   },

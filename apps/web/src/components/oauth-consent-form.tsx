@@ -3,6 +3,7 @@
 import { useActionState, useEffect } from 'react';
 import { approveOAuthAction, denyOAuthAction, type OAuthConsentState } from '@/server/actions';
 import { buttonClass } from '@/components/ui';
+import { CrossMark, Spinner } from '@/components/brand';
 
 const initial: OAuthConsentState = { ok: false };
 const LOCAL_HTTP_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -61,31 +62,47 @@ export function OAuthConsentForm({
   );
 
   return (
-    <div className="mt-4 grid gap-3">
+    <div className="mt-5 grid gap-3">
       {error ? (
         <p
           role="alert"
-          className="rounded-md border border-danger/30 bg-danger/10 px-2.5 py-1.5 text-xs text-danger"
+          className="inline-flex items-start gap-2 rounded-[4px] border border-danger bg-danger/8 px-3 py-2 text-[13px] text-fg"
         >
-          {error}
+          <CrossMark size={10} color="#FF6B57" className="mt-1" />
+          <span>{error}</span>
         </p>
       ) : null}
       {redirectUrl ? (
-        <p className="rounded-md border border-ok/30 bg-ok/10 px-2.5 py-1.5 text-xs text-ok">
+        <p
+          role="status"
+          className="rounded-[4px] border border-border-field px-3 py-2 text-[13px] text-accent"
+        >
           Returning you to {clientName}…
         </p>
       ) : null}
-      <div className="flex flex-wrap items-center gap-2">
-        <form action={approveFormAction}>
-          {hiddenFields}
-          <button type="submit" disabled={busy} className={buttonClass({ variant: 'primary' })}>
-            {approvePending ? 'Authorizing…' : `Allow ${clientName}`}
-          </button>
-        </form>
+      <div className="flex flex-wrap items-center gap-2.5">
         <form action={denyFormAction}>
           {hiddenFields}
-          <button type="submit" disabled={busy} className={buttonClass({ variant: 'secondary' })}>
-            {denyPending ? 'Declining…' : 'Deny'}
+          <button
+            type="submit"
+            disabled={busy}
+            aria-busy={denyPending}
+            className={buttonClass({ variant: 'secondary' })}
+          >
+            {denyPending ? <Spinner size={14} /> : null}
+            <span>{denyPending ? 'Declining…' : 'Deny'}</span>
+          </button>
+        </form>
+        <form action={approveFormAction}>
+          {hiddenFields}
+          <button
+            type="submit"
+            disabled={busy}
+            aria-busy={approvePending}
+            className={buttonClass({ variant: 'primary' })}
+          >
+            {approvePending ? <Spinner size={14} /> : null}
+            <span>{approvePending ? 'Authorizing…' : 'Allow access'}</span>
           </button>
         </form>
       </div>
