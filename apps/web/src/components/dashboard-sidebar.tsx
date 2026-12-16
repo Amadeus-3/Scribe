@@ -75,6 +75,9 @@ export function DashboardSidebar({
             <div className="px-2.5 pb-1 font-mono text-[11px] uppercase tracking-[0.1em] text-caption">
               Studio
             </div>
+            <NavLink href="/calendar" onNavigate={closeMenu}>
+              Calendar
+            </NavLink>
             <NavLink href="/campaigns" onNavigate={closeMenu}>
               Campaigns
             </NavLink>

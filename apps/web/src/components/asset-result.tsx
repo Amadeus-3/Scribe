@@ -12,6 +12,7 @@ const WORKING: Partial<Record<AssetDetailDTO['status'], string>> = {
 };
 
 const RESTART_LABEL: Partial<Record<AssetDetailDTO['status'], string>> = {
+  PLANNED: 'Write it now',
   QUEUED: 'Start now',
   RENDERING: 'Render again',
   GENERATION_FAILED: 'Try again',
@@ -98,7 +99,11 @@ export function AssetResult({
         ) : null}
 
         {!working && outputs.length === 0 && !asset.renderError ? (
-          <p className="text-sm text-muted">No files for this version yet.</p>
+          <p className="text-sm text-muted">
+            {asset.status === 'PLANNED'
+              ? 'This is an idea on your calendar. Nothing has been written yet.'
+              : 'No files for this version yet.'}
+          </p>
         ) : null}
 
         {canEdit && restartLabel ? (

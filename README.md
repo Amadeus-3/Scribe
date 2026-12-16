@@ -14,6 +14,9 @@ as drafts. Nothing reaches your site without a person clicking approve.
   video in the brand's colours and fonts. Every asset waits for a human; only
   approved ones can be downloaded without a watermark. Scribe does not post to
   social networks.
+- **Editorial calendar.** Plan posts, videos and articles per client on a month
+  or week view, drag them between days, start the writing when ready, and mark
+  what has been posted.
 - **Review gate.** Editors see the draft, the QA report and the SEO flags, edit
   in place, request changes, or approve. Approving is the only path to publish,
   and the publisher re-checks that a human did it.
@@ -86,8 +89,7 @@ are copied from the Team page instead of emailed. See
 Working end to end for Strapi sites. Known gaps:
 
 - WordPress publisher not implemented.
-- No editorial calendar, client approval link, or direct posting to social
-  networks yet.
+- No client approval link or direct posting to social networks yet.
 - Reels are captions only until an ElevenLabs or OpenAI key is saved in
   Settings.
 - Playwright end-to-end coverage of the review gate is pending.

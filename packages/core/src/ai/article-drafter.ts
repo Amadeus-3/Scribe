@@ -1,3 +1,4 @@
+import { LOW_BALANCE_MESSAGE } from './openrouter-chat';
 import { z } from 'zod';
 import { mapOpenRouterUsage, type LlmUsage } from '../cost/usage';
 
@@ -75,7 +76,7 @@ export const SEO_DRAFTING_RULES = [
   '- Link out to authoritative primary sources for any factual, statistical, or current claim; never link to direct competitors.',
   '- E-E-A-T: be specific (steps, examples, numbers, decision rules, tradeoffs), add an original angle, include honest caveats, and never fabricate facts, statistics, prices, quotes, or studies.',
   '- End with a conclusion that restates the takeaway and gives a clear next step.',
-  "- Avoid generic openers (\"In today's fast-paced world\", \"In the digital age\") and hype/filler (\"delve\", \"unlock\", \"game-changer\", \"comprehensive guide\" in the title) unless genuinely natural. Do not pad word count.",
+  '- Avoid generic openers ("In today\'s fast-paced world", "In the digital age") and hype/filler ("delve", "unlock", "game-changer", "comprehensive guide" in the title) unless genuinely natural. Do not pad word count.',
 ].join('\n');
 
 export type DraftArticle = z.infer<typeof DraftArticleSchema>;
@@ -261,7 +262,7 @@ export function buildArticleDraftMessages({
             ? `Tone notes:\n${brandVoice.tone}`
             : null,
         styleGuide.formattingRules ? `Formatting rules:\n${styleGuide.formattingRules}` : null,
-        styleGuide.readingLevel ?? brandVoice?.readingLevel
+        (styleGuide.readingLevel ?? brandVoice?.readingLevel)
           ? `Reading level:\n${styleGuide.readingLevel ?? brandVoice?.readingLevel}`
           : null,
         styleGuide.imagePromptInstructions
@@ -318,6 +319,13 @@ export function buildArticleDraftMessages({
     },
   ];
 }
+
+/**
+ * About 8,000 words of article JSON, well beyond any draft we ask for. OpenRouter
+ * reserves credit for the longest possible answer, so leaving this open gets a
+ * small balance refused.
+ */
+const MAX_DRAFT_TOKENS = 16_000;
 
 export async function draftArticleWithOpenRouter({
   apiKey,
@@ -376,10 +384,12 @@ export async function draftArticleWithOpenRouter({
         revision,
       }),
       temperature: 0.35,
+      max_tokens: MAX_DRAFT_TOKENS,
       response_format: { type: 'json_object' },
     }),
   });
 
+  if (response.status === 402) throw new ArticleDraftError(LOW_BALANCE_MESSAGE);
   if (!response.ok) {
     const body = await response.text();
     throw new ArticleDraftError(
@@ -574,9 +584,7 @@ export async function suggestInlineImagesWithOpenRouter({
   fetchFn?: FetchLike;
 }): Promise<{ images: DraftInlineImage[]; usage: LlmUsage }> {
   if (!apiKey) {
-    throw new ArticleDraftError(
-      'Save an OpenRouter API key in Settings before suggesting images.',
-    );
+    throw new ArticleDraftError('Save an OpenRouter API key in Settings before suggesting images.');
   }
 
   const response = await fetchFn(OPENROUTER_CHAT_URL, {

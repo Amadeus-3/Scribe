@@ -2,11 +2,14 @@ import 'server-only';
 import { EventSchemas, Inngest } from 'inngest';
 import {
   PIPELINE_EVENTS,
+  UserFacingError,
+  logger,
   ArticleApprovedDataSchema,
   AssetApprovedDataSchema,
   AssetGenerateRequestedDataSchema,
   BrandExtractRequestedDataSchema,
   CampaignRequestedDataSchema,
+  KeywordClaimedDataSchema,
   TickRequestedDataSchema,
   type ArticleApprovedEmitter,
   type ArticleApprovedData,
@@ -14,6 +17,7 @@ import {
   type AssetGenerateRequestedData,
   type BrandExtractRequestedData,
   type CampaignRequestedData,
+  type ClaimedKeyword,
   type TickRequestedData,
 } from '@scribe/core';
 
@@ -31,6 +35,7 @@ const inngest = new Inngest({
   id: 'scribe-web',
   schemas: new EventSchemas().fromZod({
     [PIPELINE_EVENTS.articleApproved]: { data: ArticleApprovedDataSchema },
+    [PIPELINE_EVENTS.keywordClaimed]: { data: KeywordClaimedDataSchema },
     [PIPELINE_EVENTS.tickRequested]: { data: TickRequestedDataSchema },
     [PIPELINE_EVENTS.assetApproved]: { data: AssetApprovedDataSchema },
     [PIPELINE_EVENTS.assetGenerateRequested]: { data: AssetGenerateRequestedDataSchema },
@@ -76,7 +81,11 @@ async function sendWork(send: () => Promise<unknown>): Promise<void> {
   try {
     await send();
   } catch (cause) {
-    throw new Error(
+    logger.error(
+      { errorType: cause instanceof Error ? cause.name : typeof cause },
+      'job queue unreachable',
+    );
+    throw new UserFacingError(
       'Saved, but the background worker could not be reached. Open it and press the button to start again.',
       { cause },
     );
@@ -86,6 +95,26 @@ async function sendWork(send: () => Promise<unknown>): Promise<void> {
 /** Ask the worker to write ("generate") or only draw ("render") an asset. */
 export async function requestAssetWork(data: AssetGenerateRequestedData): Promise<void> {
   await sendWork(() => inngest.send({ name: PIPELINE_EVENTS.assetGenerateRequested, data }));
+}
+
+/**
+ * Ask the worker to draft one claimed keyword: the same event the autopilot
+ * sends, so the article gets the same images, taxonomy and review gate.
+ */
+export async function requestArticleWork(keyword: ClaimedKeyword): Promise<void> {
+  await sendWork(() =>
+    inngest.send({
+      name: PIPELINE_EVENTS.keywordClaimed,
+      data: {
+        siteId: keyword.siteId,
+        keywordId: keyword.id,
+        term: keyword.term,
+        source: keyword.source,
+        claimedAt: new Date().toISOString(),
+        tickId: 'calendar',
+      },
+    }),
+  );
 }
 
 /** Ask the worker to write a campaign's brief and everything in its plan. */

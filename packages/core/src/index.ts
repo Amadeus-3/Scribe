@@ -125,6 +125,12 @@ export * from './export/zip';
 export * from './export/watermark';
 export * from './export/bundle';
 
+export * from './domain/user-facing-error';
+
+// Editorial calendar
+export * from './calendar/calendar-date';
+export * from './calendar/calendar-service';
+
 // Campaigns, Slide Decks (PPTX), TTS & Reel Timeline
 export * from './campaign/schemas';
 export * from './campaign/brief-generator';

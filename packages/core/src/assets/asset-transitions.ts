@@ -24,6 +24,7 @@ export const ASSET_TRANSITIONS: Record<
   AssetStatus,
   readonly StateTransitionRule<AssetStatus, AssetApprovalGrant>[]
 > = {
+  PLANNED: [{ to: 'QUEUED', allow: 'human' }, ARCHIVE_EDGE],
   QUEUED: [
     { to: 'GENERATING', allow: 'system' },
     { to: 'GENERATING', allow: 'mcp' },
@@ -74,12 +75,7 @@ export const ASSET_TRANSITIONS: Record<
 };
 
 export class IllegalAssetTransitionError extends IllegalStateTransitionError<AssetStatus> {
-  constructor(
-    from: AssetStatus,
-    to: AssetStatus,
-    actorClass: ActorClass,
-    detail?: string,
-  ) {
+  constructor(from: AssetStatus, to: AssetStatus, actorClass: ActorClass, detail?: string) {
     super(from, to, actorClass, detail, 'asset');
     this.name = 'IllegalAssetTransitionError';
   }

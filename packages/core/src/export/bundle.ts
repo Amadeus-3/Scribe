@@ -4,7 +4,7 @@ import { auditActorFields } from '../auth/system-actor';
 import { recordAudit } from '../audit/audit-log';
 import { getAsset, verifyAssetExportGrant } from '../assets/asset-service';
 import type { AnyAssetSpec, CarouselSpec, PostSpec, SlidesSpec } from '../assets/specs';
-import { getFormatProfile } from '../formats/profiles';
+import { getFormatProfile, platformsOf } from '../formats/profiles';
 import { getOrDefaultBrandKitSnapshot } from '../brand/brand-kit-service';
 import { getMediaFileBytes } from '../media/media-service';
 import { buildPdfFromImages } from '../render/renderer';
@@ -251,6 +251,37 @@ export async function buildAssetExportBundle(
   };
 }
 
+export interface PostingPlanRow {
+  date: string | null;
+  channels: string[];
+  assetId: string;
+  title: string;
+  kind: string;
+  status: string;
+  isClean: boolean;
+  bundleFile: string;
+}
+
+/** What to post where, in posting order. Pieces without a date come last. */
+export function buildPostingPlanCsv(rows: readonly PostingPlanRow[]): string {
+  const sorted = [...rows].sort((a, b) => (a.date ?? '9999').localeCompare(b.date ?? '9999'));
+  return [
+    'date,channels,asset_id,title,kind,status,is_clean,bundle_file',
+    ...sorted.map((row) =>
+      [
+        row.date ?? '',
+        row.channels.join(' '),
+        row.assetId,
+        `"${row.title.replaceAll('"', '""')}"`,
+        row.kind,
+        row.status,
+        String(row.isClean),
+        row.bundleFile,
+      ].join(','),
+    ),
+  ].join('\n');
+}
+
 export async function buildCampaignExportBundle(
   db: PrismaClient,
   storage: MediaStorage,
@@ -259,7 +290,7 @@ export async function buildCampaignExportBundle(
   assetIds: ReadonlyArray<string>,
   scope?: TenantScope,
 ): Promise<{ filename: string; bytes: Buffer; cleanAssetCount: number }> {
-  const planRows: string[] = ['asset_id,title,kind,status,is_clean,bundle_file'];
+  const planRows: PostingPlanRow[] = [];
   const archiveEntries: ZipEntryInput[] = [];
   let cleanAssetCount = 0;
 
@@ -274,22 +305,22 @@ export async function buildCampaignExportBundle(
     });
     const detail = await getAsset(db, actor, assetId, scope);
     if (detail) {
-      planRows.push(
-        [
-          detail.id,
-          `"${detail.title.replaceAll('"', '""')}"`,
-          detail.kind,
-          detail.status,
-          String(bundle.isClean),
-          bundle.filename,
-        ].join(','),
-      );
+      planRows.push({
+        date: detail.scheduledOn,
+        channels: platformsOf(detail.formatProfiles),
+        assetId: detail.id,
+        title: detail.title,
+        kind: detail.kind,
+        status: detail.status,
+        isClean: bundle.isClean,
+        bundleFile: bundle.filename,
+      });
     }
   }
 
   archiveEntries.push({
     path: 'posting-plan.csv',
-    content: planRows.join('\n'),
+    content: buildPostingPlanCsv(planRows),
   });
 
   const campaignSlug = slugifyName(campaignTitle);

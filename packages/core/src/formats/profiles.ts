@@ -195,7 +195,10 @@ const RAW_PROFILES: FormatProfile[] = [
     platform: 'linkedin',
     kinds: ['POST'],
     canvas: { width: 1200, height: 627 },
-    alternateCanvases: [{ width: 1080, height: 1350 }, { width: 1080, height: 1080 }],
+    alternateCanvases: [
+      { width: 1080, height: 1350 },
+      { width: 1080, height: 1080 },
+    ],
     safeZone: { top: 32, bottom: 32, left: 32, right: 32 },
     copy: {
       captionMaxChars: 3000,
@@ -223,7 +226,10 @@ const RAW_PROFILES: FormatProfile[] = [
     platform: 'x',
     kinds: ['POST'],
     canvas: { width: 1200, height: 675 },
-    alternateCanvases: [{ width: 1080, height: 1350 }, { width: 1080, height: 1080 }],
+    alternateCanvases: [
+      { width: 1080, height: 1350 },
+      { width: 1080, height: 1080 },
+    ],
     safeZone: { top: 24, bottom: 24, left: 24, right: 24 },
     copy: {
       captionMaxChars: 280,
@@ -270,10 +276,13 @@ export function listFormatProfiles(kind?: AssetKind): FormatProfile[] {
   return all.filter((p) => p.kinds.includes(kind));
 }
 
-export function getStaleFormatProfiles(
-  now: Date = new Date(),
-  maxAgeDays = 180,
-): FormatProfile[] {
+/** The distinct platforms a set of format profiles targets, e.g. ["instagram"]. */
+export function platformsOf(profileIds: ReadonlyArray<string>): string[] {
+  const platforms = profileIds.flatMap((id) => FORMAT_PROFILES.get(id)?.platform ?? []);
+  return [...new Set(platforms)];
+}
+
+export function getStaleFormatProfiles(now: Date = new Date(), maxAgeDays = 180): FormatProfile[] {
   const cutoffMs = maxAgeDays * 24 * 60 * 60 * 1000;
   return [...FORMAT_PROFILES.values()].filter((profile) => {
     const verifiedTime = new Date(`${profile.verifiedAt}T00:00:00Z`).getTime();

@@ -3,7 +3,7 @@ import type { PrismaClient } from '@prisma/client';
 import { describe, expect, it, vi } from 'vitest';
 import { MemoryMediaStorage } from '../media/storage';
 import { applyDraftWatermark } from './watermark';
-import { buildAssetExportBundle } from './bundle';
+import { buildAssetExportBundle, buildPostingPlanCsv } from './bundle';
 import { listZipEntryPaths } from './zip';
 
 const editorActor = { id: 'usr_ed', email: 'ed@example.com', role: 'EDITOR' as const };
@@ -117,5 +117,25 @@ describe('export/bundle & watermark', () => {
     const cleanResult = await buildAssetExportBundle(mockDb, storage, editorActor, 'ast_1');
     expect(cleanResult.isClean).toBe(true);
     expect(cleanResult.filename).toBe('saas-pricing.zip');
+  });
+
+  it('lists the posting plan in date order, with undated pieces last', () => {
+    const row = {
+      channels: ['instagram', 'tiktok'],
+      kind: 'REEL',
+      status: 'APPROVED',
+      isClean: true,
+      bundleFile: 'a.zip',
+    };
+    const csv = buildPostingPlanCsv([
+      { ...row, assetId: 'undated', title: 'Later', date: null },
+      { ...row, assetId: 'second', title: 'Say "hi", twice', date: '2027-01-12' },
+      { ...row, assetId: 'first', title: 'First', date: '2027-01-03' },
+    ]);
+    const lines = csv.split('\n');
+    expect(lines.slice(1).map((line) => line.split(',')[2])).toEqual(['first', 'second', 'undated']);
+    expect(lines[2]).toBe(
+      '2027-01-12,instagram tiktok,second,"Say ""hi"", twice",REEL,APPROVED,true,a.zip',
+    );
   });
 });

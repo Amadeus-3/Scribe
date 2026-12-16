@@ -7,6 +7,7 @@ import {
   EmailSendError,
   McpAuthError,
   SitePostsSyncError,
+  UserFacingError,
   UserManagementError,
   logger,
 } from '@scribe/core';
@@ -27,6 +28,7 @@ export function toState(action: string, e: unknown): FormState {
     return { ok: false, error: 'You are not permitted to perform this action.' };
   }
   if (
+    e instanceof UserFacingError ||
     e instanceof UserManagementError ||
     e instanceof EmailConfigError ||
     e instanceof AuthFlowError ||

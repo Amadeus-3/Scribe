@@ -45,8 +45,11 @@ export const ARTICLE_AUTODRAFT_CONFIG = {
   id: 'article-autodraft',
   name: 'Autopilot: draft and enrich an article',
   retries: 2,
-  // A duplicated claim event starts exactly one run.
-  idempotency: 'event.data.keywordId',
+  // A duplicated claim event starts exactly one run. The claim time is part of
+  // the key because Inngest remembers it for 24 hours: with the keyword alone, a
+  // person retrying a failed article that day would be ignored without a word.
+  // Claims are atomic, so two claims of one keyword are never concurrent.
+  idempotency: 'event.data.keywordId + "-" + event.data.claimedAt',
   concurrency: AUTODRAFT_CONCURRENCY,
 } as const;
 

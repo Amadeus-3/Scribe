@@ -45,6 +45,9 @@ export interface OpenRouterChatResult {
   usage: LlmUsage;
 }
 
+export const LOW_BALANCE_MESSAGE =
+  'Your OpenRouter balance is too low for this request. Add credits at openrouter.ai, then try again.';
+
 export class OpenRouterChatError extends Error {
   constructor(message: string) {
     super(message);
@@ -100,9 +103,7 @@ export async function callOpenRouterChat({
   });
   if (!res.ok) {
     if (res.status === 402) {
-      throw new OpenRouterChatError(
-        'Your OpenRouter balance is too low for this request. Add credits at openrouter.ai, then try again.',
-      );
+      throw new OpenRouterChatError(LOW_BALANCE_MESSAGE);
     }
     const text = await res.text();
     throw new OpenRouterChatError(

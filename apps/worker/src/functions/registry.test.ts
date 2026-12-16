@@ -90,8 +90,10 @@ describe('flow control', () => {
     expect(PIPELINE_TICK_CONFIG.concurrency.limit).toBe(1);
   });
 
-  it('makes autodraft idempotent per keyword and serialized per site', () => {
-    expect(ARTICLE_AUTODRAFT_CONFIG.idempotency).toBe('event.data.keywordId');
+  it('makes autodraft idempotent per claim and serialized per site', () => {
+    expect(ARTICLE_AUTODRAFT_CONFIG.idempotency).toBe(
+      'event.data.keywordId + "-" + event.data.claimedAt',
+    );
     const [perSite, global] = ARTICLE_AUTODRAFT_CONFIG.concurrency;
     expect(perSite).toEqual({ key: 'event.data.siteId', limit: 1 });
     // The global cap is what bounds worst-case budget overshoot.

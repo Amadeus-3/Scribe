@@ -4,6 +4,7 @@ import { can, getAsset, getBrand, getOrDefaultBrandKitSnapshot, prisma } from '@
 import type { AspectRatio, TemplateBrandKit, TemplateKind } from '@scribe/templates';
 import { requireActor } from '@/lib/session';
 import { getActiveBrandContext } from '@/lib/brand-context';
+import { longDay } from '@/lib/calendar-days';
 import {
   Badge,
   Card,
@@ -78,7 +79,13 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
       <PageHeader
         eyebrow={`${brand.name} · ${asset.kind} · v${asset.currentVersion}`}
         title={asset.title}
-        description={`Cost $${asset.costUsd.toFixed(4)}`}
+        description={[
+          asset.scheduledOn ? `Planned for ${longDay(asset.scheduledOn)}` : null,
+          asset.postedAt ? 'Posted' : null,
+          `Cost $${asset.costUsd.toFixed(4)}`,
+        ]
+          .filter(Boolean)
+          .join(' · ')}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <StatusBadge status={asset.status} />
@@ -106,22 +113,24 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
         restartAction={restartAssetAction.bind(null, asset.id)}
       />
 
-      <AssetStudio
-        // Remount when the worker saves a new version, or the form keeps the old text.
-        key={asset.currentVersion}
-        assetId={asset.id}
-        kind={asset.kind as TemplateKind}
-        initialTitle={asset.title}
-        initialTemplateId={asset.templateId}
-        aspectRatio={aspectRatio}
-        language={asset.language}
-        formatProfiles={asset.formatProfiles}
-        brandKit={templateBrand}
-        initialSpec={asset.spec as unknown as Record<string, unknown>}
-        initialCopy={asset.copy}
-        canEdit={canEdit}
-        saveAction={updateAssetSpecAction.bind(null, asset.id)}
-      />
+      {asset.status === 'PLANNED' ? null : (
+        <AssetStudio
+          // Remount when the worker saves a new version, or the form keeps the old text.
+          key={asset.currentVersion}
+          assetId={asset.id}
+          kind={asset.kind as TemplateKind}
+          initialTitle={asset.title}
+          initialTemplateId={asset.templateId}
+          aspectRatio={aspectRatio}
+          language={asset.language}
+          formatProfiles={asset.formatProfiles}
+          brandKit={templateBrand}
+          initialSpec={asset.spec as unknown as Record<string, unknown>}
+          initialCopy={asset.copy}
+          canEdit={canEdit}
+          saveAction={updateAssetSpecAction.bind(null, asset.id)}
+        />
+      )}
 
       <div className="grid gap-4 lg:grid-cols-3">
         <Card

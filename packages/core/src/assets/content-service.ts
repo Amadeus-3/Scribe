@@ -184,7 +184,12 @@ export async function generateAssetContent(
     formatProfiles: asset.formatProfiles,
     brandKit,
     brandName: brand.name,
-    briefSummary: context.brief ? describeBrief(context.brief) : `Topic: ${asset.title}`,
+    briefSummary: [
+      context.brief ? describeBrief(context.brief) : `Topic: ${asset.title}`,
+      asset.notes ? `What the client team asked for: ${asset.notes}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n'),
     focus: context.focus,
     facts: context.brief?.facts ?? collectBrandFacts(brandKit),
     doNotSay: context.brief?.doNotSay,
