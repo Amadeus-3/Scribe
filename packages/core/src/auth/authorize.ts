@@ -29,6 +29,8 @@ export const ACTIONS = [
   'asset.reject',
   'asset.export',
   'asset.archive',
+  'clientShare.read',
+  'clientShare.manage',
   'site.read',
   'site.create',
   'site.update',
@@ -77,6 +79,7 @@ const READ_ACTIONS: readonly Action[] = [
   'media.read',
   'campaign.read',
   'asset.read',
+  'clientShare.read',
   'site.read',
   'styleGuide.read',
   'keyword.read',
@@ -96,6 +99,7 @@ const EDITOR_ACTIONS: readonly Action[] = [
   'asset.reject',
   'asset.export',
   'asset.archive',
+  'clientShare.manage',
   'article.edit',
   'article.approve',
   'article.requestChanges',
@@ -132,7 +136,11 @@ export function authorize(actor: Actor, action: Action, resource?: ResourceScope
   if (!can(actor.role, action)) {
     throw new AuthorizationError(actor, action);
   }
-  if (resource?.organizationId && actor.organizationId && actor.organizationId !== resource.organizationId) {
+  if (
+    resource?.organizationId &&
+    actor.organizationId &&
+    actor.organizationId !== resource.organizationId
+  ) {
     throw new AuthorizationError(actor, action, 'Resource belongs to a different organization');
   }
   if (resource?.brandId && actor.brandIds && !actor.brandIds.includes(resource.brandId)) {

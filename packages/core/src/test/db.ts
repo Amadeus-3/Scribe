@@ -38,6 +38,9 @@ export function getTestPrisma(): PrismaClient {
 // truncation total and explicit.
 const TABLES = [
   'AuditLog',
+  'ClientFeedback',
+  'ClientShareItem',
+  'ClientShare',
   'AssetReview',
   'AssetOutput',
   'AssetRevision',

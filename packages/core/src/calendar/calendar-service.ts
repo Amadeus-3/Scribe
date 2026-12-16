@@ -12,6 +12,7 @@ import { recordAudit } from '../audit/audit-log';
 import { authorize, type Actor } from '../auth/authorize';
 import { auditActorFields } from '../auth/system-actor';
 import { defaultTemplateForKind } from '../campaign/schemas';
+import { loadClientAnswers, type ClientDecision } from '../client-share/client-share-service';
 import { KeywordTermSchema } from '../domain/keyword';
 import { UserFacingError } from '../domain/user-facing-error';
 import { getFormatProfile, platformsOf } from '../formats/profiles';
@@ -58,6 +59,8 @@ export interface CalendarEntry {
   date: string | null;
   stage: CalendarStage;
   notes: string | null;
+  /** What the client said about the current version, if it was shared. */
+  client: ClientDecision | null;
   /** Why it stopped, when it did. */
   problem: string | null;
   /** Where to open it; null while an article is only an idea. */
@@ -201,6 +204,16 @@ export async function listCalendar(
     keywords.filter((row) => row.status === 'SKIPPED' && !row.article).map((row) => row.id),
   );
 
+  const answers = await loadClientAnswers(
+    db,
+    actor,
+    {
+      assetIds: [...assets, ...looseAssets].map((row) => row.id),
+      articleIds: [...keywords, ...looseKeywords].flatMap((row) => row.article?.id ?? []),
+    },
+    scope,
+  );
+
   type AssetRow = (typeof assets)[number];
   type KeywordRow = (typeof keywords)[number];
   const fromAsset = (row: AssetRow): CalendarEntry => ({
@@ -214,6 +227,7 @@ export async function listCalendar(
     date: row.scheduledOn ? fromDbDate(row.scheduledOn) : null,
     stage: assetStage(row.status, row.postedAt),
     notes: row.notes,
+    client: answers.get(`asset:${row.id}`)?.decision ?? null,
     problem: row.renderError,
     href: `/assets/${row.id}`,
   });
@@ -228,6 +242,7 @@ export async function listCalendar(
     date: row.scheduledOn ? fromDbDate(row.scheduledOn) : null,
     stage: articleStage(row.status, row.article?.status ?? null),
     notes: null,
+    client: row.article ? (answers.get(`article:${row.article.id}`)?.decision ?? null) : null,
     problem: problems.get(row.id) ?? null,
     href: row.article ? `/articles/${row.article.id}` : null,
   });

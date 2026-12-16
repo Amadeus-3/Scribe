@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import {
   articleWhere,
   getSettings,
+  listOpenClientRequests,
   mediaAssetWhere,
   prisma,
 } from '@scribe/core';
@@ -27,7 +28,7 @@ export default async function DashboardLayout({ children }: { children: ReactNod
   const aFilter = articleWhere(scope);
   const assetFilter = mediaAssetWhere(scope);
 
-  const [pendingArticles, pendingAssets, settings] = await Promise.all([
+  const [pendingArticles, pendingAssets, settings, clientRequests] = await Promise.all([
     prisma.article.count({
       where: { ...aFilter, status: { in: ['PENDING_REVIEW', 'CHANGES_REQUESTED'] } },
     }),
@@ -35,16 +36,18 @@ export default async function DashboardLayout({ children }: { children: ReactNod
       where: { ...assetFilter, status: { in: ['PENDING_REVIEW', 'CHANGES_REQUESTED'] } },
     }),
     getSettings(prisma, scope?.organizationId),
+    listOpenClientRequests(prisma, actor, scope),
   ]);
 
-  const inboxCount = pendingArticles + pendingAssets;
+  // An article a client commented on is already counted as waiting for review.
+  const inboxCount =
+    pendingArticles +
+    pendingAssets +
+    clientRequests.filter((request) => request.type === 'asset').length;
 
   return (
     <div className="min-h-dvh bg-bg text-fg lg:flex">
-      <DashboardSidebar
-        inboxCount={inboxCount}
-        autopilotEnabled={settings.autopilot_enabled}
-      />
+      <DashboardSidebar inboxCount={inboxCount} autopilotEnabled={settings.autopilot_enabled} />
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-2.5 sm:px-7">
           {/* With a single brand there is nothing to switch between. */}

@@ -10,6 +10,7 @@ import {
   listArticleImages,
   listArticlePublishRecords,
   listSiteTaxonomy,
+  loadClientAnswers,
   prisma,
 } from '@scribe/core';
 import { requireActor } from '@/lib/session';
@@ -21,6 +22,7 @@ import { SignatureTab } from '@/components/brand';
 import { SeoScoreCard } from '@/components/seo-score-card';
 import { InlineImagesCard } from '@/components/inline-images-card';
 import { ActionForm } from '@/components/action-form';
+import { ClientAnswerCard } from '@/components/client-answer-card';
 import { ApproveConfirmButton } from '@/components/approve-confirm-button';
 import { ArticleReviewEditor } from '@/components/article-review-editor';
 import { SendStatus } from '@/components/send-status';
@@ -105,6 +107,9 @@ export default async function ArticleDetailPage({
     signedId ? getArticlePublishStatus(prisma, actor, signedId) : null,
   ]);
   if (!ownSendStatus) notFound();
+  const clientAnswer = (
+    await loadClientAnswers(prisma, actor, { articleIds: [article.id] }, scope)
+  ).get(`article:${article.id}`);
 
   // Deliberately not awaited: the CMS is another server, possibly slow or down,
   // and reading the article must not wait for it. The picker streams in later;
@@ -318,6 +323,8 @@ export default async function ArticleDetailPage({
         />
 
         <aside aria-label="Review panel" className="flex min-w-0 flex-[1_1_300px] flex-col gap-4">
+          {clientAnswer ? <ClientAnswerCard answer={clientAnswer} /> : null}
+
           {/* Before you sign */}
           {openFlagsCount > 0 ? (
             <section

@@ -229,6 +229,7 @@ model Brand {
   mediaFiles     MediaFile[]
   usageRecords   UsageRecord[]
   auditLogs      AuditLog[]
+  clientShares   ClientShare[]
   createdAt      DateTime             @default(now())
   updatedAt      DateTime             @updatedAt
 
@@ -451,6 +452,7 @@ model Article {
   reviews          Review[]
   publishRecords   PublishRecord[]
   usageRecords     UsageRecord[]
+  clientShareItems ClientShareItem[]
   createdAt        DateTime          @default(now())
   updatedAt        DateTime          @updatedAt
 
@@ -699,6 +701,7 @@ model MediaAsset {
   revisions         AssetRevision[]
   outputs           AssetOutput[]
   reviews           AssetReview[]
+  clientShareItems  ClientShareItem[]
   createdAt         DateTime        @default(now())
   updatedAt         DateTime        @updatedAt
 
@@ -776,4 +779,56 @@ model Campaign {
   updatedAt       DateTime       @updatedAt
 
   @@index([brandId, status])
+}
+
+/// A private link a client opens without an account to look at chosen pieces.
+/// It grants reading those pieces and leaving feedback, and nothing else.
+model ClientShare {
+  id          String            @id @default(cuid())
+  brandId     String
+  brand       Brand             @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  title       String
+  // SHA-256 of the secret in the link. The link itself is shown once.
+  tokenHash   String            @unique
+  expiresAt   DateTime
+  revokedAt   DateTime?
+  // A User.id, kept as a plain string so it never blocks deleting that user.
+  createdById String?
+  items       ClientShareItem[]
+  createdAt   DateTime          @default(now())
+
+  @@index([brandId, createdAt])
+}
+
+/// Exactly one of assetId and articleId is set.
+model ClientShareItem {
+  id        String           @id @default(cuid())
+  shareId   String
+  share     ClientShare      @relation(fields: [shareId], references: [id], onDelete: Cascade)
+  assetId   String?
+  asset     MediaAsset?      @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  articleId String?
+  article   Article?         @relation(fields: [articleId], references: [id], onDelete: Cascade)
+  feedback  ClientFeedback[]
+
+  @@unique([shareId, assetId])
+  @@unique([shareId, articleId])
+  @@index([assetId])
+  @@index([articleId])
+}
+
+/// Append-only: a client who changes their mind adds a row. An answer counts
+/// only for the version it was given on.
+model ClientFeedback {
+  id         String          @id @default(cuid())
+  itemId     String
+  item       ClientShareItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  version    Int
+  decision   ReviewDecision
+  // Typed by the client, so it is a label and never an identity.
+  clientName String
+  comment    String?
+  createdAt  DateTime        @default(now())
+
+  @@index([itemId, createdAt])
 }

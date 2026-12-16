@@ -89,6 +89,11 @@ export default async function CalendarPage({
         eyebrow={activeBrand?.name ?? 'All clients'}
         title={viewTitle(view, date)}
         description="Plan posts, videos and articles, then start writing when you are ready."
+        actions={
+          <Link href="/calendar/share" className={navClass}>
+            Client approval
+          </Link>
+        }
       />
 
       <div className="flex flex-wrap items-center justify-between gap-3">

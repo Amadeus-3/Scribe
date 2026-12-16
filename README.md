@@ -17,6 +17,9 @@ as drafts. Nothing reaches your site without a person clicking approve.
 - **Editorial calendar.** Plan posts, videos and articles per client on a month
   or week view, drag them between days, start the writing when ready, and mark
   what has been posted.
+- **Client approval links.** Send a client one private link to the pieces you
+  choose. They approve or ask for changes without an account. Their answer is
+  feedback for your team and never publishes or changes anything by itself.
 - **Review gate.** Editors see the draft, the QA report and the SEO flags, edit
   in place, request changes, or approve. Approving is the only path to publish,
   and the publisher re-checks that a human did it.
@@ -89,7 +92,7 @@ are copied from the Team page instead of emailed. See
 Working end to end for Strapi sites. Known gaps:
 
 - WordPress publisher not implemented.
-- No client approval link or direct posting to social networks yet.
+- No direct posting to social networks: download approved pieces and post them.
 - Reels are captions only until an ElevenLabs or OpenAI key is saved in
   Settings.
 - Playwright end-to-end coverage of the review gate is pending.

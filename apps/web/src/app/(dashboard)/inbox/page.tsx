@@ -2,17 +2,15 @@ import {
   articleWhere,
   authorize,
   getArticlePublishStatus,
+  listOpenClientRequests,
   mediaAssetWhere,
   parseSeoReport,
   prisma,
 } from '@scribe/core';
 import { requireActor } from '@/lib/session';
 import { getActiveBrandContext } from '@/lib/brand-context';
-import {
-  InboxView,
-  type InboxArticleItem,
-  type InboxAssetItem,
-} from '@/components/inbox-view';
+import { InboxView, type InboxArticleItem, type InboxAssetItem } from '@/components/inbox-view';
+import { ClientRequests } from '@/components/client-requests';
 import { SendStatus } from '@/components/send-status';
 
 function formatWaitingDuration(from: Date): string {
@@ -45,7 +43,8 @@ export default async function UnifiedInboxPage({
   authorize(actor, 'article.read');
   const { activeBrand, scope } = await getActiveBrandContext(actor);
 
-  const [signedSendStatus, rawArticles, rawAssets] = await Promise.all([
+  const [clientRequests, signedSendStatus, rawArticles, rawAssets] = await Promise.all([
+    listOpenClientRequests(prisma, actor, scope),
     typeof signed === 'string' ? getArticlePublishStatus(prisma, actor, signed) : null,
     prisma.article.findMany({
       where: {
@@ -130,10 +129,7 @@ export default async function UnifiedInboxPage({
   });
 
   const sites = Array.from(siteMap.entries()).map(([id, label]) => ({ id, label }));
-  const isMediaInitial =
-    kind !== undefined &&
-    kind !== 'all' &&
-    kind !== 'ARTICLE';
+  const isMediaInitial = kind !== undefined && kind !== 'all' && kind !== 'ARTICLE';
 
   return (
     <>
@@ -142,6 +138,7 @@ export default async function UnifiedInboxPage({
           <SendStatus key={signedSendStatus.articleId} initial={signedSendStatus} />
         </div>
       ) : null}
+      <ClientRequests requests={clientRequests} />
       <InboxView
         articles={articles}
         assets={assets}

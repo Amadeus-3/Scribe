@@ -8,7 +8,8 @@ import type { Db } from '../db/types';
 export interface AuditEntry {
   /** Null for system/cron actions; a user id for human or MCP actions. */
   actorId?: string | null;
-  actorType: 'human' | 'system' | 'mcp';
+  /** 'client' is someone answering through a share link: no account, so no actorId. */
+  actorType: 'human' | 'system' | 'mcp' | 'client';
   /** e.g. "site.created", "article.approved", "site.credentials.updated". */
   action: string;
   entityType: string;

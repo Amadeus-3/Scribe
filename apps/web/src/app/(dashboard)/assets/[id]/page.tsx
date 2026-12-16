@@ -1,6 +1,13 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { can, getAsset, getBrand, getOrDefaultBrandKitSnapshot, prisma } from '@scribe/core';
+import {
+  can,
+  getAsset,
+  getBrand,
+  getOrDefaultBrandKitSnapshot,
+  loadClientAnswers,
+  prisma,
+} from '@scribe/core';
 import type { AspectRatio, TemplateBrandKit, TemplateKind } from '@scribe/templates';
 import { requireActor } from '@/lib/session';
 import { getActiveBrandContext } from '@/lib/brand-context';
@@ -16,8 +23,10 @@ import {
 } from '@/components/ui';
 import { SignatureTab } from '@/components/brand';
 import { ActionForm } from '@/components/action-form';
+import { ClientAnswerCard } from '@/components/client-answer-card';
 import { AssetResult } from '@/components/asset-result';
 import { AssetStudio } from '@/components/asset-studio';
+import { applyClientRequestAction } from '@/server/client-share-actions';
 import {
   approveAssetAction,
   rejectAssetAction,
@@ -40,6 +49,10 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
     organizationId: brand.organizationId,
     brandId: brand.id,
   });
+
+  const clientAnswer = (
+    await loadClientAnswers(prisma, actor, { assetIds: [asset.id] }, scope)
+  ).get(`asset:${asset.id}`);
 
   const canEdit = can(actor.role, 'asset.edit');
   const canApprove = can(actor.role, 'asset.approve');
@@ -106,6 +119,15 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
           </div>
         }
       />
+
+      {clientAnswer && asset.status === 'APPROVED' ? (
+        <ClientAnswerCard
+          answer={clientAnswer}
+          {...(canEdit && canApprove
+            ? { applyAction: applyClientRequestAction.bind(null, asset.id) }
+            : {})}
+        />
+      ) : null}
 
       <AssetResult
         asset={asset}

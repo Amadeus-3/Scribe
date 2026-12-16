@@ -317,6 +317,8 @@ export function templateIdForPost(spec: PostSpec): string {
     case 'testimonial':
       return spec.imageId ? 'post.photo-headline.v1' : 'post.quote.v1';
     case 'quote':
-      return 'post.quote.v1';
+      // The quote design draws one line only, so a post with more to say would
+      // silently lose its text.
+      return spec.body && !spec.quote ? 'post.announcement.v1' : 'post.quote.v1';
   }
 }

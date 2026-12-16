@@ -58,7 +58,18 @@ const nextConfig: NextConfig = {
   // only externalizes what it can resolve from here.
   serverExternalPackages: ['@prisma/client', 'pino', 'pino-pretty', 'sharp'],
   async headers() {
-    return [{ source: '/(.*)', headers: securityHeaders }];
+    return [
+      { source: '/(.*)', headers: securityHeaders },
+      // The address of a client link is its password: never pass it on to other
+      // sites, let a search engine list it, or keep the page in a shared cache.
+      ...['/client/:path*', '/api/client/:path*'].map((source) => ({
+        source,
+        headers: [
+          { key: 'Referrer-Policy', value: 'no-referrer' },
+          { key: 'X-Robots-Tag', value: 'noindex, nofollow, noarchive' },
+        ],
+      })),
+    ];
   },
 };
 

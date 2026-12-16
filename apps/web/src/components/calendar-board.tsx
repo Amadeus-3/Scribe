@@ -15,6 +15,8 @@ import {
 import { LanguageOptions } from '@/components/language-options';
 import { Badge, Field, buttonClass, inputClass } from '@/components/ui';
 import { longDay, type CalendarDay } from '@/lib/calendar-days';
+import { FORMAT_LABELS } from '@/lib/format-labels';
+import { submitKeepingInput } from '@/lib/submit-keeping-input';
 
 /** Colour is never the only signal: every entry also spells its stage out. */
 const STAGES: Record<CalendarStage, { label: string; edge: string; text: string }> = {
@@ -26,14 +28,10 @@ const STAGES: Record<CalendarStage, { label: string; edge: string; text: string 
   failed: { label: 'Needs attention', edge: 'border-l-danger', text: 'text-danger' },
 };
 
-const FORMATS: Record<CalendarFormat, string> = {
-  ARTICLE: 'Article',
-  POST: 'Post',
-  CAROUSEL: 'Carousel',
-  STORY: 'Story',
-  REEL: 'Reel',
-  SLIDES: 'Slides',
-};
+const CLIENT_LABELS = {
+  APPROVED: 'Client approved',
+  CHANGES_REQUESTED: 'Client wants changes',
+} as const;
 
 export interface PlanOptions {
   brands: Array<{ id: string; name: string; language: string }>;
@@ -143,10 +141,20 @@ export function CalendarBoard({
       )}
     >
       <span className="flex flex-wrap items-center justify-between gap-x-2 whitespace-nowrap font-mono text-[10px]">
-        <span className="text-muted">{FORMATS[entry.format]}</span>
+        <span className="text-muted">{FORMAT_LABELS[entry.format]}</span>
         <span className={STAGES[entry.stage].text}>{STAGES[entry.stage].label}</span>
       </span>
       <span className="mt-0.5 line-clamp-2 font-medium">{entry.title}</span>
+      {entry.client ? (
+        <span
+          className={clsx(
+            'mt-0.5 block',
+            entry.client === 'APPROVED' ? 'text-accent' : 'text-warn',
+          )}
+        >
+          {CLIENT_LABELS[entry.client]}
+        </span>
+      ) : null}
       {showBrand ? (
         <span className="mt-0.5 block truncate text-caption">{entry.brandName}</span>
       ) : null}
@@ -401,7 +409,7 @@ function EntryDetails({
   return (
     <>
       <div className="flex flex-wrap gap-1.5">
-        <Badge>{FORMATS[entry.format]}</Badge>
+        <Badge>{FORMAT_LABELS[entry.format]}</Badge>
         <Badge tone="muted">{STAGES[entry.stage].label}</Badge>
         {entry.channels.map((channel) => (
           <Badge key={channel} tone="muted">
@@ -409,6 +417,11 @@ function EntryDetails({
           </Badge>
         ))}
         <Badge tone="muted">{entry.brandName}</Badge>
+        {entry.client ? (
+          <Badge tone={entry.client === 'APPROVED' ? 'ok' : 'warn'}>
+            {CLIENT_LABELS[entry.client]}
+          </Badge>
+        ) : null}
       </div>
       {entry.problem ? (
         <p className="rounded-[4px] border border-danger bg-danger/8 px-3 py-2 text-[13px] text-fg">
@@ -517,7 +530,7 @@ function PlanForm({
   }, [state]);
 
   return (
-    <form action={action} className="grid gap-3.5">
+    <form onSubmit={submitKeepingInput(action)} className="grid gap-3.5">
       {options.brands.length > 1 ? (
         <Field label="Client" name="brandId">
           <select
@@ -546,7 +559,7 @@ function PlanForm({
             onChange={(event) => setFormat(event.target.value as CalendarFormat)}
             className={inputClass}
           >
-            {Object.entries(FORMATS).map(([value, label]) => (
+            {Object.entries(FORMAT_LABELS).map(([value, label]) => (
               <option key={value} value={value}>
                 {label}
               </option>

@@ -131,6 +131,9 @@ export * from './domain/user-facing-error';
 export * from './calendar/calendar-date';
 export * from './calendar/calendar-service';
 
+// Client approval links
+export * from './client-share/client-share-service';
+
 // Campaigns, Slide Decks (PPTX), TTS & Reel Timeline
 export * from './campaign/schemas';
 export * from './campaign/brief-generator';

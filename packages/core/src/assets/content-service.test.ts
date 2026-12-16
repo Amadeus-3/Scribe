@@ -174,4 +174,10 @@ describe('templateIdForPost', () => {
     expect(templateIdForPost(post)).toBe('post.announcement.v1');
     expect(templateIdForPost({ ...post, imageId: 'img_1' })).toBe('post.photo-headline.v1');
   });
+
+  it('never picks the one-line quote design for a post with body text', () => {
+    const post = PostSpecSchema.parse({ layout: 'quote', headline: '3 tips' });
+    expect(templateIdForPost(post)).toBe('post.quote.v1');
+    expect(templateIdForPost({ ...post, body: '1. Plan 2. Save' })).toBe('post.announcement.v1');
+  });
 });

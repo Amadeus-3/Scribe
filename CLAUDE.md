@@ -66,6 +66,10 @@ Always run **lint + typecheck + test** green before committing.
    (`sanitize-html`, server-side).
 6. **Audit every state change** (actor, action, entity, timestamp) in the same
    transaction as the change.
+7. **Client links grant reading chosen pieces and leaving feedback, nothing else.**
+   Every public read goes through `packages/core/src/client-share`, which re-checks
+   the token, expiry and piece on each request. Store only the token's hash, and
+   never let client feedback approve, publish or change content.
 
 Plus: SSRF guard on all outbound fetches (block private/link-local IPs, validate
 resolved IP, cap redirects/size/time); strict CSP/HSTS; least-privilege CMS
