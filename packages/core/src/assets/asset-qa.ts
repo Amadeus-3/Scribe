@@ -157,6 +157,78 @@ function collectSpecTexts(
   return out;
 }
 
+// Statistic-like claims, used only when the brand has no approved facts to trace numbers to.
+// The rules are deliberately narrow: plain small integers ("3 tips", "Step 1 of 5", "1."),
+// slide counters ("2/7") and years never match, so the warning keeps its signal.
+const SMALL_NUMBER_WORDS = 'one|two|three|four|five|six|seven|eight|nine|ten';
+const AMOUNT = String.raw`\d+(?:[.,]\d+)*`;
+const SCALE = String.raw`(?:k|thousand|million|billion|trillion|bn)`;
+const YEAR = /^(?:19|20)\d{2}$/;
+
+const STATISTIC_RULES: ReadonlyArray<{ re: RegExp; keep?: (match: string) => boolean }> = [
+  // Money with a currency sign: "$150", "€1,200", "£2.5m"
+  { re: new RegExp(String.raw`[$€£¥₹]\s?${AMOUNT}(?:\s?(?:${SCALE}|m)\b)?`, 'gi') },
+  // Money with a currency word: "500 dollars", "1,200 EUR", "300 dirhams"
+  {
+    re: new RegExp(
+      String.raw`\b${AMOUNT}\s?(?:${SCALE}\s?)?(?:usd|eur|gbp|dollars?|euros?|pounds|dirhams?)\b`,
+      'gi',
+    ),
+  },
+  // Percentages: "94%", "12.5 percent"
+  { re: /\b\d+(?:[.,]\d+)?\s?(?:%|percent\b|per\s?cent\b)/gi },
+  // Ratios of people or things: "3 out of 5", "1 in 4", "nine in ten", "1 in every 3"
+  {
+    re: new RegExp(
+      String.raw`\b(?:\d+|${SMALL_NUMBER_WORDS})\s+(?:out\s+of|in)\s+(?:every\s+)?(?:\d+|two|three|four|five|six|seven|eight|nine|ten|a\s+hundred|hundred|a\s+thousand|thousand)\b(?!\s+(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?|steps?)\b)`,
+      'gi',
+    ),
+    // "launched 1 in 2026" is a date, not a ratio
+    keep: (m) => !YEAR.test(m.split(/\s+/).pop() ?? ''),
+  },
+  // Multipliers: "10x more likely", "3× faster" (but not dimensions like "3x3")
+  { re: /\b\d+(?:\.\d+)?\s?[x×](?![a-z0-9])/gi },
+  // Large numbers with a scale word: "2.5 million", "40k"
+  {
+    re: new RegExp(String.raw`\b\d+(?:[.,]\d+)?\s?${SCALE}\b`, 'gi'),
+    // Retirement account names, not quantities
+    keep: (m) => !/^(?:401|403|457)\s?k$/i.test(m),
+  },
+  // Grouped thousands: "10,000"
+  { re: /\b\d{1,3}(?:,\d{3})+(?:\.\d+)?\b/g },
+  // Bare numbers of four or more digits, other than years: "1500 users"
+  { re: /(?<![#:/.,\d-])\b\d{4,}(?:\.\d+)?\b/g, keep: (m) => !YEAR.test(m) },
+];
+
+/** Returns the statistic-like numbers in `text` (percentages, money, ratios, large figures). */
+export function findStatisticLikeNumbers(text: string): string[] {
+  const hits: Array<{ start: number; end: number; text: string }> = [];
+  for (const rule of STATISTIC_RULES) {
+    for (const m of text.matchAll(rule.re)) {
+      const matched = m[0].trim();
+      if (rule.keep && !rule.keep(matched)) continue;
+      const start = m.index ?? 0;
+      hits.push({ start, end: start + m[0].length, text: matched });
+    }
+  }
+  // Several rules can match the same figure ("$10,000"): keep the earliest, longest span.
+  hits.sort((a, b) => a.start - b.start || b.end - a.end);
+  const kept: string[] = [];
+  let lastEnd = -1;
+  for (const hit of hits) {
+    if (hit.start < lastEnd) continue;
+    kept.push(hit.text);
+    lastEnd = hit.end;
+  }
+  return [...new Set(kept)];
+}
+
+function describeNumbers(numbers: string[]): string {
+  const shown = numbers.slice(0, 3).map((n) => `"${n}"`);
+  const more = numbers.length - shown.length;
+  return more > 0 ? `${shown.join(', ')} and ${more} more` : shown.join(', ');
+}
+
 export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
   const issues: Array<{
     code: string;
@@ -297,6 +369,27 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
           message: `${entry.field} contains a number or quote without referencing a campaign brief factId.`,
         });
       }
+    }
+  } else {
+    // No approved facts (the normal case for a new client): models still invent figures,
+    // so any statistic-like number must reach the reviewer as something to check.
+    const sources: Array<{ field: string; text: string }> = [
+      ...textEntries.map((e) => ({ field: e.field, text: e.text })),
+      ...Object.entries(input.copy).map(([profileId, c]) => ({
+        field: `copy.${profileId}`,
+        // Hashtags are left out: "#2026goals" or "#401k" are not claims.
+        text: [c.title, c.caption, c.description, c.firstComment].filter(Boolean).join('\n'),
+      })),
+    ];
+    for (const source of sources) {
+      const numbers = findStatisticLikeNumbers(source.text);
+      if (numbers.length === 0) continue;
+      issues.push({
+        code: 'unsourced_number',
+        severity: 'warn',
+        field: source.field,
+        message: `${source.field} states ${describeNumbers(numbers)}, but this brand has no approved facts to back it. Check each number is correct and sourced, or remove it.`,
+      });
     }
   }
 
