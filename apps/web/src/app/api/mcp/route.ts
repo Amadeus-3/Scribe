@@ -1,5 +1,6 @@
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
-import { authenticateMcpToken, createScribeMcpServer, prisma } from '@scribe/core';
+import { authenticateMcpToken, createScribeMcpServer, getBrand, prisma } from '@scribe/core';
+import { requestAssetWork } from '@/server/publish-events';
 import { mcpCorsHeaders, resolveRequestBaseUrl } from '@/lib/oauth-metadata';
 
 export const dynamic = 'force-dynamic';
@@ -46,7 +47,19 @@ async function handleMcpRequest(request: Request): Promise<Response> {
     );
   }
 
-  const server = createScribeMcpServer(prisma, auth.actor, { appBaseUrl: baseUrl });
+  const server = createScribeMcpServer(prisma, auth.actor, {
+    appBaseUrl: baseUrl,
+    requestAsset: async ({ assetId, brandId, mode }) => {
+      const brand = await getBrand(prisma, auth.actor, brandId);
+      if (!brand) return;
+      await requestAssetWork({
+        organizationId: brand.organizationId,
+        brandId,
+        assetId,
+        mode,
+      });
+    },
+  });
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,

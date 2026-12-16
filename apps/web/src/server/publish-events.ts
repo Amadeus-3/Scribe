@@ -4,14 +4,14 @@ import {
   PIPELINE_EVENTS,
   ArticleApprovedDataSchema,
   AssetApprovedDataSchema,
-  AssetRenderRequestedDataSchema,
+  AssetGenerateRequestedDataSchema,
   BrandExtractRequestedDataSchema,
   CampaignRequestedDataSchema,
   TickRequestedDataSchema,
   type ArticleApprovedEmitter,
   type ArticleApprovedData,
   type AssetApprovedData,
-  type AssetRenderRequestedData,
+  type AssetGenerateRequestedData,
   type BrandExtractRequestedData,
   type CampaignRequestedData,
   type TickRequestedData,
@@ -33,7 +33,7 @@ const inngest = new Inngest({
     [PIPELINE_EVENTS.articleApproved]: { data: ArticleApprovedDataSchema },
     [PIPELINE_EVENTS.tickRequested]: { data: TickRequestedDataSchema },
     [PIPELINE_EVENTS.assetApproved]: { data: AssetApprovedDataSchema },
-    [PIPELINE_EVENTS.assetRenderRequested]: { data: AssetRenderRequestedDataSchema },
+    [PIPELINE_EVENTS.assetGenerateRequested]: { data: AssetGenerateRequestedDataSchema },
     [PIPELINE_EVENTS.campaignRequested]: { data: CampaignRequestedDataSchema },
     [PIPELINE_EVENTS.brandExtractRequested]: { data: BrandExtractRequestedDataSchema },
   }),
@@ -47,9 +47,7 @@ const inngest = new Inngest({
  * Inngest's dedupe. Duplicate publishing is prevented at the CMS boundary by
  * the deterministic idempotency key instead.
  */
-export const emitArticleApproved: ArticleApprovedEmitter = async (
-  payload: ArticleApprovedData,
-) => {
+export const emitArticleApproved: ArticleApprovedEmitter = async (payload: ArticleApprovedData) => {
   await inngest.send({
     name: PIPELINE_EVENTS.articleApproved,
     id: `${PIPELINE_EVENTS.articleApproved}:${payload.reviewId}`,
@@ -70,12 +68,29 @@ export async function emitAssetApproved(data: AssetApprovedData): Promise<void> 
   });
 }
 
-export async function emitAssetRenderRequested(data: AssetRenderRequestedData): Promise<void> {
-  await inngest.send({ name: PIPELINE_EVENTS.assetRenderRequested, data });
+/**
+ * The saved work is safe even when the job queue is down, so say that instead of
+ * surfacing a bare network error.
+ */
+async function sendWork(send: () => Promise<unknown>): Promise<void> {
+  try {
+    await send();
+  } catch (cause) {
+    throw new Error(
+      'Saved, but the background worker could not be reached. Open it and press the button to start again.',
+      { cause },
+    );
+  }
 }
 
-export async function emitCampaignRequested(data: CampaignRequestedData): Promise<void> {
-  await inngest.send({ name: PIPELINE_EVENTS.campaignRequested, data });
+/** Ask the worker to write ("generate") or only draw ("render") an asset. */
+export async function requestAssetWork(data: AssetGenerateRequestedData): Promise<void> {
+  await sendWork(() => inngest.send({ name: PIPELINE_EVENTS.assetGenerateRequested, data }));
+}
+
+/** Ask the worker to write a campaign's brief and everything in its plan. */
+export async function requestCampaignWork(data: CampaignRequestedData): Promise<void> {
+  await sendWork(() => inngest.send({ name: PIPELINE_EVENTS.campaignRequested, data }));
 }
 
 export async function emitBrandExtractRequested(data: BrandExtractRequestedData): Promise<void> {

@@ -19,7 +19,12 @@ import {
   submitExternalArticleDraft,
   updateExternalArticleDraft,
 } from '../services/article-service';
-import { addKeywords, importKeywords, listKeywords, updateKeyword } from '../services/keyword-service';
+import {
+  addKeywords,
+  importKeywords,
+  listKeywords,
+  updateKeyword,
+} from '../services/keyword-service';
 import { syncSitePosts } from '../services/site-post-service';
 import {
   editExternalArticleDraft,
@@ -195,7 +200,15 @@ function safeToolHandler<TArgs>(
 export function createScribeMcpServer(
   db: PrismaClient,
   rawActor: Actor,
-  options: { appBaseUrl: string },
+  options: {
+    appBaseUrl: string;
+    /** Ask the worker to write or draw an asset. The server itself sends no events. */
+    requestAsset?: (request: {
+      assetId: string;
+      brandId: string;
+      mode: 'generate' | 'render';
+    }) => Promise<void>;
+  },
 ): McpServer {
   const actor = asMcpActor(rawActor);
   const server = new McpServer({
@@ -257,13 +270,22 @@ export function createScribeMcpServer(
       description:
         'Fetch the site style guide, SEO rules, target keyword (explicit, by id, or next queued — optionally claiming it IN_PROGRESS), valid internal-link URLs (Scribe published + synced live posts), CMS taxonomy slugs, recent/live articles to avoid cannibalization, and (when articleId is passed) existing draft + SEO issues + review comments.',
       inputSchema: {
-        siteId: z.string().min(1).optional().describe('Target site ID (required unless articleId is passed).'),
+        siteId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Target site ID (required unless articleId is passed).'),
         keywordId: z.string().min(1).optional().describe('Specific Keyword ID to draft.'),
-        keyword: z.string().optional().describe('Free-text target keyword when not using keywordId or pickNextQueued.'),
+        keyword: z
+          .string()
+          .optional()
+          .describe('Free-text target keyword when not using keywordId or pickNextQueued.'),
         pickNextQueued: z
           .boolean()
           .optional()
-          .describe('If true and no keyword is given, pick the highest-priority QUEUED keyword for the site.'),
+          .describe(
+            'If true and no keyword is given, pick the highest-priority QUEUED keyword for the site.',
+          ),
         claim: z
           .boolean()
           .optional()
@@ -297,7 +319,13 @@ export function createScribeMcpServer(
       inputSchema: {
         siteId: z.string().min(1).describe('Site ID.'),
         status: z.enum(KEYWORD_STATUSES).optional().describe('Optional keyword status filter.'),
-        limit: z.number().int().min(1).max(200).default(50).describe('Max rows to return (default 50).'),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(200)
+          .default(50)
+          .describe('Max rows to return (default 50).'),
       },
       annotations: { readOnlyHint: true },
     },
@@ -330,7 +358,13 @@ export function createScribeMcpServer(
       inputSchema: {
         siteId: z.string().min(1).optional().describe('Optional site ID filter.'),
         status: z.enum(ARTICLE_STATUSES).optional().describe('Optional article status filter.'),
-        limit: z.number().int().min(1).max(100).default(30).describe('Max articles to return (default 30).'),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(100)
+          .default(30)
+          .describe('Max articles to return (default 30).'),
       },
       annotations: { readOnlyHint: true },
     },
@@ -437,15 +471,33 @@ export function createScribeMcpServer(
           .min(1)
           .optional()
           .describe('Optional existing article ID (loads stored fields unless overridden below).'),
-        siteId: z.string().min(1).optional().describe('Site ID (required when articleId is omitted).'),
-        keyword: z.string().min(1).optional().describe('Primary SEO keyword (required when articleId is omitted).'),
+        siteId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Site ID (required when articleId is omitted).'),
+        keyword: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Primary SEO keyword (required when articleId is omitted).'),
         title: z.string().optional().describe('Article title (~50-60 chars).'),
         slug: z.string().optional().describe('Hyphenated URL slug.'),
         metaDescription: z.string().optional().describe('Meta description (140-160 chars).'),
         contentMarkdown: z.string().optional().describe('Full Markdown body.'),
         imagePrompt: z.string().optional().describe('Hero image prompt.'),
-        inlineImageCount: z.number().int().min(0).max(20).optional().describe('Planned inline image count.'),
-        excludeArticleId: z.string().min(1).optional().describe('Exclude this article ID from internal link candidates.'),
+        inlineImageCount: z
+          .number()
+          .int()
+          .min(0)
+          .max(20)
+          .optional()
+          .describe('Planned inline image count.'),
+        excludeArticleId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Exclude this article ID from internal link candidates.'),
       },
       annotations: { readOnlyHint: true },
     },
@@ -493,15 +545,37 @@ export function createScribeMcpServer(
         'Add keywords to a site’s queue (duplicates are skipped). Pass plain `terms`, or `keywords` with research metadata (intent, priority, searchVolume, difficulty). Higher priority is drafted first.',
       inputSchema: {
         siteId: z.string().min(1).describe('Site ID.'),
-        terms: z.array(z.string().min(1)).min(1).max(100).optional().describe('Keyword strings to queue.'),
+        terms: z
+          .array(z.string().min(1))
+          .min(1)
+          .max(100)
+          .optional()
+          .describe('Keyword strings to queue.'),
         keywords: z
           .array(
             z.object({
               term: z.string().min(1).describe('Keyword phrase.'),
               intent: z.enum(SEARCH_INTENTS).optional().describe('Search intent.'),
-              priority: z.number().int().min(-1000).max(1000).optional().describe('Higher is drafted first (default 0).'),
-              searchVolume: z.number().int().min(0).optional().describe('Monthly search volume, if known.'),
-              difficulty: z.number().int().min(0).max(100).optional().describe('Keyword difficulty 0-100, if known.'),
+              priority: z
+                .number()
+                .int()
+                .min(-1000)
+                .max(1000)
+                .optional()
+                .describe('Higher is drafted first (default 0).'),
+              searchVolume: z
+                .number()
+                .int()
+                .min(0)
+                .optional()
+                .describe('Monthly search volume, if known.'),
+              difficulty: z
+                .number()
+                .int()
+                .min(0)
+                .max(100)
+                .optional()
+                .describe('Keyword difficulty 0-100, if known.'),
             }),
           )
           .min(1)
@@ -519,7 +593,10 @@ export function createScribeMcpServer(
         created += await addKeywords(db, actor, { siteId: args.siteId, terms: args.terms });
       }
       if (args.keywords?.length) {
-        created += await importKeywords(db, actor, { siteId: args.siteId, keywords: args.keywords });
+        created += await importKeywords(db, actor, {
+          siteId: args.siteId,
+          keywords: args.keywords,
+        });
       }
       const requested = (args.terms?.length ?? 0) + (args.keywords?.length ?? 0);
       return jsonToolResult({ siteId: args.siteId, requested, created });
@@ -534,30 +611,49 @@ export function createScribeMcpServer(
         'Save a complete SEO article draft to Scribe in PENDING_REVIEW status ($0 OpenRouter cost). Refuses drafts with failing critical SEO checks or typo/format errors (run lint_article first) unless overrideReason is provided. Never auto-publishes.',
       inputSchema: {
         siteId: z.string().min(1).describe('Target site ID.'),
-        keywordId: z.string().min(1).optional().describe('Queued/claimed keyword ID from get_writing_brief.'),
+        keywordId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Queued/claimed keyword ID from get_writing_brief.'),
         keyword: z.string().optional().describe('Keyword string if not passing keywordId.'),
         title: z.string().min(1).describe('Article title (~50-60 chars).'),
         slug: z.string().min(1).describe('Short lowercase hyphenated URL slug.'),
         metaDescription: z.string().min(1).describe('Meta description (140-160 chars).'),
-        contentMarkdown: z.string().min(200).describe('Full Markdown article (do not add another H1).'),
+        contentMarkdown: z
+          .string()
+          .min(200)
+          .describe('Full Markdown article (do not add another H1).'),
         imagePrompt: z.string().optional().describe('Detailed hero image generation prompt.'),
         inlineImages: z
           .array(DraftInlineImageSchema)
           .max(10)
           .optional()
           .describe('Optional supporting in-body image prompts.'),
-        categorySlug: z.string().nullable().optional().describe('Exact category slug from taxonomy if available.'),
-        tagSlugs: z.array(z.string()).max(20).optional().describe('Exact tag slugs from taxonomy if available.'),
+        categorySlug: z
+          .string()
+          .nullable()
+          .optional()
+          .describe('Exact category slug from taxonomy if available.'),
+        tagSlugs: z
+          .array(z.string())
+          .max(20)
+          .optional()
+          .describe('Exact tag slugs from taxonomy if available.'),
         model: z
           .string()
           .optional()
-          .describe('Label of the external model that wrote the draft (e.g. "claude-sonnet-4-6", "claude-opus-4-6", or "gpt-5").'),
+          .describe(
+            'Label of the external model that wrote the draft (e.g. "claude-sonnet-4-6", "claude-opus-4-6", or "gpt-5").',
+          ),
         overrideReason: z
           .string()
           .min(5)
           .max(500)
           .optional()
-          .describe('Explicit reason when intentionally saving despite failing critical SEO checks or lint errors.'),
+          .describe(
+            'Explicit reason when intentionally saving despite failing critical SEO checks or lint errors.',
+          ),
       },
     },
     safeToolHandler(async (args) => {
@@ -601,7 +697,9 @@ export function createScribeMcpServer(
         model: z
           .string()
           .optional()
-          .describe('External model label (e.g. "claude-sonnet-4-6", "claude-opus-4-6", or "gpt-5").'),
+          .describe(
+            'External model label (e.g. "claude-sonnet-4-6", "claude-opus-4-6", or "gpt-5").',
+          ),
         allowReopenPublished: z
           .boolean()
           .optional()
@@ -699,9 +797,15 @@ export function createScribeMcpServer(
         edits: z
           .array(
             z.object({
-              oldText: z.string().min(1).describe('Exact text to replace, copied from the current draft.'),
+              oldText: z
+                .string()
+                .min(1)
+                .describe('Exact text to replace, copied from the current draft.'),
               newText: z.string().describe('Replacement text (empty string deletes oldText).'),
-              replaceAll: z.boolean().default(false).describe('Replace every occurrence instead of exactly one.'),
+              replaceAll: z
+                .boolean()
+                .default(false)
+                .describe('Replace every occurrence instead of exactly one.'),
             }),
           )
           .max(50)
@@ -710,7 +814,11 @@ export function createScribeMcpServer(
         title: z.string().min(1).optional().describe('New title.'),
         slug: z.string().min(1).optional().describe('New slug.'),
         metaDescription: z.string().min(1).optional().describe('New meta description.'),
-        revisionNote: z.string().max(240).optional().describe('Short note explaining what changed.'),
+        revisionNote: z
+          .string()
+          .max(240)
+          .optional()
+          .describe('Short note explaining what changed.'),
         model: z.string().optional().describe('External model label.'),
         allowReopenPublished: z
           .boolean()
@@ -778,11 +886,37 @@ export function createScribeMcpServer(
         'Change a keyword’s intent, priority, search volume or difficulty; skip it (status SKIPPED); re-queue it or release a stale claim (status QUEUED). Keywords that already have an article, or are DONE, keep their pipeline status. Use null to clear a metadata field.',
       inputSchema: {
         keywordId: z.string().min(1).describe('Keyword ID from list_keywords.'),
-        status: z.enum(['QUEUED', 'SKIPPED']).optional().describe('QUEUED re-queues or releases a claim; SKIPPED parks it.'),
-        intent: z.enum(SEARCH_INTENTS).nullable().optional().describe('Search intent, or null to clear.'),
-        priority: z.number().int().min(-1000).max(1000).optional().describe('Higher is drafted first.'),
-        searchVolume: z.number().int().min(0).nullable().optional().describe('Monthly search volume, or null.'),
-        difficulty: z.number().int().min(0).max(100).nullable().optional().describe('Difficulty 0-100, or null.'),
+        status: z
+          .enum(['QUEUED', 'SKIPPED'])
+          .optional()
+          .describe('QUEUED re-queues or releases a claim; SKIPPED parks it.'),
+        intent: z
+          .enum(SEARCH_INTENTS)
+          .nullable()
+          .optional()
+          .describe('Search intent, or null to clear.'),
+        priority: z
+          .number()
+          .int()
+          .min(-1000)
+          .max(1000)
+          .optional()
+          .describe('Higher is drafted first.'),
+        searchVolume: z
+          .number()
+          .int()
+          .min(0)
+          .nullable()
+          .optional()
+          .describe('Monthly search volume, or null.'),
+        difficulty: z
+          .number()
+          .int()
+          .min(0)
+          .max(100)
+          .nullable()
+          .optional()
+          .describe('Difficulty 0-100, or null.'),
       },
     },
     safeToolHandler(async (args) => {
@@ -806,7 +940,8 @@ export function createScribeMcpServer(
     'scribe://docs/article-formulas',
     {
       title: 'SEO article formulas',
-      description: 'Reference article structures matched to search intent (how-to, listicle, comparison, explainer).',
+      description:
+        'Reference article structures matched to search intent (how-to, listicle, comparison, explainer).',
       mimeType: 'text/markdown',
     },
     async (uri) => ({
@@ -847,8 +982,14 @@ export function createScribeMcpServer(
         'Guide Claude/ChatGPT to fetch the brief, research dated primary sources, draft with real internal links, loop SEO QA until green, and submit for human review.',
       argsSchema: {
         siteId: z.string().min(1).describe('Target site ID.'),
-        keyword: z.string().optional().describe('Optional target keyword (omit to claim the next queued keyword).'),
-        instructions: z.string().optional().describe('Optional extra angle or audience instructions.'),
+        keyword: z
+          .string()
+          .optional()
+          .describe('Optional target keyword (omit to claim the next queued keyword).'),
+        instructions: z
+          .string()
+          .optional()
+          .describe('Optional extra angle or audience instructions.'),
       },
     },
     async ({ siteId, keyword, instructions }) => ({
@@ -919,7 +1060,8 @@ export function createScribeMcpServer(
     'list_brands',
     {
       title: 'List Scribe brands',
-      description: 'List configured brands in the active workspace with their primary URL, languages, and status.',
+      description:
+        'List configured brands in the active workspace with their primary URL, languages, and status.',
       annotations: { readOnlyHint: true },
     },
     safeToolHandler(async () => {
@@ -932,7 +1074,8 @@ export function createScribeMcpServer(
     'get_brand_kit',
     {
       title: 'Get Brand Kit snapshot',
-      description: 'Fetch a brand’s current palette roles/schemes, typography, voice, context pack, and handles.',
+      description:
+        'Fetch a brand’s current palette roles/schemes, typography, voice, context pack, and handles.',
       inputSchema: {
         brandId: z.string().min(1).describe('Brand ID.'),
       },
@@ -949,7 +1092,7 @@ export function createScribeMcpServer(
     {
       title: 'Create media asset draft',
       description:
-        'Create a new POST, CAROUSEL, STORY, SLIDES, or REEL asset spec queued for human review (never approved automatically).',
+        'Create a new POST, CAROUSEL, STORY, SLIDES, or REEL. Pass a spec to use your own content, or leave it out and Scribe writes it. The asset is rendered and then waits for human review (never approved automatically).',
       inputSchema: {
         brandId: z.string().min(1),
         kind: z.enum(['POST', 'CAROUSEL', 'STORY', 'SLIDES', 'REEL']),
@@ -964,6 +1107,11 @@ export function createScribeMcpServer(
     },
     safeToolHandler(async (input) => {
       const asset = await createAsset(db, actor, { ...input, autoGenerated: true });
+      await options.requestAsset?.({
+        assetId: asset.id,
+        brandId: asset.brandId,
+        mode: input.spec === undefined ? 'generate' : 'render',
+      });
       return jsonToolResult({
         asset,
         reviewUrl: new URL(`/assets/${asset.id}`, options.appBaseUrl).toString(),
@@ -989,6 +1137,7 @@ export function createScribeMcpServer(
     },
     safeToolHandler(async ({ assetId, ...rest }) => {
       const asset = await updateAssetSpec(db, actor, assetId, rest);
+      await options.requestAsset?.({ assetId: asset.id, brandId: asset.brandId, mode: 'render' });
       return jsonToolResult({
         asset,
         reviewUrl: new URL(`/assets/${asset.id}`, options.appBaseUrl).toString(),
@@ -1000,7 +1149,8 @@ export function createScribeMcpServer(
     'preview_asset',
     {
       title: 'Preview media asset state & QA report',
-      description: 'Read-only preview of an asset’s current spec, captions, QA report, and output counts.',
+      description:
+        'Read-only preview of an asset’s current spec, captions, QA report, and output counts.',
       inputSchema: {
         assetId: z.string().min(1),
       },

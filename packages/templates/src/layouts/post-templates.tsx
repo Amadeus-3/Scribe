@@ -23,8 +23,18 @@ export const PostQuoteTemplate = defineTemplate({
     const fit = fitTextSlot(quote, POST_SLOTS.headline);
     return (
       <TemplateCanvas brand={brand} scheme={scheme} aspectRatio={aspectRatio} language={language}>
-        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 36 }}>
-          <div style={{ fontSize: 112, lineHeight: 0.7, color: tokens.accent, fontWeight: 800 }}>“</div>
+        <div
+          style={{
+            flex: 1,
+            display: 'flex',
+            flexDirection: 'column',
+            justifyContent: 'center',
+            gap: 36,
+          }}
+        >
+          <div style={{ fontSize: 112, lineHeight: 0.7, color: tokens.accent, fontWeight: 800 }}>
+            “
+          </div>
           <blockquote
             style={{
               margin: 0,
@@ -77,7 +87,14 @@ export const PostStatTemplate = defineTemplate({
           }}
         >
           {data.kicker ? (
-            <div style={{ fontSize: 24, fontWeight: 700, color: tokens.accent, textTransform: 'uppercase' }}>
+            <div
+              style={{
+                fontSize: 24,
+                fontWeight: 700,
+                color: tokens.accent,
+                textTransform: 'uppercase',
+              }}
+            >
               {data.kicker}
             </div>
           ) : null}
@@ -92,11 +109,20 @@ export const PostStatTemplate = defineTemplate({
           >
             {data.statValue ?? '0%'}
           </div>
-          <div style={{ fontSize: fit.fittedFontPx + 10, lineHeight: 1.3, fontWeight: 600, color: tokens.text }}>
+          <div
+            style={{
+              fontSize: fit.fittedFontPx + 10,
+              lineHeight: 1.3,
+              fontWeight: 600,
+              color: tokens.text,
+            }}
+          >
             {label}
           </div>
           {data.body ? (
-            <p style={{ margin: 0, fontSize: 28, lineHeight: 1.45, color: tokens.textMuted }}>{data.body}</p>
+            <p style={{ margin: 0, fontSize: 28, lineHeight: 1.45, color: tokens.textMuted }}>
+              {data.body}
+            </p>
           ) : null}
         </div>
       </TemplateCanvas>
@@ -121,7 +147,15 @@ export const PostTipTemplate = defineTemplate({
     const bFit = fitTextSlot(body, POST_SLOTS.body);
     return (
       <TemplateCanvas brand={brand} scheme={scheme} aspectRatio={aspectRatio} language={language}>
-        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 32 }}>
+        <div
+          style={{
+            flex: 1,
+            display: 'flex',
+            flexDirection: 'column',
+            justifyContent: 'center',
+            gap: 32,
+          }}
+        >
           <div>
             <span
               style={{
@@ -183,7 +217,15 @@ export const PostAnnouncementTemplate = defineTemplate({
     const hFit = fitTextSlot(headline, POST_SLOTS.headline);
     return (
       <TemplateCanvas brand={brand} scheme={scheme} aspectRatio={aspectRatio} language={language}>
-        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 28 }}>
+        <div
+          style={{
+            flex: 1,
+            display: 'flex',
+            flexDirection: 'column',
+            justifyContent: 'center',
+            gap: 28,
+          }}
+        >
           {data.kicker ? (
             <div style={{ fontSize: 26, fontWeight: 700, color: tokens.accent }}>{data.kicker}</div>
           ) : null}
@@ -200,7 +242,9 @@ export const PostAnnouncementTemplate = defineTemplate({
             {headline}
           </h1>
           {data.body ? (
-            <p style={{ margin: 0, fontSize: 32, lineHeight: 1.45, color: tokens.textMuted }}>{data.body}</p>
+            <p style={{ margin: 0, fontSize: 32, lineHeight: 1.45, color: tokens.textMuted }}>
+              {data.body}
+            </p>
           ) : null}
           {data.ctaText ? (
             <div style={{ marginTop: 12 }}>
@@ -259,13 +303,13 @@ export const PostPhotoHeadlineTemplate = defineTemplate({
                 alt={headline}
                 style={{ width: '100%', height: '100%', objectFit: 'cover' }}
               />
-            ) : (
-              <div style={{ fontSize: 28, color: tokens.textMuted }}>Brand Visual Slot</div>
-            )}
+            ) : null}
           </div>
           <div style={{ flex: '0 0 auto', display: 'flex', flexDirection: 'column', gap: 16 }}>
             {data.kicker ? (
-              <div style={{ fontSize: 24, fontWeight: 700, color: tokens.accent }}>{data.kicker}</div>
+              <div style={{ fontSize: 24, fontWeight: 700, color: tokens.accent }}>
+                {data.kicker}
+              </div>
             ) : null}
             <h1
               style={{
@@ -280,7 +324,9 @@ export const PostPhotoHeadlineTemplate = defineTemplate({
               {headline}
             </h1>
             {data.body ? (
-              <p style={{ margin: 0, fontSize: 28, lineHeight: 1.4, color: tokens.textMuted }}>{data.body}</p>
+              <p style={{ margin: 0, fontSize: 28, lineHeight: 1.4, color: tokens.textMuted }}>
+                {data.body}
+              </p>
             ) : null}
           </div>
         </div>

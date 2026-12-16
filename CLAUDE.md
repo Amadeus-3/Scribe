@@ -14,6 +14,8 @@ autonomously.
 - **TypeScript (strict)**, Node ≥ 20, pnpm workspaces + Turborepo.
 - `apps/web` — Next.js (App Router) dashboard + server actions/API. Only thing humans touch.
 - `apps/worker` — Inngest functions (sourcing/briefing/drafting/QA/publish). Durable, retryable, idempotent.
+- `apps/renderer` — Inngest function that draws final images (Chromium) and reels (ffmpeg) from `packages/templates` and stores them. Loads assets from the DB by id + version; events never carry files.
+- `packages/templates` — React layouts for social assets, shared by the dashboard preview and the renderer so both look the same.
 - `packages/core` — Prisma client + schema, Zod schemas, domain types, state machine, LLM + CMS clients, pure pipeline logic. **No framework/UI imports.**
 - Postgres + Prisma · Inngest · OpenRouter text generation · Gemini image generation · Auth.js (email + password, JWT sessions) · Zod · pino · Sentry · Vitest + Playwright.
 
@@ -22,6 +24,7 @@ autonomously.
 ```
 apps/web        Next.js dashboard (+ Sentry, Playwright e2e under e2e/)
 apps/worker     Inngest serve host (Node http + inngest/node)
+apps/renderer   Inngest serve host for rendering (:4200 in dev)
 packages/core   prisma/schema.prisma, src/{config,observability,db,...}
 .github/workflows/ci.yml
 docker-compose.yml   local Postgres + Inngest dev server

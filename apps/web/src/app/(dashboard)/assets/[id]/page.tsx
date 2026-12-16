@@ -1,12 +1,6 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import {
-  can,
-  getAsset,
-  getBrand,
-  getOrDefaultBrandKitSnapshot,
-  prisma,
-} from '@scribe/core';
+import { can, getAsset, getBrand, getOrDefaultBrandKitSnapshot, prisma } from '@scribe/core';
 import type { AspectRatio, TemplateBrandKit, TemplateKind } from '@scribe/templates';
 import { requireActor } from '@/lib/session';
 import { getActiveBrandContext } from '@/lib/brand-context';
@@ -21,19 +15,17 @@ import {
 } from '@/components/ui';
 import { SignatureTab } from '@/components/brand';
 import { ActionForm } from '@/components/action-form';
+import { AssetResult } from '@/components/asset-result';
 import { AssetStudio } from '@/components/asset-studio';
 import {
   approveAssetAction,
   rejectAssetAction,
   requestAssetChangesAction,
+  restartAssetAction,
   updateAssetSpecAction,
 } from '@/server/actions';
 
-export default async function AssetDetailPage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
+export default async function AssetDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const actor = await requireActor();
   const { scope } = await getActiveBrandContext(actor);
@@ -108,7 +100,15 @@ export default async function AssetDetailPage({
         }
       />
 
+      <AssetResult
+        asset={asset}
+        canEdit={canEdit}
+        restartAction={restartAssetAction.bind(null, asset.id)}
+      />
+
       <AssetStudio
+        // Remount when the worker saves a new version, or the form keeps the old text.
+        key={asset.currentVersion}
         assetId={asset.id}
         kind={asset.kind as TemplateKind}
         initialTitle={asset.title}
@@ -139,7 +139,12 @@ export default async function AssetDetailPage({
                     submitVariant="approve"
                   >
                     <Field label="Approval note (optional)" name="reason">
-                      <input id="reason" name="reason" placeholder="Ready to post" className={inputClass} />
+                      <input
+                        id="reason"
+                        name="reason"
+                        placeholder="Ready to post"
+                        className={inputClass}
+                      />
                     </Field>
                   </ActionForm>
                   <ActionForm
@@ -149,7 +154,13 @@ export default async function AssetDetailPage({
                     submitVariant="secondary"
                   >
                     <Field label="What needs changing?" name="reason">
-                      <input id="reason-chg" name="reason" required placeholder="Shorten slide 2" className={inputClass} />
+                      <input
+                        id="reason-chg"
+                        name="reason"
+                        required
+                        placeholder="Shorten slide 2"
+                        className={inputClass}
+                      />
                     </Field>
                   </ActionForm>
                   <ActionForm
@@ -159,13 +170,20 @@ export default async function AssetDetailPage({
                     submitVariant="danger"
                   >
                     <Field label="Rejection reason" name="reason">
-                      <input id="reason-rej" name="reason" required placeholder="Off-brand angle" className={inputClass} />
+                      <input
+                        id="reason-rej"
+                        name="reason"
+                        required
+                        placeholder="Off-brand angle"
+                        className={inputClass}
+                      />
                     </Field>
                   </ActionForm>
                 </>
               ) : (
                 <p className="text-xs text-muted">
-                  Current status is <strong>{asset.status}</strong>. Editing the spec above opens a new version in review.
+                  Current status is <strong>{asset.status}</strong>. Editing the spec above opens a
+                  new version in review.
                 </p>
               )}
             </div>
@@ -174,7 +192,10 @@ export default async function AssetDetailPage({
           )}
         </Card>
 
-        <Card title="Automated QA (Advisory)" description="Deterministic checks against format profiles, contrast, claims, and facts.">
+        <Card
+          title="Automated QA (Advisory)"
+          description="Deterministic checks against format profiles, contrast, claims, and facts."
+        >
           {asset.qaReport ? (
             <div className="space-y-2 text-xs">
               <div className="flex items-center gap-2">
@@ -196,9 +217,14 @@ export default async function AssetDetailPage({
               ) : (
                 <ul className="space-y-1.5">
                   {asset.qaReport.issues.map((issue, idx) => (
-                    <li key={`${issue.code}-${idx}`} className="rounded-[4px] border border-border p-2">
-                      <span className="font-mono font-semibold uppercase text-fg">{issue.severity}</span>:{' '}
-                      <span className="text-muted">{issue.message}</span>
+                    <li
+                      key={`${issue.code}-${idx}`}
+                      className="rounded-[4px] border border-border p-2"
+                    >
+                      <span className="font-mono font-semibold uppercase text-fg">
+                        {issue.severity}
+                      </span>
+                      : <span className="text-muted">{issue.message}</span>
                     </li>
                   ))}
                 </ul>
@@ -209,7 +235,10 @@ export default async function AssetDetailPage({
           )}
         </Card>
 
-        <Card title="Per-Platform Downloads & History" description="Download individual platform packages or inspect review history.">
+        <Card
+          title="Per-Platform Downloads & History"
+          description="Download individual platform packages or inspect review history."
+        >
           <div className="space-y-3 text-xs">
             {canExport ? (
               <div className="flex flex-wrap gap-2">
@@ -228,7 +257,8 @@ export default async function AssetDetailPage({
             <div className="border-t border-border pt-2">
               <div className="mb-1 font-semibold text-fg">AI Disclosure</div>
               <p className="text-muted">
-                Platform label recommendation: <strong>{asset.aiDisclosure.recommendedPlatformLabel}</strong>
+                Platform label recommendation:{' '}
+                <strong>{asset.aiDisclosure.recommendedPlatformLabel}</strong>
               </p>
             </div>
 

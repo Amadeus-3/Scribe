@@ -1,0 +1,499 @@
+import { Buffer } from 'node:buffer';
+import { Prisma, RevisionAuthorType, type PrismaClient } from '@prisma/client';
+import { generateGeminiImage } from '../ai/gemini-image';
+import { recordAudit } from '../audit/audit-log';
+import { authorize, type Actor } from '../auth/authorize';
+import { auditActorFields } from '../auth/system-actor';
+import { getOrDefaultBrandKitSnapshot } from '../brand/brand-kit-service';
+import type { BrandKitSnapshot } from '../brand/schemas';
+import { collectBrandFacts, generateCampaignBriefWithLlm } from '../campaign/brief-generator';
+import { CampaignBriefSchema, type CampaignBrief } from '../campaign/schemas';
+import {
+  assertWithinBudget,
+  computeImageCostUsd,
+  computeTextCostUsd,
+  recordUsage,
+} from '../cost/usage';
+import { getSettings, type Settings } from '../domain/settings';
+import { uploadMediaFile } from '../media/media-service';
+import type { MediaStorage } from '../media/storage';
+import { logger } from '../observability/logger';
+import { assertAssetInScope, assertCampaignInScope, type TenantScope } from '../tenancy/scope';
+import { transitionAsset } from './asset-transitions';
+import { buildImagePoolPrompt } from './image-pool';
+import { generateAssetSpecWithLlm, type GenerateAssetSpecInput } from './spec-generator';
+import {
+  AiDisclosureSchema,
+  templateIdForPost,
+  type AnyAssetSpec,
+  type CarouselSpec,
+  type PostSpec,
+  type ReelSpec,
+} from './specs';
+
+/** Tag on generated pictures, so later assets of the brand can reuse them. */
+const IMAGE_POOL_TAG = 'image-pool';
+const MAX_POOL_IMAGES = 20;
+
+export interface ContentProviders {
+  openRouterApiKey: string;
+  /** Without it, assets use the brand's own pictures or a text design. */
+  geminiApiKey?: string;
+  textFetchFn?: GenerateAssetSpecInput['fetchFn'];
+  imageFetchFn?: Parameters<typeof generateGeminiImage>[0]['fetchFn'];
+}
+
+/**
+ * Write the shared brief of a campaign that has none. A brief a person already
+ * wrote or edited is never replaced.
+ */
+export async function ensureCampaignBrief(
+  db: PrismaClient,
+  actor: Actor,
+  campaignId: string,
+  providers: ContentProviders,
+  scope?: TenantScope,
+): Promise<{ written: boolean }> {
+  const scoped = await assertCampaignInScope(db, campaignId, scope);
+  authorize(actor, 'campaign.update', {
+    organizationId: scoped.organizationId,
+    brandId: scoped.brandId,
+  });
+  const campaign = await db.campaign.findUniqueOrThrow({
+    where: { id: campaignId },
+    include: { brand: true },
+  });
+  if (campaign.brief) return { written: false };
+
+  const [settings, brandKit] = await Promise.all([
+    getSettings(db, scoped.organizationId),
+    getOrDefaultBrandKitSnapshot(db, actor, campaign.brandId, scope),
+  ]);
+  const model = settings.models.brief;
+  const spendScope = {
+    organizationId: scoped.organizationId,
+    brandId: campaign.brandId,
+    campaignId: campaign.id,
+  };
+
+  const brief = await generateCampaignBriefWithLlm({
+    topic: campaign.title,
+    notes: campaign.notes ?? undefined,
+    language: firstPlanLanguage(campaign.plan) ?? campaign.brand.languages[0] ?? 'en',
+    brandName: campaign.brand.name,
+    brandKit,
+    openRouterApiKey: providers.openRouterApiKey,
+    model,
+    fetchFn: providers.textFetchFn,
+    beforeCall: () => assertWithinBudget(db, spendScope),
+    onUsage: (usage) =>
+      recordUsage(db, {
+        ...spendScope,
+        provider: 'openrouter',
+        model,
+        purpose: 'campaign_brief',
+        usage,
+        costUsd: computeTextCostUsd(settings.pricing, model, usage),
+      }),
+  });
+
+  return db.$transaction(async (tx) => {
+    // Conditional on the brief still being empty: someone may have saved one by
+    // hand while the model was writing.
+    const saved = await tx.campaign.updateMany({
+      where: { id: campaign.id, brief: { equals: Prisma.AnyNull } },
+      data: { brief: brief as Prisma.InputJsonValue, status: 'BRIEFING' },
+    });
+    if (saved.count === 0) return { written: false };
+    await recordAudit(tx, {
+      ...auditActorFields(actor),
+      action: 'campaign.briefGenerated',
+      entityType: 'Campaign',
+      entityId: campaign.id,
+      organizationId: scoped.organizationId,
+      brandId: campaign.brandId,
+      metadata: { model, keyPoints: brief.keyPoints.length },
+    });
+    return { written: true };
+  });
+}
+
+function firstPlanLanguage(plan: Prisma.JsonValue): string | undefined {
+  if (!Array.isArray(plan)) return undefined;
+  const first = plan[0];
+  if (typeof first !== 'object' || first === null || Array.isArray(first)) return undefined;
+  return typeof first.language === 'string' ? first.language : undefined;
+}
+
+export type GenerateAssetContentResult =
+  | { status: 'generated'; version: number }
+  /** The asset moved on (edited, archived, already generated): nothing was saved. */
+  | { status: 'skipped'; reason: string };
+
+/**
+ * Write one asset's content with AI and hand it to rendering.
+ *
+ * Runs from the worker. It can only ever move an asset towards review; approval
+ * stays a human action (see asset-transitions.ts).
+ */
+export async function generateAssetContent(
+  db: PrismaClient,
+  storage: MediaStorage,
+  actor: Actor,
+  assetId: string,
+  providers: ContentProviders,
+  scope?: TenantScope,
+): Promise<GenerateAssetContentResult> {
+  const scoped = await assertAssetInScope(db, assetId, scope);
+  const resource = { organizationId: scoped.organizationId, brandId: scoped.brandId };
+  authorize(actor, 'asset.edit', resource);
+
+  let asset = await db.mediaAsset.findUniqueOrThrow({ where: { id: assetId } });
+  if (asset.status === 'QUEUED') {
+    asset = await transitionAsset(db, asset, 'GENERATING', actor, {
+      action: 'asset.generate.start',
+      organizationId: scoped.organizationId,
+      renderError: null,
+    });
+  } else if (asset.status !== 'GENERATING') {
+    return { status: 'skipped', reason: `status_${asset.status.toLowerCase()}` };
+  }
+
+  const [brand, settings, brandKit, context, images, feedback] = await Promise.all([
+    db.brand.findUniqueOrThrow({ where: { id: asset.brandId } }),
+    getSettings(db, scoped.organizationId),
+    getOrDefaultBrandKitSnapshot(db, actor, asset.brandId, scope),
+    loadCampaignContext(db, asset),
+    listPoolImages(db, asset.brandId),
+    db.assetReview.findFirst({
+      where: { assetId, decision: { in: ['CHANGES_REQUESTED', 'REJECTED'] } },
+      orderBy: { createdAt: 'desc' },
+    }),
+  ]);
+
+  const model = settings.models.draft;
+  const spendScope = {
+    ...resource,
+    campaignId: asset.campaignId,
+    assetId: asset.id,
+  };
+  const generated = await generateAssetSpecWithLlm({
+    kind: asset.kind,
+    title: asset.title,
+    language: asset.language,
+    formatProfiles: asset.formatProfiles,
+    brandKit,
+    brandName: brand.name,
+    briefSummary: context.brief ? describeBrief(context.brief) : `Topic: ${asset.title}`,
+    focus: context.focus,
+    facts: context.brief?.facts ?? collectBrandFacts(brandKit),
+    doNotSay: context.brief?.doNotSay,
+    imagePoolIds: images,
+    canGenerateImage: Boolean(providers.geminiApiKey) && supportsImage(asset.kind),
+    referenceText: context.referenceText,
+    revision:
+      feedback?.reason && feedback.version === asset.currentVersion
+        ? { previousSpec: asset.spec, feedback: feedback.reason }
+        : undefined,
+    openRouterApiKey: providers.openRouterApiKey,
+    model,
+    fetchFn: providers.textFetchFn,
+    beforeCall: () => assertWithinBudget(db, spendScope),
+    onUsage: (usage) =>
+      recordUsage(db, {
+        ...spendScope,
+        provider: 'openrouter',
+        model,
+        purpose: 'asset_spec',
+        usage,
+        costUsd: computeTextCostUsd(settings.pricing, model, usage),
+      }),
+  });
+
+  let spec = dropUnknownImages(generated.spec, new Set(images.map((image) => image.id)));
+  let imageGenerated = false;
+  if (generated.imagePrompt && providers.geminiApiKey && supportsImage(asset.kind)) {
+    // A missing picture is visible and recoverable in review; losing the whole
+    // asset over it would not be.
+    try {
+      const mediaFileId = await generatePoolImage(db, storage, actor, {
+        prompt: generated.imagePrompt,
+        aspectRatio: asset.aspectRatio,
+        brandKit,
+        settings,
+        spendScope,
+        providers: { ...providers, geminiApiKey: providers.geminiApiKey },
+        scope,
+      });
+      spec = withImage(spec, asset.kind, mediaFileId);
+      imageGenerated = true;
+    } catch (err) {
+      logger.warn(
+        { assetId, error: err instanceof Error ? err.message : 'unknown' },
+        'asset image generation failed; continuing without a new image',
+      );
+    }
+  }
+
+  const templateId = asset.kind === 'POST' ? templateIdForPost(spec as PostSpec) : asset.templateId;
+  const nextVersion = asset.currentVersion + 1;
+
+  return db.$transaction(async (tx) => {
+    const saved = await tx.mediaAsset.updateMany({
+      // A person may have edited or archived the asset while the model was
+      // writing. Their version wins.
+      where: { id: assetId, status: 'GENERATING', currentVersion: asset.currentVersion },
+      data: {
+        spec: spec as unknown as Prisma.InputJsonValue,
+        copy: generated.copy as Prisma.InputJsonValue,
+        templateId,
+        currentVersion: nextVersion,
+        renderError: null,
+        aiDisclosure: AiDisclosureSchema.parse({
+          textGenerated: true,
+          imagesGenerated: imageGenerated,
+          recommendedPlatformLabel: imageGenerated ? 'made_with_ai' : 'ai_assisted',
+        }) as Prisma.InputJsonValue,
+      },
+    });
+    if (saved.count === 0) return { status: 'skipped', reason: 'changed_while_generating' };
+
+    await tx.assetRevision.create({
+      data: {
+        assetId,
+        version: nextVersion,
+        spec: spec as unknown as Prisma.InputJsonValue,
+        copy: generated.copy as Prisma.InputJsonValue,
+        templateId,
+        authorType: RevisionAuthorType.AI,
+        editedById: actor.id,
+        note: 'Written by AI',
+      },
+    });
+    await recordAudit(tx, {
+      ...auditActorFields(actor),
+      action: 'asset.generated',
+      entityType: 'MediaAsset',
+      entityId: assetId,
+      ...resource,
+      metadata: { version: nextVersion, model, attempts: generated.attempts, imageGenerated },
+    });
+    await transitionAsset(tx, { ...asset, status: 'GENERATING' }, 'RENDERING', actor, {
+      action: 'asset.render.start',
+      organizationId: scoped.organizationId,
+      metadata: { version: nextVersion },
+    });
+    return { status: 'generated', version: nextVersion };
+  });
+}
+
+/** Record why a run stopped, unless the asset has already moved on. */
+export async function markAssetFailed(
+  db: PrismaClient,
+  actor: Actor,
+  assetId: string,
+  message: string,
+  scope?: TenantScope,
+): Promise<void> {
+  const scoped = await assertAssetInScope(db, assetId, scope);
+  const asset = await db.mediaAsset.findUniqueOrThrow({ where: { id: assetId } });
+  const to =
+    asset.status === 'GENERATING'
+      ? 'GENERATION_FAILED'
+      : asset.status === 'RENDERING'
+        ? 'RENDER_FAILED'
+        : null;
+  if (!to) return;
+  await transitionAsset(db, asset, to, actor, {
+    action: to === 'GENERATION_FAILED' ? 'asset.generate.failed' : 'asset.render.failed',
+    organizationId: scoped.organizationId,
+    renderError: message.slice(0, 500),
+  });
+}
+
+function supportsImage(kind: string): boolean {
+  // Only these templates have a picture slot.
+  return kind === 'POST' || kind === 'CAROUSEL' || kind === 'REEL';
+}
+
+function describeBrief(brief: CampaignBrief): string {
+  return [
+    `Topic: ${brief.topic}`,
+    `Angle: ${brief.angle}`,
+    `Audience: ${brief.audience}`,
+    `Core message: ${brief.coreMessage}`,
+    `Key points:\n${brief.keyPoints.map((point) => `- ${point}`).join('\n')}`,
+    `Call to action: ${brief.cta.text}${brief.cta.url ? ` (${brief.cta.url})` : ''}`,
+  ].join('\n');
+}
+
+async function loadCampaignContext(
+  db: PrismaClient,
+  asset: { id: string; campaignId: string | null },
+): Promise<{ brief: CampaignBrief | null; focus?: string; referenceText?: string }> {
+  if (!asset.campaignId) return { brief: null };
+  const campaign = await db.campaign.findUniqueOrThrow({
+    where: { id: asset.campaignId },
+    select: {
+      brief: true,
+      sourceArticleId: true,
+      assets: { select: { id: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
+    },
+  });
+  const brief = campaign.brief ? CampaignBriefSchema.parse(campaign.brief) : null;
+
+  // Siblings share one brief, so without this three posts come out near-identical.
+  const position = campaign.assets.findIndex((sibling) => sibling.id === asset.id);
+  const focus =
+    brief && campaign.assets.length > 1 && position >= 0
+      ? brief.keyPoints[position % brief.keyPoints.length]
+      : undefined;
+
+  const article = campaign.sourceArticleId
+    ? await db.article.findUnique({
+        where: { id: campaign.sourceArticleId },
+        select: { contentMarkdown: true },
+      })
+    : null;
+
+  return { brief, focus, referenceText: article?.contentMarkdown ?? undefined };
+}
+
+/** Pictures an asset may use: the client's own uploads and earlier generated ones. */
+async function listPoolImages(
+  db: PrismaClient,
+  brandId: string,
+): Promise<Array<{ id: string; description: string }>> {
+  const rows = await db.mediaFile.findMany({
+    where: {
+      brandId,
+      mimeType: { in: ['image/png', 'image/jpeg', 'image/webp'] },
+      // Undescribed files are left out: the model would be choosing blind.
+      description: { not: null },
+      OR: [
+        { source: { in: ['UPLOAD', 'LIBRARY'] } },
+        { source: 'GENERATED', tags: { has: IMAGE_POOL_TAG } },
+      ],
+      NOT: { tags: { hasSome: ['logo', 'logo-raster'] } },
+    },
+    orderBy: { createdAt: 'desc' },
+    take: MAX_POOL_IMAGES,
+    select: { id: true, description: true },
+  });
+  return rows.flatMap((row) =>
+    row.description?.trim()
+      ? [{ id: row.id, description: row.description.trim().slice(0, 160) }]
+      : [],
+  );
+}
+
+async function generatePoolImage(
+  db: PrismaClient,
+  storage: MediaStorage,
+  actor: Actor,
+  args: {
+    prompt: string;
+    aspectRatio: string;
+    brandKit: BrandKitSnapshot;
+    settings: Settings;
+    spendScope: {
+      organizationId: string;
+      brandId: string;
+      campaignId: string | null;
+      assetId: string;
+    };
+    providers: ContentProviders & { geminiApiKey: string };
+    scope?: TenantScope;
+  },
+): Promise<string> {
+  const { settings, spendScope } = args;
+  const model = settings.imageGeneration.model;
+  const prompt = `${buildImagePoolPrompt(args.prompt, args.brandKit)}. Composition for a ${args.aspectRatio} frame.`;
+
+  await assertWithinBudget(db, spendScope);
+  const result = await generateGeminiImage({
+    apiKey: args.providers.geminiApiKey,
+    model,
+    prompt,
+    fetchFn: args.providers.imageFetchFn,
+  });
+  const costUsd = computeImageCostUsd(settings.image_pricing, model, result.images.length);
+  await recordUsage(db, {
+    ...spendScope,
+    provider: 'gemini',
+    model,
+    purpose: 'asset_image',
+    unit: 'image',
+    quantity: result.images.length,
+    usage: result.usage,
+    costUsd,
+  });
+
+  const image = result.images[0];
+  if (!image) throw new Error('Gemini returned no image.');
+  const { file } = await uploadMediaFile(
+    db,
+    storage,
+    actor,
+    {
+      brandId: spendScope.brandId,
+      bytes: Buffer.from(image.dataBase64, 'base64'),
+      source: 'GENERATED',
+      tags: [IMAGE_POOL_TAG],
+      description: args.prompt.slice(0, 500),
+      provenance: { provider: 'gemini', model, prompt, costUsd },
+      allowedMimes: ['image/png', 'image/jpeg', 'image/webp'],
+    },
+    args.scope,
+  );
+  return file.id;
+}
+
+/** Remove image ids the model made up: they would fail the render. */
+function dropUnknownImages(spec: AnyAssetSpec, known: ReadonlySet<string>): AnyAssetSpec {
+  const clean = <T extends object>(item: T): T => {
+    const imageId = 'imageId' in item ? item.imageId : undefined;
+    return typeof imageId === 'string' && !known.has(imageId)
+      ? { ...item, imageId: undefined }
+      : item;
+  };
+  if ('scenes' in spec) return { ...spec, scenes: spec.scenes.map(clean) };
+  if ('frames' in spec) return { ...spec, frames: spec.frames.map(clean) };
+  if ('slides' in spec) {
+    return { ...spec, slides: (spec.slides as object[]).map(clean) } as AnyAssetSpec;
+  }
+  return clean(spec);
+}
+
+/** Put a freshly generated picture where this kind of asset shows one. */
+function withImage(spec: AnyAssetSpec, kind: string, mediaFileId: string): AnyAssetSpec {
+  if (kind === 'POST') {
+    const post = spec as PostSpec;
+    return {
+      ...post,
+      layout: 'photo_headline',
+      headline: post.headline ?? post.quote,
+      imageId: mediaFileId,
+    };
+  }
+  if (kind === 'CAROUSEL') {
+    const carousel = spec as CarouselSpec;
+    return {
+      ...carousel,
+      slides: carousel.slides.map((slide, index) =>
+        index === 0 && slide.layout === 'hook' ? { ...slide, imageId: mediaFileId } : slide,
+      ),
+    };
+  }
+  const reel = spec as ReelSpec;
+  const target = Math.max(
+    0,
+    reel.scenes.findIndex((scene) => scene.kind === 'image'),
+  );
+  return {
+    ...reel,
+    scenes: reel.scenes.map((scene, index) =>
+      index === target ? { ...scene, imageId: mediaFileId } : scene,
+    ),
+  };
+}

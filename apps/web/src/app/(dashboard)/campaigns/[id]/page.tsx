@@ -14,16 +14,10 @@ import {
   inputClass,
 } from '@/components/ui';
 import { ActionForm } from '@/components/action-form';
-import {
-  fanOutCampaignAssetsAction,
-  saveCampaignBriefAction,
-} from '@/server/actions';
+import { AutoRefresh } from '@/components/auto-refresh';
+import { fanOutCampaignAssetsAction, saveCampaignBriefAction } from '@/server/actions';
 
-export default async function CampaignDetailPage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
+export default async function CampaignDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const actor = await requireActor();
   const { scope } = await getActiveBrandContext(actor);
@@ -40,8 +34,14 @@ export default async function CampaignDetailPage({
     byKind.set(asset.kind, existing);
   }
 
+  const unfinished = campaign.assets.some((a) =>
+    ['QUEUED', 'GENERATING', 'RENDERING'].includes(a.status),
+  );
+  const writingBrief = !campaign.brief && !campaign.lastError;
+
   return (
     <div className="space-y-6">
+      {unfinished || writingBrief ? <AutoRefresh /> : null}
       <PageHeader
         title={campaign.title}
         description={`Source: ${campaign.source} · ${approvedCount}/${campaign.assets.length} approved · Cost $${campaign.costUsd.toFixed(4)}`}
@@ -63,13 +63,27 @@ export default async function CampaignDetailPage({
         }
       />
 
+      {campaign.lastError ? (
+        <p
+          role="alert"
+          className="rounded-[4px] border border-danger bg-danger/8 px-3 py-2 text-[13px] text-fg"
+        >
+          {campaign.lastError}
+        </p>
+      ) : null}
+
       <div className="grid gap-4 lg:grid-cols-[380px_1fr]">
         <Card
           title="Shared Campaign Brief"
           description="All formats read from this brief. Each asset still requires individual human approval."
         >
           {canEdit ? (
-            <div className="space-y-4">
+            <div className="space-y-4" key={campaign.brief ? 'written' : 'empty'}>
+              {writingBrief ? (
+                <p role="status" className="text-xs text-muted">
+                  Scribe is writing this brief. You can also write it yourself.
+                </p>
+              ) : null}
               <ActionForm
                 action={saveCampaignBriefAction.bind(null, campaign.id)}
                 submitLabel="Save brief"
@@ -132,11 +146,12 @@ export default async function CampaignDetailPage({
               <div className="border-t border-border pt-3">
                 <ActionForm
                   action={fanOutCampaignAssetsAction.bind(null, campaign.id)}
-                  submitLabel="Fan out planned assets"
+                  submitLabel="Create missing assets"
                   submitVariant="secondary"
                 >
                   <p className="text-xs text-muted">
-                    Creates queued assets for every entry in the campaign plan.
+                    Creates and writes whatever the plan still needs. Assets you already have stay
+                    as they are.
                   </p>
                 </ActionForm>
               </div>
@@ -154,15 +169,20 @@ export default async function CampaignDetailPage({
             {campaign.assets.length === 0 ? (
               <EmptyState
                 title="No assets generated yet"
-                description="Use 'Fan out planned assets' on the left to spawn posts, carousels, stories, decks, or reels."
+                description="They appear here as Scribe writes them."
               />
             ) : (
-              <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+              <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
                 {[...byKind.entries()].map(([kind, items]) => (
-                  <div key={kind} className="space-y-2 rounded-[4px] border border-border bg-bg p-3">
-                    <div className="flex items-center justify-between">
+                  <div
+                    key={kind}
+                    className="space-y-2 rounded-[4px] border border-border bg-bg p-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1">
                       <Badge tone="default">{kind}</Badge>
-                      <span className="font-mono text-[11px] text-muted">{items.length} item(s)</span>
+                      <span className="font-mono text-[11px] text-muted">
+                        {items.length} item(s)
+                      </span>
                     </div>
                     <ul className="space-y-2">
                       {items.map((item) => (
@@ -171,7 +191,7 @@ export default async function CampaignDetailPage({
                           className="rounded-[4px] border border-border bg-panel p-2.5 text-xs"
                         >
                           <div className="font-medium text-fg">{item.title}</div>
-                          <div className="mt-1 flex items-center justify-between gap-2">
+                          <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
                             <StatusBadge status={item.status} />
                             <Link
                               href={`/assets/${item.id}`}
@@ -193,8 +213,14 @@ export default async function CampaignDetailPage({
             <Card title="Linked Articles">
               <ul className="space-y-2 text-xs">
                 {campaign.articles.map((art) => (
-                  <li key={art.id} className="flex items-center justify-between border-b border-border/60 py-1.5 last:border-0">
-                    <Link href={`/articles/${art.id}`} className="font-medium text-fg hover:text-accent">
+                  <li
+                    key={art.id}
+                    className="flex items-center justify-between border-b border-border/60 py-1.5 last:border-0"
+                  >
+                    <Link
+                      href={`/articles/${art.id}`}
+                      className="font-medium text-fg hover:text-accent"
+                    >
                       {art.title ?? 'Untitled article'}
                     </Link>
                     <StatusBadge status={art.status} />

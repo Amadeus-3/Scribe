@@ -4,6 +4,7 @@ import Link from 'next/link';
 import {
   prisma,
   getGeminiCredentialSummary,
+  getVoiceCredentialSummary,
   getEmailConfigSummary,
   getGscCredentialSummary,
   getOpenRouterCredentialSummary,
@@ -19,6 +20,7 @@ import { ActionForm } from '@/components/action-form';
 import { InlineActionForm } from '@/components/inline-action-form';
 import {
   updateSettingsAction,
+  saveVoiceSettingsAction,
   setGeminiApiKeyAction,
   setOpenRouterApiKeyAction,
   setGscServiceAccountAction,
@@ -47,6 +49,8 @@ export default async function SettingsPage({
   const settings = await getSettingsForActor(prisma, actor);
   const openRouterCredential = await getOpenRouterCredentialSummary(prisma, actor);
   const geminiCredential = await getGeminiCredentialSummary(prisma, actor);
+  const elevenLabsCredential = await getVoiceCredentialSummary(prisma, actor, 'elevenlabs');
+  const openAiCredential = await getVoiceCredentialSummary(prisma, actor, 'openai');
   const gscCredential = await getGscCredentialSummary(prisma, actor);
   const emailConfig = await getEmailConfigSummary(prisma, actor);
   const mcpTokens = await listUserMcpTokens(prisma, actor);
@@ -571,7 +575,7 @@ export default async function SettingsPage({
 
           <Card
             title="Gemini API key"
-            description="Stored encrypted and used for article image generation."
+            description="Stored encrypted and used for article and social images."
           >
             <div className="grid gap-2 text-sm">
               <div className="flex items-center justify-between gap-2">
@@ -601,6 +605,65 @@ export default async function SettingsPage({
                     name="geminiApiKey"
                     type="password"
                     required
+                    className={inputClass}
+                    autoComplete="off"
+                  />
+                </Field>
+              </ActionForm>
+            ) : null}
+          </Card>
+
+          <Card
+            title="Reel voice-over"
+            description="Without a provider, reels are made with captions and no voice."
+          >
+            <div className="grid gap-2 text-sm">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted">ElevenLabs key</span>
+                <Badge tone={elevenLabsCredential.configured ? 'ok' : 'muted'}>
+                  {elevenLabsCredential.configured ? 'configured' : 'not set'}
+                </Badge>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted">OpenAI key</span>
+                <Badge tone={openAiCredential.configured ? 'ok' : 'muted'}>
+                  {openAiCredential.configured ? 'configured' : 'not set'}
+                </Badge>
+              </div>
+            </div>
+            {canEdit ? (
+              <ActionForm
+                action={saveVoiceSettingsAction}
+                submitLabel="Save voice"
+                className="mt-3 border-t border-border pt-3"
+              >
+                <Field label="Provider" name="ttsProvider">
+                  <select
+                    id="ttsProvider"
+                    name="ttsProvider"
+                    defaultValue={settings.tts_provider}
+                    className={inputClass}
+                  >
+                    <option value="mock">No voice (captions only)</option>
+                    <option value="elevenlabs">ElevenLabs</option>
+                    <option value="openai">OpenAI</option>
+                  </select>
+                </Field>
+                <Field label="Voice ID (empty for the default voice)" name="ttsVoice">
+                  <input
+                    id="ttsVoice"
+                    name="ttsVoice"
+                    defaultValue={
+                      settings.tts_default_voice === 'default' ? '' : settings.tts_default_voice
+                    }
+                    className={inputClass}
+                  />
+                </Field>
+                <Field label="API key (empty keeps the saved one)" name="voiceApiKey">
+                  <input
+                    id="voiceApiKey"
+                    name="voiceApiKey"
+                    type="password"
                     className={inputClass}
                     autoComplete="off"
                   />

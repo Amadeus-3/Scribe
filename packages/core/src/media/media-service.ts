@@ -215,6 +215,78 @@ export async function uploadMediaFile(
   });
 }
 
+const RENDERED_EXTENSIONS = {
+  'image/png': 'png',
+  'application/pdf': 'pdf',
+  'video/mp4': 'mp4',
+  'application/x-subrip': 'srt',
+  'text/vtt': 'vtt',
+} as const;
+export type RenderedMimeType = keyof typeof RENDERED_EXTENSIONS;
+
+/**
+ * Store a file our own renderer produced. Unlike an upload it is not sniffed or
+ * re-encoded: the bytes never came from outside, and subtitles have no magic
+ * number to sniff. Never route user or web content through here.
+ */
+export async function storeRenderedMediaFile(
+  db: PrismaClient,
+  storage: MediaStorage,
+  actor: Actor,
+  input: {
+    brandId: string;
+    bytes: Buffer;
+    mimeType: RenderedMimeType;
+    width: number | null;
+    height: number | null;
+    durationMs: number | null;
+    provenance: MediaProvenance;
+  },
+  scope?: TenantScope,
+): Promise<MediaFileDTO> {
+  const brand = await assertBrandInScope(db, input.brandId, scope);
+  authorize(actor, 'media.upload', { organizationId: brand.organizationId, brandId: brand.id });
+
+  const sha256 = createHash('sha256').update(input.bytes).digest('hex');
+  const storageKey = buildMediaStorageKey({
+    organizationId: brand.organizationId,
+    brandId: brand.id,
+    sha256,
+    ext: RENDERED_EXTENSIONS[input.mimeType],
+  });
+  await storage.put({ key: storageKey, body: input.bytes, contentType: input.mimeType });
+
+  return db.$transaction(async (tx) => {
+    const existing = await tx.mediaFile.findUnique({ where: { storageKey } });
+    if (existing) return toMediaFileDTO(existing);
+    const file = await tx.mediaFile.create({
+      data: {
+        organizationId: brand.organizationId,
+        brandId: brand.id,
+        storageKey,
+        mimeType: input.mimeType,
+        bytes: input.bytes.byteLength,
+        sha256,
+        width: input.width,
+        height: input.height,
+        durationMs: input.durationMs,
+        source: 'RENDERED',
+        provenance: MediaProvenanceSchema.parse(input.provenance) as Prisma.InputJsonValue,
+      },
+    });
+    await recordAudit(tx, {
+      ...auditActorFields(actor),
+      action: 'media.rendered',
+      entityType: 'MediaFile',
+      entityId: file.id,
+      organizationId: brand.organizationId,
+      brandId: brand.id,
+      metadata: { mimeType: file.mimeType, bytes: file.bytes },
+    });
+    return toMediaFileDTO(file);
+  });
+}
+
 export async function listBrandMediaFiles(
   db: PrismaClient,
   actor: Actor,
@@ -380,7 +452,10 @@ export async function backfillArticleImagesToStorage(
       brandId: article.site.brandId,
       bytes: raw,
       source: 'GENERATED',
-      provenance: { prompt: article.imagePrompt ?? undefined, migratedFrom: 'Article.imageDataBase64' },
+      provenance: {
+        prompt: article.imagePrompt ?? undefined,
+        migratedFrom: 'Article.imageDataBase64',
+      },
       tags: ['article-hero'],
     });
     const roundTrip = await storage.get(file.storageKey);

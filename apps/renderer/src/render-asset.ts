@@ -1,0 +1,231 @@
+import { Buffer } from 'node:buffer';
+import {
+  AssetRenderRequestedDataSchema,
+  SYSTEM_ACTOR,
+  buildReelTimeline,
+  computeRenderHash,
+  formatSrt,
+  formatVtt,
+  getMediaFileBytes,
+  loadRenderContext,
+  saveRenderedOutputs,
+  type AssetRenderedData,
+  type AssetRenderRequestedData,
+  type MediaStorage,
+  type PrismaClient,
+  type ReelSpec,
+  type RenderContext,
+  type RenderedFile,
+  type RenderedOutputInput,
+  type Renderer,
+} from '@scribe/core';
+import { buildReelFrames, buildStillFrames } from './frames';
+import { loadBrandFontCss } from './fonts';
+import { encodeReelVideo, type ReelEncoder } from './reel-video';
+
+export interface RenderDeps {
+  db: PrismaClient;
+  storage: MediaStorage;
+  renderer: Renderer;
+  loadFontCss?: typeof loadBrandFontCss;
+  encodeVideo?: ReelEncoder;
+}
+
+type RenderedOutputFile = AssetRenderedData['files'][number];
+
+function toOutput(file: RenderedFile): RenderedOutputInput {
+  if (file.mimeType !== 'image/png' && file.mimeType !== 'application/pdf') {
+    throw new Error(`Unexpected rendered file type ${file.mimeType}.`);
+  }
+  return { ...file, mimeType: file.mimeType };
+}
+
+async function renderStillAsset(
+  context: RenderContext,
+  fontCss: string,
+  renderer: Renderer,
+): Promise<{ outputs: RenderedOutputInput[]; files: RenderedOutputFile[] }> {
+  const { asset } = context;
+  const frames = buildStillFrames(context, fontCss);
+  const rendered = await renderer.renderStills({
+    assetId: asset.id,
+    version: asset.currentVersion,
+    frames,
+    producePdf: asset.kind === 'CAROUSEL' || asset.kind === 'SLIDES',
+    pdfTitle: asset.title,
+  });
+  return {
+    outputs: rendered.map(toOutput),
+    files: rendered.map((file) => ({
+      role: file.role,
+      bytes: file.bytes.byteLength,
+      width: file.width,
+      height: file.height,
+      ...(file.role === 'pdf' ? { pages: frames.length } : {}),
+    })),
+  };
+}
+
+async function renderReelAsset(
+  context: RenderContext,
+  fontCss: string,
+  payload: AssetRenderRequestedData,
+  deps: RenderDeps,
+): Promise<{ outputs: RenderedOutputInput[]; files: RenderedOutputFile[] }> {
+  const { asset } = context;
+  const spec = asset.spec as ReelSpec;
+  const scope = { organizationId: payload.organizationId, brandId: payload.brandId };
+  const tracks = new Map((payload.voiceover ?? []).map((track) => [track.sceneIndex, track]));
+  const audios = await Promise.all(
+    spec.scenes.map(async (_, index) => {
+      const mediaFileId = tracks.get(index)?.mediaFileId;
+      if (!mediaFileId) return null;
+      return (await getMediaFileBytes(deps.db, deps.storage, SYSTEM_ACTOR, mediaFileId, scope))
+        .body;
+    }),
+  );
+
+  const timeline = buildReelTimeline({
+    spec,
+    formatProfiles: asset.formatProfiles,
+    sceneAudios: spec.scenes.map((scene, index) => {
+      const track = tracks.get(index);
+      return {
+        provider: 'voiceover',
+        voiceId: '',
+        cacheKey: '',
+        mimeType: '',
+        audioBytes: Buffer.alloc(0),
+        durationMs: track?.durationMs ?? Math.round((scene.durationSeconds ?? 4) * 1000),
+        words: track?.words ?? [],
+        nativeTimestamps: false,
+      };
+    }),
+  });
+
+  const frames = buildReelFrames(context, timeline, fontCss);
+  const pictures = await deps.renderer.renderStills({
+    assetId: asset.id,
+    version: asset.currentVersion,
+    frames,
+  });
+  const video = await (deps.encodeVideo ?? encodeReelVideo)({
+    frames: pictures.map((picture, i) => ({
+      png: picture.bytes,
+      durationMs: frames[i]?.durationMs ?? 0,
+    })),
+    scenes: timeline.scenes.map((scene, i) => ({
+      audio: audios[i] ?? null,
+      durationMs: scene.durationMs,
+    })),
+  });
+
+  const renderHash = computeRenderHash({
+    templateId: asset.templateId,
+    brandKitVersion: context.brandKit.version,
+    language: asset.language,
+    aspectRatio: asset.aspectRatio,
+    colorScheme: spec.colorScheme,
+    slotSpec: frames.map((frame) => [frame.renderHash, frame.durationMs]),
+  });
+  const size = { width: timeline.width, height: timeline.height };
+  const cover = pictures[0];
+  const outputs: RenderedOutputInput[] = [
+    {
+      role: 'final_video',
+      index: 0,
+      renderHash,
+      mimeType: 'video/mp4',
+      bytes: video,
+      ...size,
+      durationMs: timeline.totalDurationMs,
+    },
+  ];
+  if (cover) {
+    outputs.push({
+      role: 'cover',
+      index: 0,
+      renderHash,
+      mimeType: 'image/png',
+      bytes: cover.bytes,
+      ...size,
+    });
+  }
+  if (timeline.allWords.length > 0) {
+    outputs.push(
+      {
+        role: 'subtitles_srt',
+        index: 0,
+        renderHash,
+        mimeType: 'application/x-subrip',
+        bytes: Buffer.from(formatSrt(timeline.allWords), 'utf8'),
+      },
+      {
+        role: 'subtitles_vtt',
+        index: 0,
+        renderHash,
+        mimeType: 'text/vtt',
+        bytes: Buffer.from(formatVtt(timeline.allWords), 'utf8'),
+      },
+    );
+  }
+  return {
+    outputs,
+    files: [
+      {
+        role: 'final_video',
+        bytes: video.byteLength,
+        ...size,
+        durationSeconds: Number((timeline.totalDurationMs / 1000).toFixed(1)),
+        hasVoiceover: audios.some((audio) => audio !== null),
+      },
+    ],
+  };
+}
+
+/**
+ * Draw one exact version of an asset and store the files. Returns null when the
+ * asset has moved on since the request, so a stale job never overwrites newer
+ * work.
+ */
+export async function renderAsset(
+  rawData: unknown,
+  deps: RenderDeps,
+): Promise<AssetRenderedData | null> {
+  const payload = AssetRenderRequestedDataSchema.parse(rawData);
+  const startedAt = Date.now();
+  const scope = { organizationId: payload.organizationId, brandId: payload.brandId };
+
+  const context = await loadRenderContext(deps.db, deps.storage, SYSTEM_ACTOR, {
+    assetId: payload.assetId,
+    version: payload.version,
+    scope,
+  });
+  if (!context) return null;
+
+  const fontCss = await (deps.loadFontCss ?? loadBrandFontCss)(
+    context.brandKit.typography,
+    context.asset.language,
+  );
+  const { outputs, files } =
+    context.asset.kind === 'REEL'
+      ? await renderReelAsset(context, fontCss, payload, deps)
+      : await renderStillAsset(context, fontCss, deps.renderer);
+
+  await saveRenderedOutputs(deps.db, deps.storage, SYSTEM_ACTOR, {
+    assetId: payload.assetId,
+    brandId: payload.brandId,
+    version: payload.version,
+    outputs,
+    scope,
+  });
+
+  return {
+    ...scope,
+    assetId: payload.assetId,
+    version: payload.version,
+    outputCount: outputs.length,
+    renderSeconds: Number(((Date.now() - startedAt) / 1000).toFixed(3)),
+    files,
+  };
+}

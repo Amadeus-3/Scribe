@@ -29,6 +29,7 @@ export interface RenderedFileInspection {
   flashEventsPerSecond?: number;
   placementBoxes?: Array<{ top: number; left: number; width: number; height: number }>;
   logoRendered?: boolean;
+  hasVoiceover?: boolean;
 }
 
 export interface EvaluateAssetQaInput {
@@ -47,8 +48,12 @@ function wordCount(text: string): number {
   return text.trim().split(/\s+/).filter(Boolean).length;
 }
 
-function collectSpecTexts(kind: AssetKind, spec: AnyAssetSpec): Array<{ field: string; text: string; factIds: string[]; hasNumericClaim: boolean }> {
-  const out: Array<{ field: string; text: string; factIds: string[]; hasNumericClaim: boolean }> = [];
+function collectSpecTexts(
+  kind: AssetKind,
+  spec: AnyAssetSpec,
+): Array<{ field: string; text: string; factIds: string[]; hasNumericClaim: boolean }> {
+  const out: Array<{ field: string; text: string; factIds: string[]; hasNumericClaim: boolean }> =
+    [];
   const hasNum = (s: string) => /\d/.test(s) || /["“”]/.test(s);
 
   if (kind === 'POST') {
@@ -56,7 +61,12 @@ function collectSpecTexts(kind: AssetKind, spec: AnyAssetSpec): Array<{ field: s
     const text = [s.kicker, s.headline, s.body, s.quote, s.attribution, s.statValue, s.statLabel]
       .filter(Boolean)
       .join(' ');
-    out.push({ field: 'post', text, factIds: s.factIds, hasNumericClaim: hasNum(text) || s.layout === 'stat' });
+    out.push({
+      field: 'post',
+      text,
+      factIds: s.factIds,
+      hasNumericClaim: hasNum(text) || s.layout === 'stat',
+    });
     return out;
   }
 
@@ -96,7 +106,9 @@ function collectSpecTexts(kind: AssetKind, spec: AnyAssetSpec): Array<{ field: s
   if (kind === 'STORY') {
     const s = spec as StorySpec;
     s.frames.forEach((frame, idx) => {
-      const text = [frame.kicker, frame.headline, frame.body, frame.ctaText].filter(Boolean).join(' ');
+      const text = [frame.kicker, frame.headline, frame.body, frame.ctaText]
+        .filter(Boolean)
+        .join(' ');
       out.push({
         field: `frames[${idx}]`,
         text,
@@ -146,10 +158,19 @@ function collectSpecTexts(kind: AssetKind, spec: AnyAssetSpec): Array<{ field: s
 }
 
 export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
-  const issues: Array<{ code: string; severity: 'info' | 'warn' | 'fail'; message: string; field?: string }> = [];
+  const issues: Array<{
+    code: string;
+    severity: 'info' | 'warn' | 'fail';
+    message: string;
+    field?: string;
+  }> = [];
   const textEntries = collectSpecTexts(input.kind, input.spec);
   const allCopyText = Object.values(input.copy)
-    .map((c) => [c.title, c.caption, c.description, c.firstComment, ...(c.hashtags ?? [])].filter(Boolean).join(' '))
+    .map((c) =>
+      [c.title, c.caption, c.description, c.firstComment, ...(c.hashtags ?? [])]
+        .filter(Boolean)
+        .join(' '),
+    )
     .join(' ');
 
   // 1. Text overflow heuristic against template slot capacity
@@ -282,9 +303,15 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
   // 7. Alt text checks (Post, Carousel, Slides)
   if (input.kind === 'POST') {
     const post = input.spec as PostSpec;
-    const hasAlt = post.altText.trim().length > 0 || Object.values(input.copy).some((c) => Boolean(c.altText?.trim()));
+    const hasAlt =
+      post.altText.trim().length > 0 ||
+      Object.values(input.copy).some((c) => Boolean(c.altText?.trim()));
     if (!hasAlt) {
-      issues.push({ code: 'missing_alt_text', severity: 'warn', message: 'Post is missing alt text.' });
+      issues.push({
+        code: 'missing_alt_text',
+        severity: 'warn',
+        message: 'Post is missing alt text.',
+      });
     }
   } else if (input.kind === 'CAROUSEL') {
     const car = input.spec as CarouselSpec;
@@ -328,7 +355,10 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
         message: `${profile.label} caption (${entry.caption.length}) exceeds ${profile.copy.captionMaxChars} characters.`,
       });
     }
-    if (profile.copy.hashtagsMax !== undefined && entry.hashtags.length > profile.copy.hashtagsMax) {
+    if (
+      profile.copy.hashtagsMax !== undefined &&
+      entry.hashtags.length > profile.copy.hashtagsMax
+    ) {
       issues.push({
         code: 'copy_limit_hashtags',
         severity: 'warn',
@@ -361,6 +391,15 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
       });
     }
 
+    if (file.hasVoiceover === false) {
+      issues.push({
+        code: 'silent_reel',
+        severity: 'warn',
+        message:
+          'This reel has no voice-over. Add a voice provider in Settings, then render it again.',
+      });
+    }
+
     if (file.flashEventsPerSecond !== undefined && file.flashEventsPerSecond > 3) {
       issues.push({
         code: 'flashing_wcag',
@@ -385,7 +424,12 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
       });
     }
 
-    if ((input.kind === 'STORY' || input.kind === 'REEL') && file.placementBoxes && file.width && file.height) {
+    if (
+      (input.kind === 'STORY' || input.kind === 'REEL') &&
+      file.placementBoxes &&
+      file.width &&
+      file.height
+    ) {
       for (const box of file.placementBoxes) {
         const rightGap = file.width - (box.left + box.width);
         const bottomGap = file.height - (box.top + box.height);
@@ -418,7 +462,8 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
         }
         if (
           file.durationSeconds !== undefined &&
-          (file.durationSeconds < profile.video.minSeconds || file.durationSeconds > profile.video.maxSeconds)
+          (file.durationSeconds < profile.video.minSeconds ||
+            file.durationSeconds > profile.video.maxSeconds)
         ) {
           issues.push({
             code: 'profile_duration',

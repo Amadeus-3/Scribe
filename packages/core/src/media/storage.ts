@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { createHash, createHmac } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, resolve, sep } from 'node:path';
 
@@ -107,7 +108,11 @@ export class LocalFsMediaStorage implements MediaStorage {
     const filePath = this.resolveSafePath(input.key);
     await mkdir(dirname(filePath), { recursive: true });
     await writeFile(filePath, input.body);
-    await writeFile(`${filePath}.meta.json`, JSON.stringify({ contentType: input.contentType }), 'utf8');
+    await writeFile(
+      `${filePath}.meta.json`,
+      JSON.stringify({ contentType: input.contentType }),
+      'utf8',
+    );
   }
 
   async get(key: string): Promise<MediaStorageObject | null> {
@@ -271,7 +276,9 @@ export class S3MediaStorage implements MediaStorage {
     ].join('\n');
 
     const scope = `${dateStamp}/${this.region}/s3/aws4_request`;
-    const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, sha256Hex(canonicalRequest)].join('\n');
+    const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, sha256Hex(canonicalRequest)].join(
+      '\n',
+    );
     const signature = hmacSha256(this.signingKey(dateStamp), stringToSign).toString('hex');
 
     return {
@@ -387,16 +394,31 @@ export class S3MediaStorage implements MediaStorage {
       'UNSIGNED-PAYLOAD',
     ].join('\n');
 
-    const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, sha256Hex(canonicalRequest)].join('\n');
+    const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, sha256Hex(canonicalRequest)].join(
+      '\n',
+    );
     const signature = hmacSha256(this.signingKey(dateStamp), stringToSign).toString('hex');
 
     return `${url.origin}${canonicalUri}?${canonicalQuery}&X-Amz-Signature=${signature}`;
   }
 }
 
-export function createMediaStorageFromEnv(
-  env: NodeJS.ProcessEnv = process.env,
-): MediaStorage {
+/**
+ * Where local files go when nothing is configured. The web app, worker and
+ * renderer each start in their own folder, so a path relative to the current
+ * directory would give every process its own private storage.
+ */
+function defaultLocalDir(): string {
+  let dir = process.cwd();
+  while (!existsSync(resolve(dir, 'pnpm-workspace.yaml'))) {
+    const parent = dirname(dir);
+    if (parent === dir) return resolve(process.cwd(), '.scribe-media');
+    dir = parent;
+  }
+  return resolve(dir, '.scribe-media');
+}
+
+export function createMediaStorageFromEnv(env: NodeJS.ProcessEnv = process.env): MediaStorage {
   const endpoint = env.S3_ENDPOINT?.trim();
   const bucket = env.S3_BUCKET?.trim();
   const accessKeyId = env.S3_ACCESS_KEY_ID?.trim();
@@ -414,6 +436,6 @@ export function createMediaStorageFromEnv(
     });
   }
 
-  const localDir = env.MEDIA_STORAGE_DIR?.trim() || resolve(process.cwd(), '.scribe-media');
+  const localDir = env.MEDIA_STORAGE_DIR?.trim() || defaultLocalDir();
   return new LocalFsMediaStorage(localDir);
 }

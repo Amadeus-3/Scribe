@@ -54,6 +54,9 @@ services:
       INNGEST_DEV: http://inngest:8288
       # Magic-link email goes to the Mailpit container (overrides .env localhost).
       EMAIL_SERVER: smtp://mailpit:1025
+      MEDIA_STORAGE_DIR: /media
+    volumes:
+      - scribe_media:/media
     ports:
       - '${WEB_PORT:-4000}:4000'
     depends_on:
@@ -94,6 +97,9 @@ services:
       # The review-digest cron sends mail from the worker, so it needs SMTP too
       # (overrides the host-oriented value in .env).
       EMAIL_SERVER: smtp://mailpit:1025
+      MEDIA_STORAGE_DIR: /media
+    volumes:
+      - scribe_media:/media
     ports:
       - '4100:3100'
     depends_on:
@@ -103,6 +109,36 @@ services:
         condition: service_completed_successfully
       mailpit:
         condition: service_started
+    restart: unless-stopped
+
+  # Draws final images and reels: headless Chromium + ffmpeg, so it has its own
+  # image. Shares the media volume with web and worker.
+  renderer:
+    build:
+      context: .
+      dockerfile: apps/renderer/Dockerfile
+    image: scribe-renderer
+    container_name: scribe-renderer
+    # web and worker write to the shared volume as root, so this one must too.
+    user: '0:0'
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      RENDERER_PORT: 3200
+      DATABASE_URL: postgresql://scribe:scribe@postgres:5432/scribe?schema=public
+      DIRECT_URL: postgresql://scribe:scribe@postgres:5432/scribe?schema=public
+      INNGEST_DEV: http://inngest:8288
+      MEDIA_STORAGE_DIR: /media
+    volumes:
+      - scribe_media:/media
+    shm_size: '1gb'
+    ports:
+      - '4200:3200'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   # Local mail catcher for invitations, resets and the digest. Host SMTP :2025 -> container 1025,
@@ -132,6 +168,9 @@ services:
       - dev
       - -u
       - ${INNGEST_DISCOVERY_URL:-http://host.docker.internal:4100/api/inngest}
+      # The renderer serves its own function (final images and reels) on 4200.
+      - -u
+      - ${INNGEST_RENDERER_URL:-http://host.docker.internal:4200/api/inngest}
     # Native on Docker Desktop; this mapping gives Linux the same hostname.
     extra_hosts:
       - 'host.docker.internal:host-gateway'
@@ -140,3 +179,4 @@ services:
 
 volumes:
   scribe_pgdata:
+  scribe_media:

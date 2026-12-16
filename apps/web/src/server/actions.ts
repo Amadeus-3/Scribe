@@ -24,14 +24,13 @@ import {
   createMediaStorageFromEnv,
   uploadMediaFile,
   deleteMediaFile,
-  evaluateAssetQa,
-  transitionAsset,
+  requeueAsset,
   createCampaign,
   saveCampaignBrief,
-  fanOutCampaignAssets,
+  getCampaign,
+  assertCampaignInScope,
   repurposeArticleIntoCampaign,
   defaultTemplateForKind,
-  SYSTEM_ACTOR,
   createSite,
   getSite,
   updateSite,
@@ -107,16 +106,24 @@ import {
   MAX_ARTICLE_IMAGE_BYTES,
   getGeminiApiKeyForImageGeneration,
   getOpenRouterApiKey,
+  SettingsSchema,
+  getVoiceCredentialSummary,
+  setVoiceApiKey,
   setGeminiApiKey,
   setOpenRouterApiKey,
   logger,
   type AssetKind,
   type BrandStatus,
-  type Prisma,
   type SettingKey,
   type UpdateArticleDraftInput,
 } from '@scribe/core';
-import { emitArticleApproved, emitAssetApproved, emitTickRequested } from './publish-events';
+import {
+  emitArticleApproved,
+  emitAssetApproved,
+  emitTickRequested,
+  requestAssetWork,
+  requestCampaignWork,
+} from './publish-events';
 import { requireActor } from '@/lib/session';
 import { BRAND_COOKIE_NAME, getActiveBrandContext } from '@/lib/brand-context';
 import { absoluteUrl, appHost } from '@/lib/app-url';
@@ -1105,6 +1112,33 @@ export async function setGeminiApiKeyAction(
   }
 }
 
+export async function saveVoiceSettingsAction(
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    const provider = SettingsSchema.shape.tts_provider.parse(str(formData.get('ttsProvider')));
+    const apiKey = optStr(formData.get('voiceApiKey'));
+    if (provider !== 'mock') {
+      if (apiKey) await setVoiceApiKey(prisma, actor, provider, apiKey);
+      const { configured } = await getVoiceCredentialSummary(prisma, actor, provider);
+      if (!configured) return { ok: false, error: 'Paste an API key for this provider.' };
+    }
+    await updateSetting(prisma, actor, 'tts_provider', provider);
+    await updateSetting(
+      prisma,
+      actor,
+      'tts_default_voice',
+      optStr(formData.get('ttsVoice')) ?? 'default',
+    );
+    revalidatePath('/settings');
+    return { ok: true, message: 'Voice settings saved.' };
+  } catch (e) {
+    return toState('voice.update', e);
+  }
+}
+
 export async function syncOpenRouterModelsAction(
   _prev: FormState,
   _formData: FormData,
@@ -1397,8 +1431,7 @@ export async function syncSitePostsAction(
 ): Promise<FormState> {
   const siteId = str(formData.get('siteId'));
   const rawSource = str(formData.get('source'));
-  const source =
-    rawSource === 'strapi' || rawSource === 'sitemap' ? rawSource : ('auto' as const);
+  const source = rawSource === 'strapi' || rawSource === 'sitemap' ? rawSource : ('auto' as const);
   try {
     const actor = await requireActor();
     const result = await syncSitePosts(prisma, actor, siteId, { source });
@@ -1458,10 +1491,7 @@ export async function denyOAuthAction(
 ): Promise<OAuthConsentState> {
   try {
     await requireActor();
-    const redirectUrl = await buildOAuthDenyRedirectUrl(
-      prisma,
-      readOAuthParamsFromForm(formData),
-    );
+    const redirectUrl = await buildOAuthDenyRedirectUrl(prisma, readOAuthParamsFromForm(formData));
     return { ok: true, redirectUrl };
   } catch (e) {
     if (e instanceof McpAuthError) {
@@ -1478,9 +1508,7 @@ function splitCsvLines(raw: string): string[] {
     .filter((s) => s.length > 0);
 }
 
-function parseProofPointLines(
-  raw: string,
-): Array<{ claim: string; sourceUrl: string }> {
+function parseProofPointLines(raw: string): Array<{ claim: string; sourceUrl: string }> {
   return raw
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -1494,14 +1522,17 @@ function parseProofPointLines(
       const maybeUrl = line.slice(sep + 1).trim();
       return {
         claim,
-        sourceUrl: maybeUrl.startsWith('http://') || maybeUrl.startsWith('https://')
-          ? maybeUrl
-          : 'user_provided',
+        sourceUrl:
+          maybeUrl.startsWith('http://') || maybeUrl.startsWith('https://')
+            ? maybeUrl
+            : 'user_provided',
       };
     });
 }
 
-async function resolveOptionalOpenRouterKey(actor: Awaited<ReturnType<typeof requireActor>>): Promise<string | undefined> {
+async function resolveOptionalOpenRouterKey(
+  actor: Awaited<ReturnType<typeof requireActor>>,
+): Promise<string | undefined> {
   try {
     const key = await getOpenRouterApiKey(prisma, actor);
     return key ?? process.env.OPENROUTER_API_KEY ?? undefined;
@@ -1519,7 +1550,9 @@ export async function saveBrandKitAction(
     const actor = await requireActor();
     const prevSnapshot = await getOrDefaultBrandKitSnapshot(prisma, actor, brandId);
     const paletteColors = splitCsvLines(str(formData.get('paletteColors'))).slice(0, 6);
-    const radiusRaw = Number(str(formData.get('cornerRadiusPx')) || prevSnapshot.visualStyle.cornerRadiusPx);
+    const radiusRaw = Number(
+      str(formData.get('cornerRadiusPx')) || prevSnapshot.visualStyle.cornerRadiusPx,
+    );
     const emojiRaw = str(formData.get('emojiPolicy'));
     const emojiPolicy =
       emojiRaw === 'none' || emojiRaw === 'sparing' || emojiRaw === 'expressive'
@@ -1585,7 +1618,8 @@ export async function saveBrandKitAction(
       visualStyle: {
         ...prevSnapshot.visualStyle,
         imageryStyle,
-        promptSuffix: str(formData.get('promptSuffix')).trim() || prevSnapshot.visualStyle.promptSuffix,
+        promptSuffix:
+          str(formData.get('promptSuffix')).trim() || prevSnapshot.visualStyle.promptSuffix,
         cornerRadiusPx: Number.isFinite(radiusRaw)
           ? Math.max(0, Math.min(48, Math.round(radiusRaw)))
           : prevSnapshot.visualStyle.cornerRadiusPx,
@@ -1646,7 +1680,9 @@ export async function applyBrandKitSuggestionAction(
   try {
     const actor = await requireActor();
     const useExtractedColors = str(formData.get('useExtractedColors')) === 'on';
-    const saved = await applyBrandKitSuggestion(prisma, actor, suggestionId, { useExtractedColors });
+    const saved = await applyBrandKitSuggestion(prisma, actor, suggestionId, {
+      useExtractedColors,
+    });
     revalidatePath(`/brands/${brandId}/kit`);
     return { ok: true, message: `Applied suggestion into Brand Kit v${saved.version}.` };
   } catch (e) {
@@ -1670,10 +1706,7 @@ export async function dismissBrandKitSuggestionAction(
   }
 }
 
-export async function onboardBrandAction(
-  _prev: FormState,
-  formData: FormData,
-): Promise<FormState> {
+export async function onboardBrandAction(_prev: FormState, formData: FormData): Promise<FormState> {
   try {
     const actor = await requireActor();
     const brand = await createBrand(prisma, actor, {
@@ -1720,7 +1753,10 @@ export async function onboardBrandAction(
           scope: { organizationId: brand.organizationId, brandId: brand.id },
         });
       } catch (extractErr) {
-        logger.warn({ err: extractErr, brandId: brand.id }, 'Best-effort onboarding extraction failed');
+        logger.warn(
+          { err: extractErr, brandId: brand.id },
+          'Best-effort onboarding extraction failed',
+        );
       }
     }
 
@@ -1823,54 +1859,32 @@ export async function createQuickAssetAction(
       return { ok: false, error: 'Create or select a brand first.' };
     }
     const kind = str(formData.get('kind')) as AssetKind;
-    const formatProfiles = formData.getAll('formatProfiles').map(String).filter(Boolean);
+    const brand = await getBrand(prisma, actor, brandId);
+    if (!brand) return { ok: false, error: 'Brand not found.' };
     const asset = await createAsset(
       prisma,
       actor,
       {
+        ...defaultTemplateForKind(kind),
         brandId,
         kind,
         title: str(formData.get('title')),
         language: optStr(formData.get('language')) ?? 'en',
-        templateId: optStr(formData.get('templateId')) ?? 'post.quote.v1',
-        aspectRatio: optStr(formData.get('aspectRatio')) ?? '4:5',
-        formatProfiles,
+        autoGenerated: false,
       },
       scope,
     );
-    const brand = await getBrand(prisma, actor, brandId);
-    const kit = await getOrDefaultBrandKitSnapshot(prisma, actor, brandId);
-    const qa = evaluateAssetQa({
-      kind: asset.kind,
-      spec: asset.spec,
-      copy: asset.copy,
-      formatProfiles: asset.formatProfiles,
-      brandKit: kit,
+    await requestAssetWork({
+      organizationId: brand.organizationId,
+      brandId,
+      assetId: asset.id,
+      mode: 'generate',
     });
-    const rendering = await transitionAsset(
-      prisma,
-      { id: asset.id, brandId: asset.brandId, status: asset.status },
-      'RENDERING',
-      SYSTEM_ACTOR,
-      { action: 'asset.render.start', organizationId: brand?.organizationId ?? scope?.organizationId },
-    );
-    await transitionAsset(
-      prisma,
-      { id: rendering.id, brandId: rendering.brandId, status: rendering.status },
-      'PENDING_REVIEW',
-      SYSTEM_ACTOR,
-      {
-        action: 'asset.render.complete',
-        organizationId: brand?.organizationId ?? scope?.organizationId,
-        qaReport: qa as unknown as Prisma.InputJsonValue,
-      },
-    );
     revalidatePath('/assets');
     revalidatePath('/inbox');
     return {
       ok: true,
-      message: `Created ${asset.kind.toLowerCase()} "${asset.title}" for review (${brand?.name ?? brandId}).`,
-      detail: asset.id,
+      message: `Writing "${asset.title}" for ${brand.name}. It will appear in your inbox when it is ready.`,
     };
   } catch (e) {
     return toState('asset.create', e);
@@ -1900,47 +1914,43 @@ export async function updateAssetSpecAction(
       },
       scope,
     );
-    const kit = await getOrDefaultBrandKitSnapshot(prisma, actor, updated.brandId);
-    const qa = evaluateAssetQa({
-      kind: updated.kind,
-      spec: updated.spec,
-      copy: updated.copy,
-      formatProfiles: updated.formatProfiles,
-      brandKit: kit,
+    const brand = await getBrand(prisma, actor, updated.brandId);
+    if (!brand) return { ok: false, error: 'Brand not found.' };
+    await requestAssetWork({
+      organizationId: brand.organizationId,
+      brandId: updated.brandId,
+      assetId,
+      mode: 'render',
     });
-    const finalStatusAsset = updated.status === 'QUEUED'
-      ? await transitionAsset(
-          prisma,
-          { id: updated.id, brandId: updated.brandId, status: updated.status },
-          'RENDERING',
-          SYSTEM_ACTOR,
-          { action: 'asset.render.start', organizationId: scope?.organizationId },
-        )
-      : updated;
-    if (finalStatusAsset.status === 'RENDERING') {
-      await transitionAsset(
-        prisma,
-        { id: finalStatusAsset.id, brandId: finalStatusAsset.brandId, status: finalStatusAsset.status },
-        'PENDING_REVIEW',
-        SYSTEM_ACTOR,
-        {
-          action: 'asset.render.complete',
-          organizationId: scope?.organizationId,
-          qaReport: qa as unknown as Prisma.InputJsonValue,
-        },
-      );
-    } else {
-      await prisma.mediaAsset.update({
-        where: { id: updated.id },
-        data: { qaReport: qa as unknown as Prisma.InputJsonValue },
-      });
-    }
     revalidatePath(`/assets/${assetId}`);
     revalidatePath('/assets');
     revalidatePath('/inbox');
-    return { ok: true, message: `Saved v${updated.currentVersion} and re-evaluated QA.` };
+    return { ok: true, message: `Saved v${updated.currentVersion}. Drawing the new files now.` };
   } catch (e) {
     return toState('asset.edit', e);
+  }
+}
+
+/** Send a stuck, failed or returned asset through the pipeline again. */
+export async function restartAssetAction(
+  assetId: string,
+  _prev: FormState,
+  _formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    const { scope } = await getActiveBrandContext(actor);
+    const { asset, organizationId, mode } = await requeueAsset(prisma, actor, assetId, scope);
+    await requestAssetWork({ organizationId, brandId: asset.brandId, assetId, mode });
+    revalidatePath(`/assets/${assetId}`);
+    revalidatePath('/assets');
+    revalidatePath('/inbox');
+    return {
+      ok: true,
+      message: mode === 'render' ? 'Drawing the files again.' : 'Writing a new version.',
+    };
+  } catch (e) {
+    return toState('asset.restart', e);
   }
 }
 
@@ -1976,7 +1986,10 @@ export async function approveAssetAction(
     revalidatePath(`/assets/${assetId}`);
     revalidatePath('/assets');
     revalidatePath('/inbox');
-    return { ok: true, message: `Approved v${asset.currentVersion}. Clean downloads are now unlocked.` };
+    return {
+      ok: true,
+      message: `Approved v${asset.currentVersion}. Clean downloads are now unlocked.`,
+    };
   } catch (e) {
     return toState('asset.approve', e);
   }
@@ -2016,13 +2029,7 @@ export async function rejectAssetAction(
     const { scope } = await getActiveBrandContext(actor);
     const detail = await getAsset(prisma, actor, assetId, scope);
     if (!detail) return { ok: false, error: 'Asset not found.' };
-    await rejectAsset(
-      prisma,
-      actor,
-      assetId,
-      optStr(formData.get('reason')) ?? 'Rejected',
-      scope,
-    );
+    await rejectAsset(prisma, actor, assetId, optStr(formData.get('reason')) ?? 'Rejected', scope);
     revalidatePath(`/assets/${assetId}`);
     revalidatePath('/assets');
     revalidatePath('/inbox');
@@ -2063,45 +2070,32 @@ export async function createCampaignAction(
       plan.push({ ...defaultTemplateForKind('CAROUSEL'), kind: 'CAROUSEL', count: 1, language });
     }
 
-    const title = str(formData.get('title'));
-    const coreMessage = optStr(formData.get('coreMessage')) ?? title;
+    const brand = await getBrand(prisma, actor, brandId);
+    if (!brand) return { ok: false, error: 'Brand not found.' };
     const campaign = await createCampaign(
       prisma,
       actor,
       {
         brandId,
-        title,
+        title: str(formData.get('title')),
         source: 'MANUAL',
-        brief: {
-          topic: title,
-          angle: optStr(formData.get('angle')) ?? 'Educational breakdown',
-          audience: optStr(formData.get('audience')) ?? 'Decision-makers',
-          coreMessage: coreMessage.slice(0, 200),
-          keyPoints: [
-            optStr(formData.get('point1')) ?? `Core context on ${title}`,
-            optStr(formData.get('point2')) ?? 'Actionable framework',
-            optStr(formData.get('point3')) ?? 'Next steps and takeaways',
-          ],
-          facts: [],
-          cta: { text: optStr(formData.get('ctaText')) ?? 'Learn more' },
-          keywords: [title],
-          doNotSay: [],
-        },
+        notes: optStr(formData.get('notes')),
         plan,
       },
       scope,
     );
-
-    if (str(formData.get('fanOutNow')) === 'on') {
-      await fanOutCampaignAssets(prisma, actor, campaign.id, scope);
-    }
+    await requestCampaignWork({
+      organizationId: brand.organizationId,
+      brandId,
+      campaignId: campaign.id,
+      actorId: actor.id,
+    });
 
     revalidatePath('/campaigns');
     revalidatePath('/assets');
     return {
       ok: true,
-      message: `Created campaign "${campaign.title}".`,
-      detail: campaign.id,
+      message: `Writing the brief and content for "${campaign.title}". Open the campaign to follow along.`,
     };
   } catch (e) {
     return toState('campaign.create', e);
@@ -2120,9 +2114,11 @@ export async function saveCampaignBriefAction(
       .split(/\r?\n/)
       .map((s) => s.trim())
       .filter(Boolean);
-    while (keyPoints.length < 3) {
-      keyPoints.push(`Takeaway ${keyPoints.length + 1}`);
+    if (keyPoints.length < 3) {
+      return { ok: false, error: 'Write at least 3 key points, one per line.' };
     }
+    const campaign = await getCampaign(prisma, actor, campaignId, scope);
+    if (!campaign) return { ok: false, error: 'Campaign not found.' };
 
     await saveCampaignBrief(
       prisma,
@@ -2134,10 +2130,14 @@ export async function saveCampaignBriefAction(
         audience: str(formData.get('audience')),
         coreMessage: str(formData.get('coreMessage')).slice(0, 200),
         keyPoints: keyPoints.slice(0, 7),
-        facts: [],
-        cta: { text: optStr(formData.get('ctaText')) ?? 'Learn more' },
-        keywords: splitCsvLines(str(formData.get('keywords'))),
-        doNotSay: splitCsvLines(str(formData.get('doNotSay'))),
+        // Not editable here, so carry them over instead of wiping them.
+        facts: campaign.brief?.facts ?? [],
+        cta: {
+          text: optStr(formData.get('ctaText')) ?? 'Learn more',
+          ...(campaign.brief?.cta.url ? { url: campaign.brief.cta.url } : {}),
+        },
+        keywords: campaign.brief?.keywords ?? [],
+        doNotSay: campaign.brief?.doNotSay ?? [],
       },
       scope,
     );
@@ -2156,13 +2156,15 @@ export async function fanOutCampaignAssetsAction(
   try {
     const actor = await requireActor();
     const { scope } = await getActiveBrandContext(actor);
-    const { createdAssetIds } = await fanOutCampaignAssets(prisma, actor, campaignId, scope);
+    const target = await assertCampaignInScope(prisma, campaignId, scope);
+    const tenant = { organizationId: target.organizationId, brandId: target.brandId };
+    authorize(actor, 'campaign.update', tenant);
+    // The old error is about the previous run; a new one is written if this fails too.
+    await prisma.campaign.update({ where: { id: campaignId }, data: { lastError: null } });
+    await requestCampaignWork({ ...tenant, campaignId, actorId: actor.id });
     revalidatePath(`/campaigns/${campaignId}`);
     revalidatePath('/assets');
-    return {
-      ok: true,
-      message: `Generated ${createdAssetIds.length} queued media asset(s) from the campaign plan.`,
-    };
+    return { ok: true, message: 'Creating whatever the plan still needs.' };
   } catch (e) {
     return toState('campaign.fanOut', e);
   }
@@ -2182,13 +2184,19 @@ export async function repurposeArticleAction(
       articleId,
       scope,
     );
+    const target = await assertCampaignInScope(prisma, campaign.id, scope);
+    await requestCampaignWork({
+      organizationId: target.organizationId,
+      brandId: target.brandId,
+      campaignId: campaign.id,
+      actorId: actor.id,
+    });
     revalidatePath('/campaigns');
     revalidatePath('/assets');
     revalidatePath(`/articles/${articleId}`);
     return {
       ok: true,
-      message: `Repurposed into campaign with ${createdAssetIds.length} social assets.`,
-      detail: campaign.id,
+      message: `Writing ${createdAssetIds.length} social assets from this article. Find them under Campaigns.`,
     };
   } catch (e) {
     return toState('article.repurpose', e);

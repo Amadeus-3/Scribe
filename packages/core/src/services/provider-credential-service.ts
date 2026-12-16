@@ -7,9 +7,21 @@ import { DEFAULT_ORGANIZATION_ID, ensureDefaultOrganization } from '../tenancy/o
 
 const OPENROUTER_PROVIDER = 'openrouter';
 const GEMINI_PROVIDER = 'gemini';
+const ELEVENLABS_PROVIDER = 'elevenlabs';
 const GSC_PROVIDER = 'google_search_console';
 
-type Provider = typeof OPENROUTER_PROVIDER | typeof GEMINI_PROVIDER;
+type Provider =
+  | typeof OPENROUTER_PROVIDER
+  | typeof GEMINI_PROVIDER
+  | typeof ELEVENLABS_PROVIDER
+  | 'openai';
+
+const ENV_KEYS: Record<Provider, string> = {
+  openrouter: 'OPENROUTER_API_KEY',
+  gemini: 'GEMINI_API_KEY',
+  elevenlabs: 'ELEVENLABS_API_KEY',
+  openai: 'OPENAI_API_KEY',
+};
 
 export interface ProviderCredentialSummary {
   configured: boolean;
@@ -22,10 +34,7 @@ export type OpenRouterCredentialSummary = ProviderCredentialSummary;
 export type GeminiCredentialSummary = ProviderCredentialSummary;
 
 function envProviderKey(provider: Provider): string | undefined {
-  const value =
-    provider === OPENROUTER_PROVIDER
-      ? process.env.OPENROUTER_API_KEY?.trim()
-      : process.env.GEMINI_API_KEY?.trim();
+  const value = process.env[ENV_KEYS[provider]]?.trim();
   return value && value.length > 0 ? value : undefined;
 }
 
@@ -150,6 +159,35 @@ export async function getGeminiApiKeyForImageGeneration(
   actor: Actor,
 ): Promise<string | undefined> {
   return getProviderApiKey(db, actor, GEMINI_PROVIDER, 'article.edit');
+}
+
+/** Voice-over providers for reels. */
+export type VoiceProvider = typeof ELEVENLABS_PROVIDER | 'openai';
+
+export async function getVoiceCredentialSummary(
+  db: PrismaClient,
+  actor: Actor,
+  provider: VoiceProvider,
+): Promise<ProviderCredentialSummary> {
+  return getProviderCredentialSummary(db, actor, provider);
+}
+
+export async function setVoiceApiKey(
+  db: PrismaClient,
+  actor: Actor,
+  provider: VoiceProvider,
+  apiKey: string,
+): Promise<void> {
+  const label = provider === ELEVENLABS_PROVIDER ? 'ElevenLabs' : 'OpenAI';
+  return setProviderApiKey(db, actor, provider, label, apiKey);
+}
+
+export async function getVoiceApiKey(
+  db: PrismaClient,
+  actor: Actor,
+  provider: VoiceProvider,
+): Promise<string | undefined> {
+  return getProviderApiKey(db, actor, provider);
 }
 
 // ── Google Search Console service-account credential (full JSON, not a key) ───

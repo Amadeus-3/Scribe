@@ -110,6 +110,7 @@ export * from './brand/brand-extract';
 
 // Rendering
 export * from './render/renderer';
+export * from './render/render-service';
 
 // Format profiles & Media Assets & Exports
 export * from './formats/profiles';
@@ -119,6 +120,7 @@ export * from './assets/asset-qa';
 export * from './assets/spec-generator';
 export * from './assets/image-pool';
 export * from './assets/asset-service';
+export * from './assets/content-service';
 export * from './export/zip';
 export * from './export/watermark';
 export * from './export/bundle';
@@ -130,6 +132,8 @@ export * from './campaign/campaign-service';
 export * from './slides/layout-grid';
 export * from './slides/pptx-builder';
 export * from './speech/tts';
+export * from './speech/voiceover-track';
+export * from './speech/voiceover-service';
 export * from './render/reel-renderer';
 
 // Database access + generated Prisma types and enums

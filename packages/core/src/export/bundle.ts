@@ -5,7 +5,10 @@ import { recordAudit } from '../audit/audit-log';
 import { getAsset, verifyAssetExportGrant } from '../assets/asset-service';
 import type { AnyAssetSpec, CarouselSpec, PostSpec, SlidesSpec } from '../assets/specs';
 import { getFormatProfile } from '../formats/profiles';
+import { getOrDefaultBrandKitSnapshot } from '../brand/brand-kit-service';
 import { getMediaFileBytes } from '../media/media-service';
+import { buildPdfFromImages } from '../render/renderer';
+import { buildSlideDeckPptx } from '../slides/pptx-builder';
 import type { MediaStorage } from '../media/storage';
 import type { TenantScope } from '../tenancy/scope';
 import { applyDraftWatermark } from './watermark';
@@ -42,9 +45,11 @@ function collectAltTexts(kind: string, spec: AnyAssetSpec): string[] {
   return [];
 }
 
-function formatPlatformCopy(
-  entry: { caption?: string; hashtags?: string[]; firstComment?: string },
-): string {
+function formatPlatformCopy(entry: {
+  caption?: string;
+  hashtags?: string[];
+  firstComment?: string;
+}): string {
   const tags = entry.hashtags && entry.hashtags.length > 0 ? `\n\n${entry.hashtags.join(' ')}` : '';
   const comment = entry.firstComment ? `\n\n--- First comment ---\n${entry.firstComment}` : '';
   return `${entry.caption ?? ''}${tags}${comment}`.trim();
@@ -62,7 +67,10 @@ export async function buildAssetExportBundle(
     throw new Error('Asset not found.');
   }
   const grant = await verifyAssetExportGrant(db, assetId, options.scope);
-  authorize(actor, 'asset.export', { brandId: asset.brandId, ...(options.scope?.organizationId ? { organizationId: options.scope.organizationId } : {}) });
+  authorize(actor, 'asset.export', {
+    brandId: asset.brandId,
+    ...(options.scope?.organizationId ? { organizationId: options.scope.organizationId } : {}),
+  });
 
   const isClean = grant !== null;
   const suffix = isClean ? '' : '-DRAFT';
@@ -77,14 +85,36 @@ export async function buildAssetExportBundle(
 
   const currentOutputs = asset.outputs.filter((o) => o.version === asset.currentVersion);
   const loadedOutputs: Array<{ role: string; index: number; mimeType: string; bytes: Buffer }> = [];
+  const draftPages: Array<{ imageBytes: Buffer; width: number; height: number }> = [];
+  let hasPdf = false;
 
   for (const output of currentOutputs) {
+    // A draft bundle carries nothing that could be posted as it is. Images get a
+    // watermark; a video cannot be marked here, so it stays in the dashboard.
+    if (!isClean && output.role === 'final_video') continue;
+    if (!isClean && output.role === 'pdf') {
+      hasPdf = true;
+      continue;
+    }
     try {
-      const { file, body } = await getMediaFileBytes(db, storage, actor, output.mediaFileId, options.scope);
+      const { file, body } = await getMediaFileBytes(
+        db,
+        storage,
+        actor,
+        output.mediaFileId,
+        options.scope,
+      );
       const processedBytes =
         !isClean && file.mimeType.startsWith('image/') && !file.mimeType.includes('svg')
           ? await applyDraftWatermark(body)
           : body;
+      if (!isClean && output.role === 'slide') {
+        draftPages.push({
+          imageBytes: processedBytes,
+          width: file.width ?? 1080,
+          height: file.height ?? 1350,
+        });
+      }
       loadedOutputs.push({
         role: output.role,
         index: output.index,
@@ -93,6 +123,32 @@ export async function buildAssetExportBundle(
       });
     } catch {
       // Missing rendered artifact skipped gracefully so copy/manifest still exports
+    }
+  }
+
+  if (hasPdf && draftPages.length > 0) {
+    loadedOutputs.push({
+      role: 'pdf',
+      index: 0,
+      mimeType: 'application/pdf',
+      bytes: await buildPdfFromImages(draftPages, `${asset.title} (DRAFT)`),
+    });
+  }
+  if (isClean && asset.kind === 'SLIDES') {
+    const brandKit = await getOrDefaultBrandKitSnapshot(db, actor, asset.brandId, options.scope);
+    loadedOutputs.push({
+      role: 'pptx',
+      index: 0,
+      mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      bytes: buildSlideDeckPptx({ title: asset.title, spec: asset.spec as SlidesSpec, brandKit }),
+    });
+  }
+
+  for (const out of loadedOutputs) {
+    if (out.role === 'subtitles_srt') {
+      entries.push({ path: `${rootDir}/subtitles.srt`, content: out.bytes });
+    } else if (out.role === 'subtitles_vtt') {
+      entries.push({ path: `${rootDir}/subtitles.vtt`, content: out.bytes });
     }
   }
 
@@ -120,7 +176,10 @@ export async function buildAssetExportBundle(
           path: `${profileFolder}/${out.role}-${num}.png`,
           content: out.bytes,
         });
-      } else if (out.role === 'pdf' && (profileMeta?.document || profileId === 'default' || profileId === 'slides_16x9')) {
+      } else if (
+        out.role === 'pdf' &&
+        (profileMeta?.document || profileId === 'default' || profileId === 'slides_16x9')
+      ) {
         entries.push({
           path: `${profileFolder}/${slug}.pdf`,
           content: out.bytes,
@@ -135,10 +194,6 @@ export async function buildAssetExportBundle(
           path: `${profileFolder}/reel.mp4`,
           content: out.bytes,
         });
-      } else if (out.role === 'subtitles_srt') {
-        entries.push({ path: `${rootDir}/subtitles.srt`, content: out.bytes });
-      } else if (out.role === 'subtitles_vtt') {
-        entries.push({ path: `${rootDir}/subtitles.vtt`, content: out.bytes });
       }
     }
   }

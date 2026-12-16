@@ -350,13 +350,15 @@ export async function setSiteCredentials(
   const parsed = CmsCredentialsSchema.parse(
     'cmsType' in base ? base : { cmsType: 'WORDPRESS', ...base },
   );
-  const ciphertext = encryptSecret(JSON.stringify(parsed));
   await db.$transaction(async (tx) => {
     const scoped = await assertSiteInScope(tx, id, scope);
     authorize(actor, 'site.credentials.manage', {
       organizationId: scoped.organizationId,
       brandId: scoped.brandId,
     });
+    // Only after the scope check: encrypting needs the server key, and a caller
+    // without access must get a 404, not a configuration error.
+    const ciphertext = encryptSecret(JSON.stringify(parsed));
     await tx.site.update({
       where: { id },
       data: { cmsType: parsed.cmsType, cmsCredentialsEnc: ciphertext },

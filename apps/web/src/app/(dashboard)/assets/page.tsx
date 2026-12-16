@@ -1,6 +1,5 @@
 import Link from 'next/link';
-import { can, listAssets, listFormatProfiles, prisma } from '@scribe/core';
-import { listTemplates } from '@scribe/templates';
+import { can, listAssets, prisma } from '@scribe/core';
 import { requireActor } from '@/lib/session';
 import { getActiveBrandContext } from '@/lib/brand-context';
 import {
@@ -14,6 +13,8 @@ import {
   inputClass,
 } from '@/components/ui';
 import { ActionForm } from '@/components/action-form';
+import { AutoRefresh } from '@/components/auto-refresh';
+import { LanguageOptions } from '@/components/language-options';
 import { createQuickAssetAction } from '@/server/actions';
 
 export default async function AssetsPage() {
@@ -21,11 +22,12 @@ export default async function AssetsPage() {
   const { brands, activeBrand, scope } = await getActiveBrandContext(actor);
   const assets = await listAssets(prisma, actor, {}, scope);
   const canCreate = can(actor.role, 'asset.create');
-  const templates = listTemplates();
-  const profiles = listFormatProfiles();
+
+  const working = assets.some((a) => ['QUEUED', 'GENERATING', 'RENDERING'].includes(a.status));
 
   return (
     <div className="space-y-6">
+      {working ? <AutoRefresh /> : null}
       <PageHeader
         title="Media Assets"
         description={
@@ -36,11 +38,14 @@ export default async function AssetsPage() {
       />
 
       <div className="grid gap-4 lg:grid-cols-[1.2fr_380px]">
-        <Card title={`Assets (${assets.length})`} description="Review, edit specs, or export approved deliverables.">
+        <Card
+          title={`Assets (${assets.length})`}
+          description="Review, edit specs, or export approved deliverables."
+        >
           {assets.length === 0 ? (
             <EmptyState
               title="No assets yet"
-              description="Use Quick Create to craft a single post, carousel, story, deck, or reel."
+              description="Create a single post, carousel, story, deck, or reel."
             />
           ) : (
             <div className="overflow-x-auto">
@@ -84,7 +89,7 @@ export default async function AssetsPage() {
                           href={`/assets/${asset.id}`}
                           className={buttonClass({ variant: 'secondary', size: 'sm' })}
                         >
-                          Open Studio
+                          Open
                         </Link>
                       </td>
                     </tr>
@@ -96,11 +101,11 @@ export default async function AssetsPage() {
         </Card>
 
         <Card
-          title="Quick Create Asset"
-          description="Create a single deliverable without a campaign and preview immediately."
+          title="Create one asset"
+          description="Give a topic. Scribe writes and designs it, then sends it to your inbox."
         >
           {canCreate && brands.length > 0 ? (
-            <ActionForm action={createQuickAssetAction} submitLabel="Create asset draft">
+            <ActionForm action={createQuickAssetAction} submitLabel="Create">
               <Field label="Brand" name="brandId">
                 <select
                   id="brandId"
@@ -137,47 +142,9 @@ export default async function AssetsPage() {
                 </Field>
                 <Field label="Language" name="language">
                   <select id="language" name="language" defaultValue="en" className={inputClass}>
-                    <option value="en">English (LTR)</option>
-                    <option value="ar">Arabic (RTL)</option>
+                    <LanguageOptions />
                   </select>
                 </Field>
-              </div>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <Field label="Template" name="templateId">
-                  <select id="templateId" name="templateId" className={inputClass}>
-                    {templates.map((tpl) => (
-                      <option key={tpl.id} value={tpl.id}>
-                        {tpl.kind}: {tpl.name}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-                <Field label="Aspect ratio" name="aspectRatio">
-                  <select id="aspectRatio" name="aspectRatio" defaultValue="4:5" className={inputClass}>
-                    <option value="4:5">4:5 (Feed / Doc)</option>
-                    <option value="1:1">1:1 (Square)</option>
-                    <option value="9:16">9:16 (Story / Reel)</option>
-                    <option value="16:9">16:9 (Slides / X)</option>
-                  </select>
-                </Field>
-              </div>
-              <div>
-                <div className="mb-1.5 text-xs font-medium text-fg">Target platform profiles</div>
-                <div className="grid max-h-36 gap-1.5 overflow-y-auto rounded border border-border p-2 text-xs">
-                  {profiles.map((p) => (
-                    <label key={p.id} className="flex items-center gap-2 text-muted">
-                      <input
-                        type="checkbox"
-                        name="formatProfiles"
-                        value={p.id}
-                        defaultChecked={p.id === 'instagram_carousel'}
-                      />
-                      <span>
-                        {p.label} ({p.canvas.width}x{p.canvas.height})
-                      </span>
-                    </label>
-                  ))}
-                </div>
               </div>
             </ActionForm>
           ) : (

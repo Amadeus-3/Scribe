@@ -19,7 +19,10 @@ interface PlaywrightBrowserLike {
         }) => Promise<void> | void,
       ): Promise<void>;
       setViewportSize(size: { width: number; height: number }): Promise<void>;
-      setContent(html: string, options?: { waitUntil?: 'load' | 'domcontentloaded' }): Promise<void>;
+      setContent(
+        html: string,
+        options?: { waitUntil?: 'load' | 'domcontentloaded' },
+      ): Promise<void>;
       screenshot(options: { type: 'png' }): Promise<Buffer>;
     }>;
     close(): Promise<void>;
@@ -38,11 +41,20 @@ export class PlaywrightChromiumRenderer implements Renderer {
     const pw = (await import('playwright-core')) as unknown as {
       chromium: { launch(opts: Record<string, unknown>): Promise<PlaywrightBrowserLike> };
     };
-    const browser = await pw.chromium.launch({
+    const options = {
       headless: true,
-      ...(this.executablePath ? { executablePath: this.executablePath } : {}),
       args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
-    });
+    };
+    const browser = this.executablePath
+      ? await pw.chromium.launch({ ...options, executablePath: this.executablePath })
+      : await pw.chromium.launch(options).catch((err: unknown) => {
+          // The image ships the matching Chromium. A developer machine often has
+          // only a regular Chrome, which draws these pages just as well.
+          if (err instanceof Error && err.message.includes("Executable doesn't exist")) {
+            return pw.chromium.launch({ ...options, channel: 'chrome' });
+          }
+          throw err;
+        });
 
     const results: RenderedFile[] = [];
     const pdfFrames: Array<{ imageBytes: Buffer; width: number; height: number }> = [];
@@ -111,6 +123,8 @@ export class PlaywrightChromiumRenderer implements Renderer {
   }
 
   async renderVideo(_job: VideoJob): Promise<RenderedFile> {
-    throw new Error('Static Chromium renderer does not encode video directly; use renderReelMp4 pipeline');
+    throw new Error(
+      'Static Chromium renderer does not encode video directly; use renderReelMp4 pipeline',
+    );
   }
 }

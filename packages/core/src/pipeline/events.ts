@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { VoiceoverTrackSchema } from '../speech/voiceover-track';
 
 /**
  * Pipeline event contracts.
@@ -114,25 +115,23 @@ export const AssetGenerateRequestedDataSchema = z.object({
   assetId: z.string().min(1),
   campaignId: z.string().min(1).nullable().optional(),
   actorId: z.string().min(1).nullable().optional(),
+  /** "generate" writes the content with AI first; "render" draws what is saved. */
+  mode: z.enum(['generate', 'render']).default('generate'),
 });
 export type AssetGenerateRequestedData = z.infer<typeof AssetGenerateRequestedDataSchema>;
 
-export const StillRenderFramePayloadSchema = z.object({
-  index: z.number().int().nonnegative(),
-  renderHash: z.string().min(1),
-  html: z.string().min(1),
-  width: z.number().int().positive(),
-  height: z.number().int().positive(),
-});
-
+/**
+ * Draw one exact version of an asset. The renderer loads the asset, its brand
+ * kit and its pictures from the database and storage itself: frames with inline
+ * images and fonts are far over the event size limit.
+ */
 export const AssetRenderRequestedDataSchema = z.object({
   organizationId: z.string().min(1),
   brandId: z.string().min(1),
   assetId: z.string().min(1),
   version: z.number().int().positive(),
-  producePdf: z.boolean().optional(),
-  pdfTitle: z.string().optional(),
-  frames: z.array(StillRenderFramePayloadSchema).optional(),
+  /** Reels only: one entry per scene. */
+  voiceover: z.array(VoiceoverTrackSchema).optional(),
 });
 export type AssetRenderRequestedData = z.infer<typeof AssetRenderRequestedDataSchema>;
 
@@ -143,6 +142,20 @@ export const AssetRenderedDataSchema = z.object({
   version: z.number().int().positive(),
   outputCount: z.number().int().nonnegative(),
   renderSeconds: z.number().nonnegative(),
+  /** Facts about the files for QA; the files themselves are in storage. */
+  files: z
+    .array(
+      z.object({
+        role: z.enum(['slide', 'cover', 'pdf', 'final_video', 'preview']),
+        bytes: z.number().int().nonnegative(),
+        width: z.number().int().positive().optional(),
+        height: z.number().int().positive().optional(),
+        durationSeconds: z.number().positive().optional(),
+        pages: z.number().int().positive().optional(),
+        hasVoiceover: z.boolean().optional(),
+      }),
+    )
+    .default([]),
 });
 export type AssetRenderedData = z.infer<typeof AssetRenderedDataSchema>;
 

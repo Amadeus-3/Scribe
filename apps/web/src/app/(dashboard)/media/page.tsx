@@ -1,36 +1,37 @@
 import { can, listBrandMediaFiles, prisma, type MediaFileDTO } from '@scribe/core';
 import { requireActor } from '@/lib/session';
 import { getActiveBrandContext } from '@/lib/brand-context';
-import {
-  Badge,
-  Card,
-  EmptyState,
-  Field,
-  PageHeader,
-  inputClass,
-} from '@/components/ui';
+import { Badge, Card, EmptyState, Field, PageHeader, inputClass } from '@/components/ui';
 import { ActionForm } from '@/components/action-form';
 import { InlineActionForm } from '@/components/inline-action-form';
-import {
-  deleteMediaAssetFileAction,
-  uploadMediaAssetFileAction,
-} from '@/server/actions';
+import { deleteMediaAssetFileAction, uploadMediaAssetFileAction } from '@/server/actions';
 
 export default async function MediaLibraryPage() {
   const actor = await requireActor();
   const { brands, activeBrand, scope } = await getActiveBrandContext(actor);
-  const files: MediaFileDTO[] = activeBrand
+  const allFiles: MediaFileDTO[] = activeBrand
     ? await listBrandMediaFiles(prisma, actor, activeBrand.id, {}, scope)
     : (
         await Promise.all(
           brands.map((b) =>
-            listBrandMediaFiles(prisma, actor, b.id, {}, {
-              organizationId: b.organizationId,
-              brandId: b.id,
-            }),
+            listBrandMediaFiles(
+              prisma,
+              actor,
+              b.id,
+              {},
+              {
+                organizationId: b.organizationId,
+                brandId: b.id,
+              },
+            ),
           ),
         )
       ).flat();
+  // Finished files live on their asset's page, and voice tracks are only parts of
+  // a reel. Neither can be picked for new content, so they would be noise here.
+  const files = allFiles.filter(
+    (file) => file.source !== 'RENDERED' && !file.tags.includes('voiceover'),
+  );
   const canUpload = can(actor.role, 'media.upload');
   const canDelete = can(actor.role, 'media.delete');
 
@@ -47,7 +48,10 @@ export default async function MediaLibraryPage() {
       />
 
       <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
-        <Card title={`Files (${files.length})`} description="Served via authenticated presigned or byte-range proxy routes.">
+        <Card
+          title={`Files (${files.length})`}
+          description="Served via authenticated presigned or byte-range proxy routes."
+        >
           {files.length === 0 ? (
             <EmptyState
               title="No media files yet"
@@ -148,7 +152,12 @@ export default async function MediaLibraryPage() {
                 />
               </Field>
               <Field label="Tags (comma-separated)" name="tags">
-                <input id="tags" name="tags" placeholder="product, logo, team" className={inputClass} />
+                <input
+                  id="tags"
+                  name="tags"
+                  placeholder="product, logo, team"
+                  className={inputClass}
+                />
               </Field>
             </ActionForm>
           ) : (

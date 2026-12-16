@@ -16,7 +16,15 @@ function SlideDeckBody({ brand, scheme, language, data }: TemplateRenderProps) {
 
   if (layout === 'title' || layout === 'section' || layout === 'closing') {
     return (
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 28 }}>
+      <div
+        style={{
+          flex: 1,
+          display: 'flex',
+          flexDirection: 'column',
+          justifyContent: 'center',
+          gap: 28,
+        }}
+      >
         {data.kicker ? (
           <div style={{ fontSize: 28, fontWeight: 700, color: tokens.accent }}>{data.kicker}</div>
         ) : null}
@@ -32,7 +40,15 @@ function SlideDeckBody({ brand, scheme, language, data }: TemplateRenderProps) {
           {headline}
         </h1>
         {data.body ? (
-          <p style={{ margin: 0, fontSize: 34, lineHeight: 1.45, color: tokens.textMuted, maxWidth: 1320 }}>
+          <p
+            style={{
+              margin: 0,
+              fontSize: 34,
+              lineHeight: 1.45,
+              color: tokens.textMuted,
+              maxWidth: 1320,
+            }}
+          >
             {data.body}
           </p>
         ) : null}
@@ -56,7 +72,9 @@ function SlideDeckBody({ brand, scheme, language, data }: TemplateRenderProps) {
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
           <h2 style={{ margin: 0, fontSize: 52, fontWeight: 800 }}>{data.statLabel ?? headline}</h2>
-          {data.body ? <p style={{ margin: 0, fontSize: 30, color: tokens.textMuted }}>{data.body}</p> : null}
+          {data.body ? (
+            <p style={{ margin: 0, fontSize: 30, color: tokens.textMuted }}>{data.body}</p>
+          ) : null}
         </div>
       </div>
     );
@@ -65,7 +83,13 @@ function SlideDeckBody({ brand, scheme, language, data }: TemplateRenderProps) {
   if (layout === 'two_columns' && data.columns && data.columns.length > 0) {
     return (
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 32 }}>
-        <h2 style={{ margin: 0, fontFamily: resolveFontStack(brand, language, 'heading'), fontSize: hFit.fittedFontPx }}>
+        <h2
+          style={{
+            margin: 0,
+            fontFamily: resolveFontStack(brand, language, 'heading'),
+            fontSize: hFit.fittedFontPx,
+          }}
+        >
           {headline}
         </h2>
         <div style={{ flex: 1, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 36 }}>
@@ -79,8 +103,18 @@ function SlideDeckBody({ brand, scheme, language, data }: TemplateRenderProps) {
                 padding: 36,
               }}
             >
-              <h3 style={{ margin: '0 0 18px', fontSize: 34, color: tokens.primary }}>{col.heading}</h3>
-              <ul style={{ margin: 0, paddingInlineStart: 28, display: 'grid', gap: 12, fontSize: 28 }}>
+              <h3 style={{ margin: '0 0 18px', fontSize: 34, color: tokens.primary }}>
+                {col.heading}
+              </h3>
+              <ul
+                style={{
+                  margin: 0,
+                  paddingInlineStart: 28,
+                  display: 'grid',
+                  gap: 12,
+                  fontSize: 28,
+                }}
+              >
                 {col.bullets.map((b, bi) => (
                   <li key={`${bi}-${b.slice(0, 10)}`}>{b}</li>
                 ))}
@@ -96,7 +130,13 @@ function SlideDeckBody({ brand, scheme, language, data }: TemplateRenderProps) {
     const maxVal = Math.max(1, ...data.chartBars.map((b) => b.value));
     return (
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 28 }}>
-        <h2 style={{ margin: 0, fontFamily: resolveFontStack(brand, language, 'heading'), fontSize: hFit.fittedFontPx }}>
+        <h2
+          style={{
+            margin: 0,
+            fontFamily: resolveFontStack(brand, language, 'heading'),
+            fontSize: hFit.fittedFontPx,
+          }}
+        >
           {headline}
         </h2>
         <div
@@ -135,7 +175,9 @@ function SlideDeckBody({ brand, scheme, language, data }: TemplateRenderProps) {
                     borderRadius: 8,
                   }}
                 />
-                <div style={{ fontSize: 24, color: tokens.textMuted, textAlign: 'center' }}>{bar.label}</div>
+                <div style={{ fontSize: 24, color: tokens.textMuted, textAlign: 'center' }}>
+                  {bar.label}
+                </div>
               </div>
             );
           })}
@@ -145,18 +187,52 @@ function SlideDeckBody({ brand, scheme, language, data }: TemplateRenderProps) {
   }
 
   return (
-    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 28 }}>
-      <h2 style={{ margin: 0, fontFamily: resolveFontStack(brand, language, 'heading'), fontSize: hFit.fittedFontPx }}>
+    <div
+      style={{
+        flex: 1,
+        display: 'flex',
+        flexDirection: 'column',
+        justifyContent: 'center',
+        gap: 28,
+      }}
+    >
+      <h2
+        style={{
+          margin: 0,
+          fontFamily: resolveFontStack(brand, language, 'heading'),
+          fontSize: hFit.fittedFontPx,
+        }}
+      >
         {headline}
       </h2>
       {data.items && data.items.length > 0 ? (
-        <ul style={{ margin: 0, paddingInlineStart: 36, display: 'grid', gap: 18, fontSize: 32, lineHeight: 1.4 }}>
+        <ul
+          style={{
+            margin: 0,
+            paddingInlineStart: 36,
+            display: 'grid',
+            gap: 18,
+            fontSize: 32,
+            lineHeight: 1.4,
+          }}
+        >
           {data.items.map((item, idx) => (
             <li key={`${idx}-${item.slice(0, 12)}`}>{item}</li>
           ))}
         </ul>
+      ) : data.quote ? (
+        <blockquote style={{ margin: 0, fontSize: 44, lineHeight: 1.4, color: tokens.text }}>
+          “{data.quote}”
+          {data.attribution ? (
+            <div style={{ marginTop: 20, fontSize: 28, color: tokens.textMuted }}>
+              — {data.attribution}
+            </div>
+          ) : null}
+        </blockquote>
       ) : data.body ? (
-        <p style={{ margin: 0, fontSize: 32, lineHeight: 1.5, color: tokens.textMuted }}>{data.body}</p>
+        <p style={{ margin: 0, fontSize: 32, lineHeight: 1.5, color: tokens.textMuted }}>
+          {data.body}
+        </p>
       ) : null}
     </div>
   );
@@ -167,7 +243,17 @@ export const SlidesExecutiveTemplate = defineTemplate({
   name: 'Executive 16:9 Deck',
   kind: 'SLIDES',
   aspectRatios: ['16:9'],
-  layouts: ['title', 'agenda', 'section', 'bullets', 'two_columns', 'big_number', 'quote', 'chart', 'closing'],
+  layouts: [
+    'title',
+    'agenda',
+    'section',
+    'bullets',
+    'two_columns',
+    'big_number',
+    'quote',
+    'chart',
+    'closing',
+  ],
   slots: SLIDES_SLOTS,
   schemes: ['light', 'dark', 'brand'],
   rtl: true,
@@ -191,7 +277,17 @@ export const SlidesCleanGridTemplate = defineTemplate({
   name: 'Clean Grid 16:9 Deck',
   kind: 'SLIDES',
   aspectRatios: ['16:9'],
-  layouts: ['title', 'agenda', 'section', 'bullets', 'two_columns', 'big_number', 'quote', 'chart', 'closing'],
+  layouts: [
+    'title',
+    'agenda',
+    'section',
+    'bullets',
+    'two_columns',
+    'big_number',
+    'quote',
+    'chart',
+    'closing',
+  ],
   slots: SLIDES_SLOTS,
   schemes: ['light', 'dark', 'brand'],
   rtl: true,

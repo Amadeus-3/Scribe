@@ -88,6 +88,17 @@ jobs:
             ${{ steps.meta.outputs.image }}:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      # Chromium and ffmpeg make this one large, so it is a separate image.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/renderer/Dockerfile
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.image }}-renderer:${{ steps.meta.outputs.tag }}
+            ${{ steps.meta.outputs.image }}-renderer:latest
+          cache-from: type=gha,scope=renderer
+          cache-to: type=gha,mode=max,scope=renderer
 
   deploy:
     name: Redeploy VPS
@@ -142,7 +153,7 @@ jobs:
             printf 'IMAGE=%s\nIMAGE_TAG=%s\n' "$IMAGE" "$IMAGE_TAG" >> .env
 
             echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
-            docker compose pull --quiet web
+            docker compose pull --quiet web renderer
             # migrate runs first (depends_on: service_completed_successfully),
             # then web/worker/inngest/caddy are recreated on the new image.
             docker compose up -d --remove-orphans

@@ -94,6 +94,8 @@ services:
       # `article.approved` and manual ticks here; never the dev server.
       INNGEST_DEV: '0'
       INNGEST_BASE_URL: http://inngest:8288
+      S3_ENDPOINT: http://minio:9000
+      S3_BUCKET: ${S3_BUCKET:-scribe-media}
     ports:
       # Loopback only. The host's reverse proxy (nginx — see deploy/nginx-scribe.conf)
       # terminates TLS and forwards to this port; nothing reaches it directly
@@ -118,6 +120,8 @@ services:
       DIRECT_URL: postgresql://scribe:${POSTGRES_PASSWORD}@postgres:5432/scribe?schema=public
       INNGEST_DEV: '0'
       INNGEST_BASE_URL: http://inngest:8288
+      S3_ENDPOINT: http://minio:9000
+      S3_BUCKET: ${S3_BUCKET:-scribe-media}
     expose:
       - '3100'
     depends_on:
@@ -138,7 +142,8 @@ services:
       DIRECT_URL: postgresql://scribe:${POSTGRES_PASSWORD}@postgres:5432/scribe?schema=public
       INNGEST_DEV: '0'
       INNGEST_BASE_URL: http://inngest:8288
-      MINIO_ENDPOINT: http://minio:9000
+      S3_ENDPOINT: http://minio:9000
+      S3_BUCKET: ${S3_BUCKET:-scribe-media}
     shm_size: '1gb'
     volumes:
       - scribe_renderer_cache:/cache

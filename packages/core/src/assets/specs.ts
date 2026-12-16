@@ -5,7 +5,17 @@ export const ColorSchemeChoiceSchema = z.enum(['light', 'dark', 'brand']).defaul
 
 export const PostSpecSchema = z.object({
   layout: z
-    .enum(['quote', 'stat', 'tip', 'announcement', 'event', 'product_spotlight', 'photo_headline', 'testimonial', 'myth_vs_fact'])
+    .enum([
+      'quote',
+      'stat',
+      'tip',
+      'announcement',
+      'event',
+      'product_spotlight',
+      'photo_headline',
+      'testimonial',
+      'myth_vs_fact',
+    ])
     .default('quote'),
   kicker: z.string().max(80).optional(),
   headline: z.string().max(160).optional(),
@@ -195,9 +205,7 @@ export const AiDisclosureSchema = z.object({
   imagesGenerated: z.boolean().default(false),
   voiceGenerated: z.boolean().default(false),
   videoGenerated: z.boolean().default(false),
-  recommendedPlatformLabel: z
-    .enum(['none', 'ai_assisted', 'made_with_ai'])
-    .default('made_with_ai'),
+  recommendedPlatformLabel: z.enum(['none', 'ai_assisted', 'made_with_ai']).default('made_with_ai'),
 });
 export type AiDisclosure = z.infer<typeof AiDisclosureSchema>;
 
@@ -218,7 +226,12 @@ export type AssetQaReport = z.infer<typeof AssetQaReportSchema>;
 export function defaultAssetSpec(kind: AssetKind, title: string): AnyAssetSpec {
   switch (kind) {
     case 'POST':
-      return PostSpecSchema.parse({ layout: 'quote', headline: title, body: title, altText: title });
+      return PostSpecSchema.parse({
+        layout: 'quote',
+        headline: title,
+        body: title,
+        altText: title,
+      });
     case 'CAROUSEL':
       return CarouselSpecSchema.parse({
         slides: [
@@ -237,10 +250,31 @@ export function defaultAssetSpec(kind: AssetKind, title: string): AnyAssetSpec {
       return SlidesSpecSchema.parse({
         slides: [
           { layout: 'title', title, subtitle: 'Overview', speakerNotes: title },
-          { layout: 'agenda', title: 'Agenda', bullets: ['Context', 'Approach', 'Next steps'], speakerNotes: '' },
-          { layout: 'bullets', title: 'Key Takeaways', bullets: ['First point', 'Second point'], speakerNotes: '' },
-          { layout: 'big_number', title: 'Impact', statValue: '3x', statLabel: 'Faster workflow', speakerNotes: '' },
-          { layout: 'cta', title: 'Next Steps', subtitle: 'Start your pilot today', speakerNotes: '' },
+          {
+            layout: 'agenda',
+            title: 'Agenda',
+            bullets: ['Context', 'Approach', 'Next steps'],
+            speakerNotes: '',
+          },
+          {
+            layout: 'bullets',
+            title: 'Key Takeaways',
+            bullets: ['First point', 'Second point'],
+            speakerNotes: '',
+          },
+          {
+            layout: 'big_number',
+            title: 'Impact',
+            statValue: '3x',
+            statLabel: 'Faster workflow',
+            speakerNotes: '',
+          },
+          {
+            layout: 'cta',
+            title: 'Next Steps',
+            subtitle: 'Start your pilot today',
+            speakerNotes: '',
+          },
         ],
         altTexts: ['Title slide', 'Agenda', 'Key Takeaways', 'Impact', 'Next Steps'],
       });
@@ -248,9 +282,41 @@ export function defaultAssetSpec(kind: AssetKind, title: string): AnyAssetSpec {
       return ReelSpecSchema.parse({
         scenes: [
           { kind: 'headline', onScreenText: title, voiceover: `Here is how to master ${title}.` },
-          { kind: 'list', onScreenText: 'Three quick wins', voiceover: 'Focus on clarity, speed, and proof.' },
-          { kind: 'end_card', onScreenText: 'Follow for more', voiceover: 'Save this guide and share it with your team.' },
+          {
+            kind: 'list',
+            onScreenText: 'Three quick wins',
+            voiceover: 'Focus on clarity, speed, and proof.',
+          },
+          {
+            kind: 'end_card',
+            onScreenText: 'Follow for more',
+            voiceover: 'Save this guide and share it with your team.',
+          },
         ],
       });
+  }
+}
+
+/**
+ * The template that can actually draw a post layout. Layouts built around a
+ * picture fall back to a text design when the post has no image.
+ */
+export function templateIdForPost(spec: PostSpec): string {
+  switch (spec.layout) {
+    case 'stat':
+      return 'post.stat.v1';
+    case 'tip':
+    case 'myth_vs_fact':
+      return 'post.tip.v1';
+    case 'announcement':
+    case 'event':
+    case 'product_spotlight':
+      return 'post.announcement.v1';
+    case 'photo_headline':
+      return spec.imageId ? 'post.photo-headline.v1' : 'post.announcement.v1';
+    case 'testimonial':
+      return spec.imageId ? 'post.photo-headline.v1' : 'post.quote.v1';
+    case 'quote':
+      return 'post.quote.v1';
   }
 }

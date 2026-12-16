@@ -72,6 +72,27 @@ export function buildSilentWavHeader(durationMs: number, sampleRate = 16000): Bu
   return Buffer.concat([header, Buffer.alloc(Math.min(dataSize, 4096))]);
 }
 
+/** Real length of a PCM WAV, or null if it is not one. */
+export function wavDurationMs(bytes: Buffer): number | null {
+  if (bytes.byteLength < 44 || bytes.toString('ascii', 0, 4) !== 'RIFF') return null;
+  let offset = 12;
+  let byteRate = 0;
+  while (offset + 8 <= bytes.byteLength) {
+    const id = bytes.toString('ascii', offset, offset + 4);
+    const size = bytes.readUInt32LE(offset + 4);
+    if (id === 'fmt ' && offset + 20 <= bytes.byteLength)
+      byteRate = bytes.readUInt32LE(offset + 16);
+    if (id === 'data') {
+      if (byteRate === 0) return null;
+      // Streamed WAVs declare a placeholder size, so trust the bytes we have.
+      const available = Math.min(size, bytes.byteLength - offset - 8);
+      return Math.round((available / byteRate) * 1000);
+    }
+    offset += 8 + size + (size % 2);
+  }
+  return null;
+}
+
 export function estimateProportionalWordTimestamps(
   text: string,
   durationMs: number,
@@ -191,7 +212,9 @@ export class ElevenLabsTtsProvider implements TtsProvider {
       }
     }
 
-    const lastEnd = words[words.length - 1]?.endMs ?? Math.max(1500, Math.round((input.text.split(/\s+/).length / 2.5) * 1000));
+    const lastEnd =
+      words[words.length - 1]?.endMs ??
+      Math.max(1500, Math.round((input.text.split(/\s+/).length / 2.5) * 1000));
     const finalWords =
       words.length > 0 ? words : estimateProportionalWordTimestamps(input.text, lastEnd);
 
@@ -245,7 +268,8 @@ export class OpenAiTtsProvider implements TtsProvider {
 
     const audioBytes = Buffer.from(await res.arrayBuffer());
     const wordLen = Math.max(1, input.text.trim().split(/\s+/).filter(Boolean).length);
-    const durationMs = Math.max(1500, Math.round((wordLen / (2.5 * speed)) * 1000));
+    const durationMs =
+      wavDurationMs(audioBytes) ?? Math.max(1500, Math.round((wordLen / (2.5 * speed)) * 1000));
     const words = estimateProportionalWordTimestamps(input.text, durationMs);
 
     return {
@@ -301,7 +325,10 @@ function formatSubtitleTime(ms: number, decimalSep: ',' | '.'): string {
   return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}${decimalSep}${String(millis).padStart(3, '0')}`;
 }
 
-function groupWordsIntoCues(words: ReadonlyArray<WordTimestamp>, maxWordsPerCue = 5): Array<{ startMs: number; endMs: number; text: string }> {
+function groupWordsIntoCues(
+  words: ReadonlyArray<WordTimestamp>,
+  maxWordsPerCue = 5,
+): Array<{ startMs: number; endMs: number; text: string }> {
   const cues: Array<{ startMs: number; endMs: number; text: string }> = [];
   for (let i = 0; i < words.length; i += maxWordsPerCue) {
     const slice = words.slice(i, i + maxWordsPerCue);

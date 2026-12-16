@@ -111,6 +111,12 @@ openssl rand -hex 32      # INNGEST_EVENT_KEY, and separately INNGEST_SIGNING_KE
 chmod 600 /opt/scribe/.env
 ```
 
+`S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` are required: they become the login
+of the bundled MinIO, which holds every image and video. Use any name for the
+first and `openssl rand -hex 24` for the second. **An existing server needs both
+added to `.env` before the first deploy that includes the studio**, or
+`docker compose up` stops with an error.
+
 Back up `ENCRYPTION_KEY` somewhere safe. Without it every stored CMS
 credential is unreadable.
 

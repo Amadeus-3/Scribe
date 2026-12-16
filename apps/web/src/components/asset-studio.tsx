@@ -6,6 +6,7 @@ import {
   getCanvasDimensions,
   getTemplate,
   listTemplates,
+  specItemToRenderData,
   type AspectRatio,
   type ColorSchemeName,
   type TemplateBrandKit,
@@ -65,20 +66,12 @@ export function AssetStudio({
   const [templateId, setTemplateId] = useState(initialTemplateId);
   const [activeIndex, setActiveIndex] = useState(0);
   const [showSafeZones, setShowSafeZones] = useState(false);
-  const [activeProfile, setActiveProfile] = useState(
-    formatProfiles[0] ?? 'instagram_feed',
-  );
+  const [activeProfile, setActiveProfile] = useState(formatProfiles[0] ?? 'instagram_feed');
   const [copiedMsg, setCopiedMsg] = useState<string | null>(null);
   const [state, formAction, pending] = useActionState(saveAction, initialFormState);
 
-  const compatibleTemplates = useMemo(
-    () => listTemplates({ kind, language }),
-    [kind, language],
-  );
-  const tpl =
-    getTemplate(templateId) ??
-    compatibleTemplates[0] ??
-    listTemplates({ kind })[0];
+  const compatibleTemplates = useMemo(() => listTemplates({ kind, language }), [kind, language]);
+  const tpl = getTemplate(templateId) ?? compatibleTemplates[0] ?? listTemplates({ kind })[0];
 
   const colorScheme =
     spec.colorScheme === 'dark' || spec.colorScheme === 'brand'
@@ -112,33 +105,20 @@ export function AssetStudio({
   const currentItem = useMemo(() => items[clampedIdx] ?? {}, [items, clampedIdx]);
 
   const renderData: TemplateRenderData = useMemo(() => {
-    const strVal = (k: string): string | undefined =>
-      typeof currentItem[k] === 'string' ? (currentItem[k] as string) : undefined;
     return {
-      layout: strVal('layout') ?? strVal('kind'),
-      kicker: strVal('kicker'),
-      headline: strVal('headline') ?? strVal('heading') ?? strVal('title') ?? strVal('onScreenText'),
-      body: strVal('body') ?? strVal('subtitle') ?? strVal('voiceover'),
-      quote: strVal('quote'),
-      attribution: strVal('attribution'),
-      statValue: strVal('statValue') ?? strVal('value'),
-      statLabel: strVal('statLabel') ?? strVal('label'),
-      items: Array.isArray(currentItem.items)
-        ? (currentItem.items as string[])
-        : Array.isArray(currentItem.bullets)
-          ? (currentItem.bullets as string[])
-          : undefined,
-      ctaText: strVal('action') ?? strVal('ctaText'),
-      slideIndex: clampedIdx,
-      slideCount: items.length,
+      ...specItemToRenderData(
+        currentItem,
+        { index: clampedIdx, count: items.length },
+        (mediaFileId) => `/api/media/${mediaFileId}`,
+      ),
       showSafeZones,
       captionWords:
         typeof currentItem.voiceover === 'string'
-          ? (currentItem.voiceover as string)
+          ? currentItem.voiceover
               .split(/\s+/)
               .filter(Boolean)
-              .slice(0, 6)
-              .map((w, i) => ({ word: w, active: i === 1 }))
+              .slice(0, 5)
+              .map((word, i) => ({ word, active: i === 1 }))
           : undefined,
     };
   }, [currentItem, clampedIdx, items.length, showSafeZones]);
@@ -281,7 +261,10 @@ export function AssetStudio({
         ) : null}
       </div>
 
-      <form action={formAction} className="space-y-5 rounded-[4px] border border-border bg-panel p-5">
+      <form
+        action={formAction}
+        className="space-y-5 rounded-[4px] border border-border bg-panel p-5"
+      >
         <input type="hidden" name="specJson" value={JSON.stringify(spec)} />
         <input type="hidden" name="copyJson" value={JSON.stringify(copy)} />
 
@@ -300,7 +283,10 @@ export function AssetStudio({
             />
           </div>
           <div>
-            <label htmlFor="asset-template" className="mb-1.5 block text-[13px] font-semibold text-fg">
+            <label
+              htmlFor="asset-template"
+              className="mb-1.5 block text-[13px] font-semibold text-fg"
+            >
               Template
             </label>
             <select
@@ -319,7 +305,10 @@ export function AssetStudio({
             </select>
           </div>
           <div>
-            <label htmlFor="asset-scheme" className="mb-1.5 block text-[13px] font-semibold text-fg">
+            <label
+              htmlFor="asset-scheme"
+              className="mb-1.5 block text-[13px] font-semibold text-fg"
+            >
               Color scheme
             </label>
             <select
@@ -347,7 +336,10 @@ export function AssetStudio({
             {arrayKey ? `Item ${clampedIdx + 1} content` : 'Asset content'}
           </div>
           <div>
-            <label htmlFor="asset-headline" className="mb-1.5 flex items-center justify-between text-[13px] font-semibold text-fg">
+            <label
+              htmlFor="asset-headline"
+              className="mb-1.5 flex items-center justify-between text-[13px] font-semibold text-fg"
+            >
               <span>Headline / Hook</span>
               <span className="font-mono text-[11px] font-normal text-muted">
                 {(renderData.headline ?? '').length} chars
@@ -382,7 +374,11 @@ export function AssetStudio({
               id="asset-body"
               rows={3}
               disabled={!canEdit}
-              value={renderData.body ?? ''}
+              value={
+                typeof currentItem.voiceover === 'string'
+                  ? currentItem.voiceover
+                  : (renderData.body ?? '')
+              }
               onChange={(e) => {
                 const key =
                   'voiceover' in currentItem
@@ -443,7 +439,10 @@ export function AssetStudio({
           ) : null}
 
           <div>
-            <label htmlFor="asset-caption" className="mb-1.5 flex items-center justify-between text-[13px] font-semibold text-fg">
+            <label
+              htmlFor="asset-caption"
+              className="mb-1.5 flex items-center justify-between text-[13px] font-semibold text-fg"
+            >
               <span>Caption</span>
               <span className="font-mono text-[11px] font-normal text-muted">
                 {currentCopy.caption.length} chars
@@ -459,7 +458,10 @@ export function AssetStudio({
             />
           </div>
           <div>
-            <label htmlFor="asset-hashtags" className="mb-1.5 block text-[13px] font-semibold text-fg">
+            <label
+              htmlFor="asset-hashtags"
+              className="mb-1.5 block text-[13px] font-semibold text-fg"
+            >
               Hashtags (space/comma separated)
             </label>
             <input
@@ -490,7 +492,7 @@ export function AssetStudio({
               className={buttonClass({ variant: 'primary' })}
             >
               {pending ? <Spinner size={14} /> : null}
-              <span>{pending ? 'Saving…' : 'Save spec & re-run QA'}</span>
+              <span>{pending ? 'Saving…' : 'Save and draw new files'}</span>
             </button>
             {state.error ? (
               <span role="alert" className="inline-flex items-center gap-1.5 text-xs text-danger">

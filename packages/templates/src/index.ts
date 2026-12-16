@@ -1,6 +1,7 @@
 export * from './types';
 export * from './text-fit';
 export * from './registry';
+export * from './render-data';
 export * from './layouts/shared';
 export * from './layouts/post-templates';
 export * from './layouts/carousel-templates';

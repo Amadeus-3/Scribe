@@ -22,16 +22,20 @@ COPY packages/templates/package.json packages/templates/
 COPY apps/renderer/package.json apps/renderer/
 
 RUN pnpm install --frozen-lockfile --filter @scribe/renderer...
-RUN pnpm --filter @scribe/renderer exec playwright install chromium
+# Outside /root, so the unprivileged runtime user can read it.
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN pnpm --filter @scribe/renderer exec playwright-core install --with-deps chromium
 
-COPY packages/core packages/core
-COPY packages/templates packages/templates
-COPY apps/renderer apps/renderer
+# Owned by the runtime user: file modes come from the build machine, and a
+# source file that is private there would be unreadable here.
+RUN groupadd --system --gid 1001 scribe && useradd --system --create-home --uid 1001 --gid scribe scribe
+COPY --chown=scribe:scribe packages/core packages/core
+COPY --chown=scribe:scribe packages/templates packages/templates
+COPY --chown=scribe:scribe apps/renderer apps/renderer
 
 RUN pnpm --filter @scribe/core db:generate
 
-RUN groupadd --system --gid 1001 scribe && useradd --system --uid 1001 --gid scribe scribe
-RUN mkdir -p /cache/fonts /tmp/scribe-render && chown -R scribe:scribe /cache /tmp/scribe-render
+RUN mkdir -p /cache/fonts /media && chown -R scribe:scribe /cache /media
 USER scribe
 
 ENV NODE_ENV=production
@@ -39,4 +43,6 @@ ENV RENDERER_PORT=3200
 ENV SCRIBE_FONT_CACHE_DIR=/cache/fonts
 
 EXPOSE 3200
-CMD ["pnpm", "--filter", "@scribe/renderer", "start"]
+# Not through pnpm: corepack would try to download it at startup.
+WORKDIR /app/apps/renderer
+CMD ["node_modules/.bin/tsx", "src/server.ts"]

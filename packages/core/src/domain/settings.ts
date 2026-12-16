@@ -33,6 +33,13 @@ export const SettingsSchema = z.object({
     .default({ POST: 3, CAROUSEL: 1, STORY: 1, SLIDES: 0, REEL: 1 }),
   tts_provider: z.enum(['mock', 'elevenlabs', 'openai']).default('mock'),
   tts_default_voice: z.string().min(1).default('default'),
+  /** Estimated USD per 1,000 characters of voice-over; adjust to your plan. */
+  tts_pricing: z
+    .object({
+      elevenlabs: z.number().nonnegative().default(0.3),
+      openai: z.number().nonnegative().default(0.02),
+    })
+    .default({ elevenlabs: 0.3, openai: 0.02 }),
   render_max_concurrency: z.number().int().positive().max(8).default(1),
   reel_max_seconds: z.number().int().min(15).max(90).default(60),
   media_retention_days_unapproved: z.number().int().positive().max(365).default(30),
@@ -157,11 +164,9 @@ export const SettingsSchema = z.object({
     }),
 
   // Flat per-image price in USD (image providers bill per image, not per token).
-  image_pricing: z
-    .record(z.string(), z.object({ perImageUsd: z.number().nonnegative() }))
-    .default({
-      'gemini-3.1-flash-image': { perImageUsd: 0.039 },
-    }),
+  image_pricing: z.record(z.string(), z.object({ perImageUsd: z.number().nonnegative() })).default({
+    'gemini-3.1-flash-image': { perImageUsd: 0.039 },
+  }),
 });
 
 export type Settings = z.infer<typeof SettingsSchema>;

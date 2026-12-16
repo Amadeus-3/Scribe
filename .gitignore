@@ -18,6 +18,9 @@ test-results/
 # Prisma generated client (regenerated on install/build)
 packages/core/src/generated/
 
+# Media files when no S3 storage is configured
+.scribe-media/
+
 # Env & secrets — NEVER commit
 .env
 .env.*

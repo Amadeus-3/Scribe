@@ -13,6 +13,7 @@ import {
   inputClass,
 } from '@/components/ui';
 import { ActionForm } from '@/components/action-form';
+import { LanguageOptions } from '@/components/language-options';
 import { createCampaignAction } from '@/server/actions';
 
 export default async function CampaignsPage() {
@@ -33,7 +34,10 @@ export default async function CampaignsPage() {
       />
 
       <div className="grid gap-4 lg:grid-cols-[1.2fr_380px]">
-        <Card title={`Campaigns (${campaigns.length})`} description="Each asset inside a campaign keeps its own independent review gate.">
+        <Card
+          title={`Campaigns (${campaigns.length})`}
+          description="Each asset inside a campaign keeps its own independent review gate."
+        >
           {campaigns.length === 0 ? (
             <EmptyState
               title="No campaigns yet"
@@ -56,7 +60,10 @@ export default async function CampaignsPage() {
                   {campaigns.map((c) => (
                     <tr key={c.id} className="border-b border-border last:border-0">
                       <td className="py-3">
-                        <Link href={`/campaigns/${c.id}`} className="font-medium text-fg hover:text-accent">
+                        <Link
+                          href={`/campaigns/${c.id}`}
+                          className="font-medium text-fg hover:text-accent"
+                        >
                           {c.title}
                         </Link>
                       </td>
@@ -84,7 +91,10 @@ export default async function CampaignsPage() {
           )}
         </Card>
 
-        <Card title="New Campaign" description="Define one shared topic/brief and fan out planned formats.">
+        <Card
+          title="New Campaign"
+          description="Give a topic and how many of each format. Scribe writes the brief and the content."
+        >
           {canCreate && brands.length > 0 ? (
             <ActionForm action={createCampaignAction} submitLabel="Create campaign">
               <Field label="Brand" name="brandId">
@@ -103,38 +113,86 @@ export default async function CampaignsPage() {
                 </select>
               </Field>
               <Field label="Campaign title / topic" name="title">
-                <input id="title" name="title" required placeholder="B2B SaaS Pricing Playbook" className={inputClass} />
+                <input
+                  id="title"
+                  name="title"
+                  required
+                  placeholder="B2B SaaS Pricing Playbook"
+                  className={inputClass}
+                />
               </Field>
-              <Field label="Core message" name="coreMessage">
-                <input id="coreMessage" name="coreMessage" placeholder="Value metrics scale NRR faster than seat pricing." className={inputClass} />
+              <Field label="What should it say? (optional)" name="notes">
+                <textarea
+                  id="notes"
+                  name="notes"
+                  rows={4}
+                  maxLength={2000}
+                  placeholder="Offers, dates, points the client wants to make, things to avoid."
+                  className={inputClass}
+                />
               </Field>
               <div className="grid gap-2 sm:grid-cols-3">
                 <Field label="Posts" name="postCount">
-                  <input id="postCount" name="postCount" type="number" min={0} max={10} defaultValue={2} className={inputClass} />
+                  <input
+                    id="postCount"
+                    name="postCount"
+                    type="number"
+                    min={0}
+                    max={10}
+                    defaultValue={2}
+                    className={inputClass}
+                  />
                 </Field>
                 <Field label="Carousels" name="carouselCount">
-                  <input id="carouselCount" name="carouselCount" type="number" min={0} max={5} defaultValue={1} className={inputClass} />
+                  <input
+                    id="carouselCount"
+                    name="carouselCount"
+                    type="number"
+                    min={0}
+                    max={5}
+                    defaultValue={1}
+                    className={inputClass}
+                  />
                 </Field>
                 <Field label="Stories" name="storyCount">
-                  <input id="storyCount" name="storyCount" type="number" min={0} max={5} defaultValue={1} className={inputClass} />
+                  <input
+                    id="storyCount"
+                    name="storyCount"
+                    type="number"
+                    min={0}
+                    max={5}
+                    defaultValue={1}
+                    className={inputClass}
+                  />
                 </Field>
                 <Field label="Decks" name="slidesCount">
-                  <input id="slidesCount" name="slidesCount" type="number" min={0} max={3} defaultValue={0} className={inputClass} />
+                  <input
+                    id="slidesCount"
+                    name="slidesCount"
+                    type="number"
+                    min={0}
+                    max={3}
+                    defaultValue={0}
+                    className={inputClass}
+                  />
                 </Field>
                 <Field label="Reels" name="reelCount">
-                  <input id="reelCount" name="reelCount" type="number" min={0} max={3} defaultValue={1} className={inputClass} />
+                  <input
+                    id="reelCount"
+                    name="reelCount"
+                    type="number"
+                    min={0}
+                    max={3}
+                    defaultValue={1}
+                    className={inputClass}
+                  />
                 </Field>
                 <Field label="Language" name="language">
                   <select id="language" name="language" defaultValue="en" className={inputClass}>
-                    <option value="en">EN</option>
-                    <option value="ar">AR</option>
+                    <LanguageOptions />
                   </select>
                 </Field>
               </div>
-              <label className="flex items-center gap-2 text-xs text-muted">
-                <input type="checkbox" name="fanOutNow" defaultChecked />
-                Fan out planned assets immediately
-              </label>
             </ActionForm>
           ) : (
             <p className="text-xs text-muted">Onboard a brand first or check permissions.</p>

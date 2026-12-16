@@ -37,6 +37,7 @@ export type UsagePurpose =
   | 'discovery_web'
   | 'campaign_brief'
   | 'asset_spec'
+  | 'asset_image'
   | 'tts_voiceover'
   | 'render_asset';
 
