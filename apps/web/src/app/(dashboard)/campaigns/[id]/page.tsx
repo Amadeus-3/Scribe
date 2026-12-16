@@ -56,7 +56,7 @@ export default async function CampaignDetailPage({ params }: { params: Promise<{
                 href={`/api/campaigns/${campaign.id}/export`}
                 className={buttonClass({ variant: 'primary', size: 'sm' })}
               >
-                Download campaign bundle (ZIP + posting-plan.csv)
+                Download campaign (ZIP)
               </a>
             ) : null}
           </div>

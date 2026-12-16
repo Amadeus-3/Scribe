@@ -16,7 +16,13 @@ export interface BuildSlideDeckPptxOptions {
   brandKit: BrandKitSnapshot;
 }
 
-function paragraphXml(text: string, font: string, sizePt: number, colorHex: string, bold = false): string {
+function paragraphXml(
+  text: string,
+  font: string,
+  sizePt: number,
+  colorHex: string,
+  bold = false,
+): string {
   const sz = Math.round(sizePt * 100);
   const b = bold ? ' b="1"' : '';
   return `<a:p><a:r><a:rPr lang="en-US" sz="${sz}"${b} dirty="0"><a:solidFill><a:srgbClr val="${colorHex}"/></a:solidFill><a:latin typeface="${escapeXml(font)}"/></a:rPr><a:t>${escapeXml(text)}</a:t></a:r></a:p>`;
@@ -158,13 +164,31 @@ function buildSlideXml(
         box: SLIDE_GRID.bodyMain,
         fillHex: surfaceHex,
         paragraphs: [
-          paragraphXml(`“${slide.quote ?? slide.subtitle ?? slide.title}”`, hFont, 26, textHex, true),
-          ...(slide.attribution ? [paragraphXml(`— ${slide.attribution}`, bFont, 18, accentHex)] : []),
+          paragraphXml(
+            `“${slide.quote ?? slide.subtitle ?? slide.title}”`,
+            hFont,
+            26,
+            textHex,
+            true,
+          ),
+          ...(slide.attribution
+            ? [paragraphXml(`— ${slide.attribution}`, bFont, 18, accentHex)]
+            : []),
         ],
       }),
     );
   } else if (slide.layout === 'table' && slide.tableRows.length > 0) {
-    shapes.push(tableXml(shapeId++, SLIDE_GRID.bodyMain, slide.tableRows, bFont, textHex, surfaceHex, borderHex));
+    shapes.push(
+      tableXml(
+        shapeId++,
+        SLIDE_GRID.bodyMain,
+        slide.tableRows,
+        bFont,
+        textHex,
+        surfaceHex,
+        borderHex,
+      ),
+    );
   } else if (slide.layout === 'chart' && slide.chartBars.length > 0) {
     const maxVal = Math.max(1, ...slide.chartBars.map((b) => Math.abs(b.value)));
     const barSlotHeight = Math.floor(SLIDE_GRID.bodyMain.cy / Math.max(1, slide.chartBars.length));
@@ -192,14 +216,15 @@ function buildSlideXml(
         }),
       );
     });
-  } else {
-    const lines = slide.bullets.length > 0 ? slide.bullets : slide.subtitle ? [slide.subtitle] : [slide.title];
+  } else if (slide.bullets.length > 0) {
+    // A slide without bullets (title, section, closing) already shows its
+    // subtitle under the title; repeating it here doubled it.
     shapes.push(
       textShapeXml({
         id: shapeId++,
         name: 'Body',
         box: SLIDE_GRID.bodyMain,
-        paragraphs: lines.map((line) => paragraphXml(`• ${line}`, bFont, 20, textHex)),
+        paragraphs: slide.bullets.map((line) => paragraphXml(`• ${line}`, bFont, 20, textHex)),
       }),
     );
   }

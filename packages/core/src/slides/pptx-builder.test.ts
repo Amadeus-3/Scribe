@@ -37,8 +37,18 @@ describe('slides/pptx-builder', () => {
     const spec = SlidesSpecSchema.parse({
       colorScheme: 'light',
       slides: [
-        { layout: 'title', title: 'Q1 SaaS Growth', subtitle: 'Board Deck', speakerNotes: 'Introduce Q1 metrics.' },
-        { layout: 'bullets', title: 'Agenda', bullets: ['Retention', 'Pricing'], speakerNotes: 'Cover priorities.' },
+        {
+          layout: 'title',
+          title: 'Q1 SaaS Growth',
+          subtitle: 'Board Deck',
+          speakerNotes: 'Introduce Q1 metrics.',
+        },
+        {
+          layout: 'bullets',
+          title: 'Agenda',
+          bullets: ['Retention', 'Pricing'],
+          speakerNotes: 'Cover priorities.',
+        },
         {
           layout: 'chart',
           title: 'MRR by Tier',
@@ -58,7 +68,12 @@ describe('slides/pptx-builder', () => {
           ],
           speakerNotes: 'Summarize plans.',
         },
-        { layout: 'cta', title: 'Approve Q2 Roadmap', subtitle: 'Thank you', speakerNotes: 'Ask for sign-off.' },
+        {
+          layout: 'cta',
+          title: 'Approve Q2 Roadmap',
+          subtitle: 'Thank you',
+          speakerNotes: 'Ask for sign-off.',
+        },
       ],
       altTexts: ['Title', 'Agenda', 'Chart', 'Table', 'CTA'],
     });
@@ -87,5 +102,17 @@ describe('slides/pptx-builder', () => {
 
     const notesXml = readZipEntryText(pptx, 'ppt/notesSlides/notesSlide1.xml');
     expect(notesXml).toContain('Introduce Q1 metrics.');
+  });
+
+  it('shows a title slide subtitle once, not again as a bullet', () => {
+    const spec = SlidesSpecSchema.parse({
+      slides: [
+        { layout: 'title', title: 'Deck', subtitle: 'Only once' },
+        ...['A', 'B', 'C', 'D'].map((title) => ({ layout: 'bullets', title, bullets: ['x'] })),
+      ],
+    });
+    const pptx = buildSlideDeckPptx({ title: 'Deck', spec, brandKit: defaultBrandKitSnapshot() });
+    const slide = readZipEntryText(pptx, 'ppt/slides/slide1.xml');
+    expect(slide.split('Only once')).toHaveLength(2);
   });
 });

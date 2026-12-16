@@ -90,7 +90,7 @@ export function AssetResult({
                   <img
                     src={`/api/media/${still.mediaFileId}`}
                     alt={`${asset.title}, image ${still.index + 1} of ${stills.length}`}
-                    className="h-72 w-auto rounded-[4px] border border-border"
+                    className="h-auto max-h-72 w-auto max-w-[80vw] rounded-[4px] border border-border"
                   />
                 </a>
               </li>
