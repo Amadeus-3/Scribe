@@ -1,13 +1,23 @@
 import NextAuth from 'next-auth';
 import Credentials from 'next-auth/providers/credentials';
-import { prisma, logger, authenticateWithPassword, getUserAccess } from '@scribe/core';
+import Google from 'next-auth/providers/google';
+import {
+  prisma,
+  logger,
+  authenticateWithGoogle,
+  authenticateWithPassword,
+  findUserIdByEmail,
+  getUserAccess,
+} from '@scribe/core';
 import type { Role } from '@scribe/core';
 import { authConfig } from './auth.config';
+import { GOOGLE_REFUSAL_CODE, googleSignInCredentials } from './lib/google-sign-in';
 
 /**
- * Full Auth.js config (Node runtime): email + password, JWT sessions
- * (Spec §10.2). The password check lives in @scribe/core
- * (authenticateWithPassword) so it is integration-tested without Auth.js.
+ * Full Auth.js config (Node runtime): email + password, plus Google when
+ * AUTH_GOOGLE_ID/SECRET are set, with JWT sessions (Spec §10.2). Who may sign
+ * in lives in @scribe/core (authenticateWithPassword, authenticateWithGoogle)
+ * so it is integration-tested without Auth.js. Google never creates accounts.
  *
  * JWT sessions let middleware authorize at the edge without a DB hit; this
  * file re-reads role and status from the database at sign-in and again every
@@ -15,6 +25,8 @@ import { authConfig } from './auth.config';
  * without waiting for the JWT to expire.
  */
 const ACCESS_REFRESH_MS = 5 * 60 * 1000;
+
+const google = googleSignInCredentials();
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
   ...authConfig,
@@ -36,14 +48,33 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         return { id: result.user.id, email: result.user.email, role: result.user.role };
       },
     }),
+    ...(google ? [Google({ clientId: google.clientId, clientSecret: google.clientSecret })] : []),
   ],
   callbacks: {
     ...authConfig.callbacks,
-    async jwt({ token, user }) {
+    async signIn({ account, profile }) {
+      if (account?.provider !== 'google') return true;
+      const result = await authenticateWithGoogle(prisma, {
+        email: profile?.email,
+        subject: account.providerAccountId,
+        emailVerified: profile?.email_verified,
+      });
+      if (!result.ok) {
+        logger.warn({ reason: result.reason }, 'Blocked Google sign-in');
+        return `/login?error=${GOOGLE_REFUSAL_CODE[result.reason]}`;
+      }
+      return true;
+    },
+    async jwt({ token, user, account }) {
       // `user` is only present on sign-in; read the authoritative role from DB.
-      if (user?.id) {
-        const access = await getUserAccess(prisma, user.id);
-        token.id = user.id;
+      if (user) {
+        // A Google `user.id` is Google's id, not ours: map the email signIn
+        // just admitted to its Scribe account.
+        const id =
+          account?.provider === 'google' ? await findUserIdByEmail(prisma, user.email) : user.id;
+        if (!id) return null;
+        const access = await getUserAccess(prisma, id);
+        token.id = id;
         token.role = access?.role ?? 'VIEWER';
         token.accessCheckedAt = Date.now();
         return token;

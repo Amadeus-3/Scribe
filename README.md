@@ -44,7 +44,9 @@ That starts Postgres, Inngest, Mailpit, the web app on http://localhost:4000
 and the worker. The first visit opens `/setup`, where you create the
 administrator account (email + password). Invite everyone else from the Team
 page: each invitation is a link you can email (once SMTP is set) or paste to
-them. Then in Settings add an OpenRouter key and a
+them. With a Google OAuth client set (`AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET`),
+people can also continue with Google, using an email that has an account or an
+invitation. Then in Settings add an OpenRouter key and a
 Gemini key, create a site with its Strapi token and style guide, seed some
 keywords, and turn autopilot on.
 

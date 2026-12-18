@@ -60,6 +60,16 @@ function passwordsMatch(formData: FormData): FormState | null {
   return null;
 }
 
+/**
+ * Start "Continue with Google". Auth.js answers with a redirect to Google's
+ * consent page; who may come back in is decided by authenticateWithGoogle.
+ * A server action (not a plain form post) so the cross-site redirect is a
+ * navigation the CSP allows.
+ */
+export async function googleSignInAction(formData: FormData): Promise<void> {
+  await signIn('google', { redirectTo: safeRedirectPath(formData.get('callbackUrl')) });
+}
+
 export async function loginAction(_prev: FormState, formData: FormData): Promise<FormState> {
   return establishSession(
     str(formData.get('email')),

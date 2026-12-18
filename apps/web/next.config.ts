@@ -19,7 +19,8 @@ const contentSecurityPolicy = [
   "connect-src 'self' https://*.sentry.io https://*.ingest.sentry.io https://*.ingest.*.sentry.io",
   "frame-ancestors 'none'",
   "base-uri 'self'",
-  "form-action 'self'",
+  // Google sign-in redirects the browser to Google's consent page.
+  "form-action 'self' https://accounts.google.com",
   "object-src 'none'",
   'upgrade-insecure-requests',
 ].join('; ');

@@ -4,6 +4,7 @@ import { AuthorizationError, type Actor } from '../auth/authorize';
 import { inviteUser, setUserStatus } from './user-service';
 import {
   AuthFlowError,
+  authenticateWithGoogle,
   authenticateWithPassword,
   bootstrapAdmin,
   changeOwnPassword,
@@ -315,5 +316,99 @@ describe('password reset', () => {
         where: { action: 'user.passwordChanged', metadata: { path: ['via'], equals: 'settings' } },
       }),
     ).toBe(1);
+  });
+});
+
+describe('authenticateWithGoogle', () => {
+  const google = (email: string, subject = 'google-sub-1', emailVerified: unknown = true) =>
+    authenticateWithGoogle(db, { email, subject, emailVerified });
+
+  it('signs in an existing account, links the Google account once, and stamps lastLoginAt', async () => {
+    const actor = await bootstrap();
+
+    const first = await google(' A@Test.local ');
+    expect(first).toEqual({
+      ok: true,
+      user: { id: actor.id, email: 'a@test.local', role: 'ADMIN' },
+    });
+    const row = await db.user.findUniqueOrThrow({ where: { id: actor.id } });
+    expect(row.googleSubject).toBe('google-sub-1');
+    expect(row.lastLoginAt).toBeInstanceOf(Date);
+
+    expect((await google('a@test.local')).ok).toBe(true);
+    expect(
+      await db.auditLog.count({ where: { action: 'user.googleLinked', actorId: actor.id } }),
+    ).toBe(1);
+    // The password still works alongside Google.
+    expect((await authenticateWithPassword(db, { email: 'a@test.local', password: PW })).ok).toBe(
+      true,
+    );
+  });
+
+  it('refuses another Google account once one is linked to the email', async () => {
+    await bootstrap();
+    expect((await google('a@test.local', 'google-sub-1')).ok).toBe(true);
+    expect(await google('a@test.local', 'google-sub-2')).toEqual({
+      ok: false,
+      reason: 'google_account_mismatch',
+    });
+  });
+
+  it('never creates accounts: unknown emails are refused (no open sign-up)', async () => {
+    await bootstrap();
+    expect(await google('stranger@test.local')).toEqual({ ok: false, reason: 'unknown_email' });
+    expect(await db.user.count()).toBe(1);
+  });
+
+  it('refuses emails Google has not verified, and malformed input', async () => {
+    await bootstrap();
+    expect(await google('a@test.local', 'google-sub-1', false)).toEqual({
+      ok: false,
+      reason: 'unverified_email',
+    });
+    expect(await google('a@test.local', 'google-sub-1', 'true')).toEqual({
+      ok: false,
+      reason: 'unverified_email',
+    });
+    expect(
+      await authenticateWithGoogle(db, { email: 'a@test.local', emailVerified: true }),
+    ).toEqual({ ok: false, reason: 'invalid_input' });
+    expect(await google('not-an-email')).toEqual({ ok: false, reason: 'invalid_input' });
+    const row = await db.user.findUniqueOrThrow({ where: { email: 'a@test.local' } });
+    expect(row.googleSubject).toBeNull();
+  });
+
+  it('accepts a pending invitation for that email and retires its invite code', async () => {
+    const actor = await bootstrap();
+    const invited = await inviteUser(db, actor, { email: 'i@test.local', role: 'EDITOR' });
+
+    expect(await google('i@test.local', 'google-sub-9')).toEqual({
+      ok: true,
+      user: { id: invited.id, email: 'i@test.local', role: 'EDITOR' },
+    });
+    const row = await db.user.findUniqueOrThrow({ where: { id: invited.id } });
+    expect(row).toMatchObject({ status: 'ACTIVE', googleSubject: 'google-sub-9' });
+    expect(row.emailVerified).toBeInstanceOf(Date);
+    expect(row.passwordHash).toBeNull();
+    const accepted = await db.auditLog.findFirstOrThrow({
+      where: { action: 'user.invitationAccepted', actorId: invited.id },
+    });
+    expect(accepted.metadata).toMatchObject({ via: 'google' });
+    await expect(
+      redeemAuthCode(db, 'INVITE', { code: invited.code, password: PW }),
+    ).rejects.toThrow(/already used/);
+  });
+
+  it('refuses disabled accounts', async () => {
+    const actor = await bootstrap();
+    const invited = await inviteUser(db, actor, { email: 'i@test.local', role: 'EDITOR' });
+    await setUserStatus(db, actor, invited.id, 'DISABLED');
+    expect(await google('i@test.local')).toEqual({ ok: false, reason: 'disabled' });
+  });
+
+  it('lets in an active account that never had a password', async () => {
+    const actor = await bootstrap();
+    await db.user.update({ where: { id: actor.id }, data: { passwordHash: null } });
+    expect((await google('a@test.local')).ok).toBe(true);
   });
 });
