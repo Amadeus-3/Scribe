@@ -4,9 +4,11 @@ import { prisma, needsSetup } from '@scribe/core';
 import { AuthShell } from '@/components/auth-shell';
 import { ActionForm } from '@/components/action-form';
 import { CrossMark } from '@/components/brand';
+import { GoogleSignInButton, OrDivider } from '@/components/google-sign-in-button';
 import { Field, buttonClass, inputClass } from '@/components/ui';
 import { loginAction } from '@/server/auth-actions';
 import { safeRedirectPath } from '@/lib/app-url';
+import { googleSignInEnabled, signInErrorMessage } from '@/lib/google-sign-in';
 
 export const metadata = { title: 'Sign in — Scribe' };
 
@@ -22,20 +24,18 @@ export default async function LoginPage({
   if (await needsSetup(prisma)) redirect('/setup');
   const params = await searchParams;
   const callbackUrl = safeRedirectPath(params.callbackUrl);
-  // Auth.js lands here with ?error= when a session is rejected mid-flight.
-  const authError = typeof params.error === 'string';
+  // Auth.js lands here with ?error= when a session is rejected mid-flight or
+  // a Google sign-in is refused.
+  const authError = typeof params.error === 'string' ? signInErrorMessage(params.error) : null;
+  const withGoogle = googleSignInEnabled();
 
   return (
     <AuthShell
       title="Sign in"
-      description="Accounts are invite-only. Ask an admin for a code."
+      description="Accounts are invite-only. Ask an admin to invite you."
       footer={
         <div className="grid gap-3 pt-1">
-          <div className="flex items-center gap-2.5 text-[13px] text-muted">
-            <span className="flex-1 border-t border-border" />
-            <span>Have an invitation?</span>
-            <span className="flex-1 border-t border-border" />
-          </div>
+          <OrDivider label="Have an invite code?" />
           <Link
             href="/join"
             className={buttonClass({
@@ -54,8 +54,14 @@ export default async function LoginPage({
           className="flex items-center gap-2 rounded-[4px] border border-danger bg-danger/8 px-3 py-2 text-[13px] text-fg"
         >
           <CrossMark size={10} color="#FF6B57" />
-          <span>Your session ended. Sign in again.</span>
+          <span>{authError}</span>
         </p>
+      ) : null}
+      {withGoogle ? (
+        <>
+          <GoogleSignInButton callbackUrl={callbackUrl} />
+          <OrDivider />
+        </>
       ) : null}
       <ActionForm action={loginAction} submitLabel="Sign in" pendingLabel="Signing in…">
         <input type="hidden" name="callbackUrl" value={callbackUrl} />

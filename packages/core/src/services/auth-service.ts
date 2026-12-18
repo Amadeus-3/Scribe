@@ -28,6 +28,10 @@ import type { Db } from '../db/types';
  *  - reset code: for an existing account, issued by an admin from the Team
  *    page, by the owner via email, or by the operator's recovery command.
  *
+ * Google sign-in (when configured) is a fourth way in, never a way to create
+ * an account: it admits an existing account or a pending invitation for the
+ * same verified email, and pins the Google account it first saw.
+ *
  * Nothing here needs SMTP. Every mutation writes its AuditLog row in the same
  * transaction (Spec §10.1.6); admin-only operations go through authorize().
  */
@@ -168,6 +172,113 @@ export async function authenticateWithPassword(
 
   await db.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
   return { ok: true, user: { id: user.id, email: user.email, role: user.role } };
+}
+
+// ── Google sign-in ────────────────────────────────────────────────────────────
+
+export type GoogleSignInFailure =
+  | 'invalid_input'
+  | 'unverified_email'
+  | 'unknown_email'
+  | 'disabled'
+  | 'google_account_mismatch';
+
+export type GoogleSignInResult =
+  | { ok: true; user: AuthenticatedUser }
+  | { ok: false; reason: GoogleSignInFailure };
+
+const GoogleProfileSchema = z.object({
+  email: EmailSchema,
+  // Google's stable account id ("sub"). Emails can move between accounts; this cannot.
+  subject: z.string().trim().min(1).max(255),
+});
+
+/**
+ * Admit a Google sign-in. The email must be one Google has verified and must
+ * already belong to an account or a pending invitation: this never creates an
+ * account (Spec §10.2, no open sign-up). The first Google sign-in links that
+ * Google account; afterwards only that one is accepted for this email.
+ */
+export async function authenticateWithGoogle(
+  db: PrismaClient,
+  input: { email: unknown; subject?: unknown; emailVerified: unknown },
+): Promise<GoogleSignInResult> {
+  const parsed = GoogleProfileSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, reason: 'invalid_input' };
+  // Strictly boolean true: anything else (missing, "true") is not Google's word.
+  if (input.emailVerified !== true) return { ok: false, reason: 'unverified_email' };
+  const { email, subject } = parsed.data;
+
+  return db.$transaction(async (tx) => {
+    const user = await tx.user.findUnique({
+      where: { email },
+      select: {
+        id: true,
+        email: true,
+        role: true,
+        status: true,
+        googleSubject: true,
+        emailVerified: true,
+      },
+    });
+    if (!user) return { ok: false, reason: 'unknown_email' } as const;
+    if (user.status === 'DISABLED') return { ok: false, reason: 'disabled' } as const;
+    if (user.googleSubject && user.googleSubject !== subject) {
+      return { ok: false, reason: 'google_account_mismatch' } as const;
+    }
+    const linkedByAnother = await tx.user.findUnique({
+      where: { googleSubject: subject },
+      select: { id: true },
+    });
+    if (linkedByAnother && linkedByAnother.id !== user.id) {
+      return { ok: false, reason: 'google_account_mismatch' } as const;
+    }
+
+    const now = new Date();
+    const accepting = user.status === 'INVITED';
+    await tx.user.update({
+      where: { id: user.id },
+      data: {
+        googleSubject: subject,
+        status: 'ACTIVE',
+        emailVerified: user.emailVerified ?? now,
+        lastLoginAt: now,
+      },
+    });
+    if (accepting) {
+      // The invitation is answered; its code must not work a second time.
+      await tx.authToken.updateMany({
+        where: { userId: user.id, purpose: 'INVITE', usedAt: null },
+        data: { usedAt: now },
+      });
+      await recordAudit(tx, {
+        actorId: user.id,
+        actorType: 'human',
+        action: 'user.invitationAccepted',
+        entityType: 'User',
+        entityId: user.id,
+        metadata: { via: 'google' },
+      });
+    }
+    if (!user.googleSubject) {
+      await recordAudit(tx, {
+        actorId: user.id,
+        actorType: 'human',
+        action: 'user.googleLinked',
+        entityType: 'User',
+        entityId: user.id,
+      });
+    }
+    return { ok: true, user: { id: user.id, email: user.email, role: user.role } } as const;
+  });
+}
+
+/** The account a signed-in Google email belongs to, for building the session. */
+export async function findUserIdByEmail(db: PrismaClient, email: unknown): Promise<string | null> {
+  const parsed = EmailSchema.safeParse(email);
+  if (!parsed.success) return null;
+  const user = await db.user.findUnique({ where: { email: parsed.data }, select: { id: true } });
+  return user?.id ?? null;
 }
 
 // ── Single-use codes ──────────────────────────────────────────────────────────

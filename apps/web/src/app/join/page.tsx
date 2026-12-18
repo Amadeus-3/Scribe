@@ -3,8 +3,10 @@ import { redirect } from 'next/navigation';
 import { prisma, needsSetup, PASSWORD_MIN_LENGTH } from '@scribe/core';
 import { AuthShell } from '@/components/auth-shell';
 import { ActionForm } from '@/components/action-form';
+import { GoogleSignInButton, OrDivider } from '@/components/google-sign-in-button';
 import { Field, inputClass } from '@/components/ui';
 import { joinAction } from '@/server/auth-actions';
+import { googleSignInEnabled } from '@/lib/google-sign-in';
 
 export const metadata = { title: 'Join Scribe' };
 export const dynamic = 'force-dynamic';
@@ -17,6 +19,7 @@ export default async function JoinPage({
   if (await needsSetup(prisma)) redirect('/setup');
   const params = await searchParams;
   const code = typeof params.code === 'string' ? params.code : '';
+  const withGoogle = googleSignInEnabled();
 
   return (
     <AuthShell
@@ -28,6 +31,16 @@ export default async function JoinPage({
         </Link>
       }
     >
+      {withGoogle ? (
+        <>
+          <p className="text-[13px] text-muted">
+            If your invitation went to a Google address, continue with Google instead. No code or
+            password needed.
+          </p>
+          <GoogleSignInButton callbackUrl="/" />
+          <OrDivider label="or use the code" />
+        </>
+      ) : null}
       <ActionForm action={joinAction} submitLabel="Activate and sign in">
         <Field label="Invite code" name="code">
           <input

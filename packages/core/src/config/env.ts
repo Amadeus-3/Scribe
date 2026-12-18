@@ -44,6 +44,10 @@ export const EnvSchema = z.object({
   // Optional: when set, /setup demands it before creating the first admin.
   // For operators who expose the server publicly before finishing setup.
   SETUP_TOKEN: z.string().min(8, 'must be at least 8 characters').optional(),
+  // Optional "Continue with Google". Both or neither; it only admits existing
+  // accounts and pending invitations (see authenticateWithGoogle).
+  AUTH_GOOGLE_ID: z.string().min(1).optional(),
+  AUTH_GOOGLE_SECRET: z.string().min(1).optional(),
   // Optional SMTP fallback for invitations, resets and the review digest; the
   // dashboard (Settings > Email) takes precedence.
   EMAIL_SERVER: z.string().min(1).optional(),

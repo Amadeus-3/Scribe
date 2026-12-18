@@ -241,6 +241,33 @@ Then in the dashboard: Settings → fill the OpenRouter/Gemini keys if not in
 keywords, and turn on **Autopilot** globally and on the site. The dashboard's
 autopilot panel shows the next tick's decision and why it is or isn't drafting.
 
+## Google sign-in (optional)
+
+Adds **Continue with Google** to the sign-in and join pages. It only lets in an
+email that already has an account or an invitation, and it never creates
+accounts. The first Google sign-in links that Google account to the Scribe
+account; after that, only the same Google account works for that email.
+Password sign-in keeps working.
+
+1. In [Google Cloud Console](https://console.cloud.google.com/), create or pick
+   a project.
+2. **APIs & Services → OAuth consent screen**: choose **External**, fill in the
+   app name and your support email, keep only the default scopes (email,
+   profile, openid), then **Publish app**. While it stays in _Testing_, only the
+   test users you list there can sign in.
+3. **APIs & Services → Credentials → Create credentials → OAuth client ID**:
+   type **Web application**, authorized redirect URI
+   `https://<DOMAIN>/api/auth/callback/google`.
+4. Put the client ID and secret in the server's `.env`, then restart the web
+   app:
+
+   ```bash
+   printf 'AUTH_GOOGLE_ID=%s\nAUTH_GOOGLE_SECRET=%s\n' 'PASTE_CLIENT_ID' 'PASTE_CLIENT_SECRET' >> .env && docker compose up -d web
+   ```
+
+The button appears once both values are set. Each person signs in with the
+Google account whose email matches their Scribe account.
+
 ## Day-to-day
 
 All commands as `deploy` in `/opt/scribe`.
