@@ -57,9 +57,8 @@ describe('StyleGuideInputSchema', () => {
 });
 
 describe('SiteInputSchema', () => {
-  it('requires a name + valid URL and defaults briefAutoApprove to true', () => {
+  it('requires a name + valid URL and defaults to WordPress', () => {
     const site = SiteInputSchema.parse({ name: 'Blog', baseUrl: 'https://blog.example.com' });
-    expect(site.briefAutoApprove).toBe(true);
     expect(site.cmsType).toBe('WORDPRESS');
   });
   it('rejects an invalid URL', () => {

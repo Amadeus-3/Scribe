@@ -22,8 +22,11 @@ type FetchLike = (
     method?: string;
     headers?: Record<string, string>;
     body?: string;
+    signal?: AbortSignal;
   },
 ) => Promise<HttpResponseLike>;
+
+const TAXONOMY_TIMEOUT_MS = 10_000;
 
 export interface StrapiTaxonomyEntry {
   documentId: string;
@@ -77,31 +80,48 @@ export async function fetchStrapiCollection({
   credentials,
   pluralApiId,
   fetchFn = fetch,
+  timeoutMs = TAXONOMY_TIMEOUT_MS,
 }: {
   baseUrl: string;
   credentials: StrapiCredentials;
   pluralApiId: string;
   fetchFn?: FetchLike;
+  timeoutMs?: number;
 }): Promise<StrapiTaxonomyEntry[]> {
-  const response = await fetchFn(buildStrapiCollectionUrl(baseUrl, credentials, pluralApiId), {
-    method: 'GET',
-    headers: {
-      Authorization: `bearer ${credentials.apiToken}`,
-      Accept: 'application/json',
-    },
-  });
+  // One limit for the whole exchange, so a CMS that answers and then stalls
+  // halfway through the body is cut off too.
+  const signal = AbortSignal.timeout(timeoutMs);
+  let payload: unknown;
+  try {
+    const response = await fetchFn(buildStrapiCollectionUrl(baseUrl, credentials, pluralApiId), {
+      method: 'GET',
+      headers: {
+        Authorization: `bearer ${credentials.apiToken}`,
+        Accept: 'application/json',
+      },
+      signal,
+    });
 
-  if (!response.ok) {
-    const body = await response.text();
+    if (!response.ok) {
+      const body = await response.text();
+      throw new StrapiTaxonomyError(
+        `Strapi ${pluralApiId} fetch failed (${response.status} ${response.statusText}): ${body.slice(
+          0,
+          240,
+        )}`,
+      );
+    }
+    payload = await response.json();
+  } catch (err) {
+    if (err instanceof StrapiTaxonomyError) throw err;
     throw new StrapiTaxonomyError(
-      `Strapi ${pluralApiId} fetch failed (${response.status} ${response.statusText}): ${body.slice(
-        0,
-        240,
-      )}`,
+      signal.aborted
+        ? `Strapi ${pluralApiId} fetch timed out after ${timeoutMs}ms.`
+        : `Strapi ${pluralApiId} fetch failed: ${err instanceof Error ? err.message : 'unknown error'}`,
     );
   }
 
-  const parsed = StrapiCollectionResponseSchema.parse(await response.json());
+  const parsed = StrapiCollectionResponseSchema.parse(payload);
   return parsed.data.flatMap((entry) =>
     entry.slug && entry.name
       ? [{ documentId: entry.documentId, name: entry.name, slug: entry.slug }]

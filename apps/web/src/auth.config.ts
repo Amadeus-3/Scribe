@@ -7,8 +7,21 @@ import type { NextAuthConfig } from 'next-auth';
  * per-action `authorize()` helper enforces RBAC server-side).
  */
 
-/** Routes a signed-out visitor may open: sign in, first-run setup, redeem codes. */
-export const PUBLIC_PATHS = ['/login', '/setup', '/join', '/forgot', '/reset'] as const;
+/**
+ * Routes a signed-out visitor may open: sign in, first-run setup, redeem codes,
+ * OAuth consent (checks session itself), and client approval links, where the
+ * secret in the address is checked on every request.
+ */
+export const PUBLIC_PATHS = [
+  '/login',
+  '/setup',
+  '/join',
+  '/forgot',
+  '/reset',
+  '/oauth/authorize',
+  '/client',
+  '/api/client',
+] as const;
 
 export function isPublicPath(pathname: string): boolean {
   return PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`));

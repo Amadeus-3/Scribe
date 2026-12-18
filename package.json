@@ -19,7 +19,8 @@
     "db:generate": "pnpm --filter @scribe/core db:generate",
     "db:migrate": "pnpm --filter @scribe/core db:migrate",
     "db:deploy": "pnpm --filter @scribe/core db:deploy",
-    "db:studio": "pnpm --filter @scribe/core db:studio"
+    "db:studio": "pnpm --filter @scribe/core db:studio",
+    "mcp:stdio": "pnpm --silent --filter @scribe/core mcp:stdio"
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",

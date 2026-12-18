@@ -312,6 +312,10 @@ describe('article draft generation', () => {
     expect(await listSiteArticles(db, admin, site.id)).toHaveLength(1);
     expect(await db.articleRevision.count({ where: { articleId: article.id } })).toBe(1);
     expect(await auditCount('article.drafted')).toBe(1);
+    const draftedAudit = await db.auditLog.findFirstOrThrow({
+      where: { entityId: article.id, action: 'article.drafted' },
+    });
+    expect(draftedAudit.metadata).toMatchObject({ from: 'QUEUED', to: 'PENDING_REVIEW' });
   });
 
   it('creates in-body image rows from the draft and accepts a per-image upload', async () => {
@@ -803,6 +807,10 @@ describe('article draft generation', () => {
     expect(await listArticleImages(db, admin, article.id)).toHaveLength(1);
     expect(await db.articleRevision.count({ where: { articleId: article.id } })).toBe(3);
     expect(await auditCount('article.regenerated')).toBe(1);
+    const regenAudit = await db.auditLog.findFirstOrThrow({
+      where: { entityId: article.id, action: 'article.regenerated' },
+    });
+    expect(regenAudit.metadata).toMatchObject({ from: 'PENDING_REVIEW', to: 'PENDING_REVIEW' });
 
     // A published article can still be regenerated — it returns to review.
     await db.article.update({ where: { id: article.id }, data: { status: 'PUBLISHED' } });
@@ -814,6 +822,26 @@ describe('article draft generation', () => {
       { apiKey: 'openrouter-key', fetchFn: regenFetch },
     );
     expect(reRegenerated.status).toBe('PENDING_REVIEW');
+
+    // Archived articles cannot be regenerated and must not call the LLM.
+    await db.article.update({ where: { id: article.id }, data: { status: 'ARCHIVED' } });
+    let regenCalls = 0;
+    await expect(
+      regenerateArticleDraft(
+        db,
+        admin,
+        article.id,
+        {},
+        {
+          apiKey: 'openrouter-key',
+          fetchFn: async () => {
+            regenCalls += 1;
+            return regenFetch();
+          },
+        },
+      ),
+    ).rejects.toThrow(/ARCHIVED/i);
+    expect(regenCalls).toBe(0);
   });
 
   it('edits the primary keyword, re-scores, and rejects a duplicate term', async () => {
@@ -1091,13 +1119,13 @@ describe('provider credentials', () => {
     await setGeminiApiKey(db, admin, 'gemini-secret');
 
     const openRouterRow = await db.providerCredential.findUniqueOrThrow({
-      where: { provider: 'openrouter' },
+      where: { organizationId_provider: { organizationId: 'org_default', provider: 'openrouter' } },
     });
     expect(openRouterRow.credentialsEnc).toBeTruthy();
     expect(openRouterRow.credentialsEnc).not.toContain('sk-or-secret');
 
     const geminiRow = await db.providerCredential.findUniqueOrThrow({
-      where: { provider: 'gemini' },
+      where: { organizationId_provider: { organizationId: 'org_default', provider: 'gemini' } },
     });
     expect(geminiRow.credentialsEnc).toBeTruthy();
     expect(geminiRow.credentialsEnc).not.toContain('gemini-secret');

@@ -3,10 +3,12 @@ import type { ArticleStatus } from '@prisma/client';
 import {
   TRANSITIONS,
   actorClassOf,
+  articleStateMachine,
   findTransitionRule,
   type TransitionRule,
 } from './article-transitions';
 import { SYSTEM_ACTOR } from '../auth/system-actor';
+import { asMcpActor } from '../auth/mcp-actor';
 
 const ALL_STATUSES: ArticleStatus[] = [
   'QUEUED',
@@ -53,6 +55,9 @@ describe('the transition table', () => {
         );
       }
     }
+    expect(() =>
+      articleStateMachine.assertTargetsRestrictedTo(HUMAN_ONLY_TARGETS, 'human'),
+    ).not.toThrow();
   });
 
   it('requires a publish grant on every edge into PUBLISHING or PUBLISHED', () => {
@@ -99,16 +104,29 @@ describe('the transition table', () => {
     }
   });
 
-  it('denies a system actor the approve edge specifically', () => {
+  it('denies a system or mcp actor the approve/publish edges and denies mcp reviving REJECTED', () => {
     expect(findTransitionRule('PENDING_REVIEW', 'APPROVED', 'system')).toBeUndefined();
     expect(findTransitionRule('APPROVED', 'PUBLISHING', 'system')).toBeUndefined();
     expect(findTransitionRule('PUBLISHING', 'PUBLISHED', 'system')).toBeUndefined();
+
+    expect(findTransitionRule('PENDING_REVIEW', 'APPROVED', 'mcp')).toBeUndefined();
+    expect(findTransitionRule('APPROVED', 'PUBLISHING', 'mcp')).toBeUndefined();
+    expect(findTransitionRule('PUBLISHING', 'PUBLISHED', 'mcp')).toBeUndefined();
+    expect(findTransitionRule('REJECTED', 'PENDING_REVIEW', 'mcp')).toBeUndefined();
+  });
+
+  it('allows QUEUED -> PENDING_REVIEW for every actor class and forbids ARCHIVED -> PENDING_REVIEW', () => {
+    for (const actorClass of ['human', 'system', 'mcp'] as const) {
+      expect(findTransitionRule('QUEUED', 'PENDING_REVIEW', actorClass)).toBeDefined();
+      expect(findTransitionRule('ARCHIVED', 'PENDING_REVIEW', actorClass)).toBeUndefined();
+    }
   });
 });
 
 describe('actorClassOf', () => {
-  it('classifies the system sentinel as system and a user as human', () => {
+  it('classifies system, mcp, and human actors distinctly', () => {
     expect(actorClassOf(SYSTEM_ACTOR)).toBe('system');
+    expect(actorClassOf(asMcpActor({ id: 'usr_1', role: 'ADMIN' }, 'tok_1'))).toBe('mcp');
     expect(actorClassOf({ id: 'usr_1', role: 'ADMIN' })).toBe('human');
   });
 });

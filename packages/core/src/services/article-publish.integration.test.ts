@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
-import { getTestPrisma, truncateAll } from '../test/db';
+import { createTestBrand, getTestPrisma, truncateAll } from '../test/db';
 import type { Actor } from '../auth/authorize';
 import { SYSTEM_ACTOR } from '../auth/system-actor';
 import { HumanActorRequiredError, assertHumanPublishActor } from '../auth/human-actor';
@@ -61,8 +61,10 @@ beforeEach(async () => {
   editor = { id: e.id, role: 'EDITOR' };
   viewer = { id: v.id, role: 'VIEWER' };
 
+  const brand = await createTestBrand(db);
   const site = await db.site.create({
     data: {
+      brandId: brand.id,
       name: 'Blog',
       baseUrl: 'https://blog.example.com',
       cmsType: 'STRAPI',

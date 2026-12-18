@@ -180,6 +180,27 @@ export async function claimNextKeyword(
 }
 
 /**
+ * Claim one specific keyword because a person asked for that article now.
+ *
+ * Compare-and-set like the autopilot's claim, so a click and a tick can never
+ * both start the same article. SKIPPED is allowed: asking again is the retry.
+ */
+export async function claimKeyword(
+  db: PrismaClient,
+  keywordId: string,
+): Promise<ClaimedKeyword | null> {
+  const claimed = await db.keyword.updateMany({
+    where: { id: keywordId, status: { in: ['QUEUED', 'SKIPPED'] }, article: { is: null } },
+    data: { status: 'IN_PROGRESS', claimedAt: new Date() },
+  });
+  if (claimed.count !== 1) return null;
+  return db.keyword.findUnique({
+    where: { id: keywordId },
+    select: { id: true, term: true, siteId: true, source: true },
+  });
+}
+
+/**
  * Release a claim.
  *
  * The `status: 'IN_PROGRESS'` predicate is load-bearing, not defensive noise.

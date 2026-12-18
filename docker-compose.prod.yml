@@ -63,11 +63,14 @@ services:
       # `article.approved` and manual ticks here; never the dev server.
       INNGEST_DEV: '0'
       INNGEST_BASE_URL: http://inngest:8288
+      MEDIA_STORAGE_DIR: /media
     ports:
       # Loopback only. The host's reverse proxy (nginx — see deploy/nginx-scribe.conf)
       # terminates TLS and forwards to this port; nothing reaches it directly
       # from the internet. Change WEB_BIND_PORT in .env if 4010 is taken.
       - '127.0.0.1:${WEB_BIND_PORT:-4010}:4000'
+    volumes:
+      - scribe_media:/media
     depends_on:
       postgres:
         condition: service_healthy
@@ -87,8 +90,42 @@ services:
       DIRECT_URL: postgresql://scribe:${POSTGRES_PASSWORD}@postgres:5432/scribe?schema=public
       INNGEST_DEV: '0'
       INNGEST_BASE_URL: http://inngest:8288
+      MEDIA_STORAGE_DIR: /media
+    volumes:
+      - scribe_media:/media
     expose:
       - '3100'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  renderer:
+    image: ${RENDERER_IMAGE:-ghcr.io/amadeus-3/scribe-renderer}:${IMAGE_TAG:-latest}
+    container_name: scribe-renderer
+    # web and worker write to the shared volume as root, so this one must too.
+    # Chromium already runs with --no-sandbox inside the container.
+    user: '0:0'
+    # The box is shared with other sites: if a render needs more than this,
+    # only the renderer is killed (and retried), not a neighbour's process.
+    mem_limit: 2g
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      RENDERER_PORT: 3200
+      DATABASE_URL: postgresql://scribe:${POSTGRES_PASSWORD}@postgres:5432/scribe?schema=public
+      DIRECT_URL: postgresql://scribe:${POSTGRES_PASSWORD}@postgres:5432/scribe?schema=public
+      INNGEST_DEV: '0'
+      INNGEST_BASE_URL: http://inngest:8288
+      MEDIA_STORAGE_DIR: /media
+    shm_size: '1gb'
+    volumes:
+      - scribe_renderer_cache:/cache
+      - scribe_media:/media
+    expose:
+      - '3200'
     depends_on:
       postgres:
         condition: service_healthy
@@ -110,6 +147,8 @@ services:
       - start
       - --sdk-url
       - http://worker:3100/api/inngest
+      - --sdk-url
+      - http://renderer:3200/api/inngest
       - --event-key
       - ${INNGEST_EVENT_KEY:?set INNGEST_EVENT_KEY in .env}
       - --signing-key
@@ -152,6 +191,9 @@ services:
 
 volumes:
   scribe_pgdata:
+  # Every uploaded and rendered image and video. Back it up with the database.
+  scribe_media:
+  scribe_renderer_cache:
   scribe_inngest:
   scribe_caddy_data:
   scribe_caddy_config:

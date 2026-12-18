@@ -14,7 +14,10 @@
     "e2e": "playwright test"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@prisma/client": "^6.2.1",
     "@scribe/core": "workspace:*",
+    "@scribe/templates": "workspace:*",
     "@sentry/core": "^8.45.0",
     "@sentry/nextjs": "^8.45.0",
     "clsx": "^2.1.1",
@@ -23,7 +26,9 @@
     "next-auth": "5.0.0-beta.31",
     "pino": "^9.14.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "sharp": "^0.34.5",
+    "zod": "^3.25.76"
   },
   "devDependencies": {
     "@playwright/test": "^1.49.1",

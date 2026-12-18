@@ -2,7 +2,8 @@
 
 import { useActionState, type ReactNode } from 'react';
 import type { FormState } from '@/server/form-state';
-import { buttonClass } from '@/components/ui';
+import { buttonClass, type ButtonVariant } from '@/components/ui';
+import { CrossMark, Spinner } from '@/components/brand';
 
 const initial: FormState = { ok: false };
 
@@ -15,42 +16,71 @@ export function ActionForm({
   action,
   children,
   submitLabel = 'Save',
+  pendingLabel = 'Working…',
   submitVariant = 'primary',
+  formId,
+  hideSubmit = false,
   className,
-  encType,
 }: {
   action: (prev: FormState, fd: FormData) => Promise<FormState>;
   children: ReactNode;
   submitLabel?: string;
-  submitVariant?: 'primary' | 'secondary' | 'ghost' | 'danger';
+  pendingLabel?: string;
+  submitVariant?: ButtonVariant;
+  formId?: string;
+  hideSubmit?: boolean;
   className?: string;
-  encType?: 'multipart/form-data';
 }) {
   const [state, formAction, pending] = useActionState(action, initial);
   return (
-    <form action={formAction} className={className} encType={encType}>
-      <div className="grid gap-3">{children}</div>
-      <div className="mt-4 flex flex-wrap items-center gap-3">
-        <button
-          type="submit"
-          disabled={pending}
-          className={buttonClass({ variant: submitVariant })}
-        >
-          {pending ? 'Working...' : submitLabel}
-        </button>
-        {state.error ? (
-          <span className="rounded-md border border-danger/30 bg-danger/10 px-2.5 py-1.5 text-xs leading-5 text-danger">
-            {state.error}
-          </span>
-        ) : null}
-        {state.ok && state.message ? (
-          <span className="rounded-md border border-ok/30 bg-ok/10 px-2.5 py-1.5 text-xs leading-5 text-ok">
-            {state.message}
-          </span>
-        ) : null}
-      </div>
+    <form id={formId} action={formAction} className={className}>
+      <div className="grid gap-3.5">{children}</div>
+      {!hideSubmit || state.error || (state.ok && state.message) ? (
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          {!hideSubmit ? (
+            <button
+              type="submit"
+              disabled={pending}
+              aria-busy={pending}
+              className={buttonClass({ variant: submitVariant })}
+            >
+              {pending ? <Spinner size={14} /> : null}
+              <span>{pending ? pendingLabel : submitLabel}</span>
+            </button>
+          ) : null}
+          {state.error ? (
+            <span
+              role="alert"
+              className="inline-flex items-start gap-2 rounded-[4px] border border-danger bg-danger/8 px-3 py-2 text-[13px] leading-5 text-fg"
+            >
+              <CrossMark size={10} color="#FF6B57" className="mt-1.5" />
+              <span>{state.error}</span>
+            </span>
+          ) : null}
+          {state.ok && state.message ? (
+            <span
+              role="status"
+              className="inline-flex items-center gap-2 rounded-[4px] border border-border-field px-3 py-2 text-[13px] leading-5 text-fg"
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="#7CC8F0"
+                strokeWidth="3"
+                aria-hidden="true"
+                className="shrink-0"
+              >
+                <path d="M5 12l5 5 9-10" />
+              </svg>
+              <span>{state.message}</span>
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       {state.ok && state.detail ? (
-        <code className="mt-2 block select-all break-all rounded-md border border-border bg-panel-2 px-2.5 py-1.5 text-xs text-fg">
+        <code className="mt-2.5 block select-all break-all rounded-[4px] border border-border bg-panel-2 px-3 py-2 font-mono text-xs text-fg">
           {state.detail}
         </code>
       ) : null}

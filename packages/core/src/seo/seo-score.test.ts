@@ -122,6 +122,62 @@ describe('scoreArticleSeo — keyword density', () => {
     expect(density.status).toBe('fail');
     expect(density.critical).toBe(true);
   });
+
+  it('matches punctuation variants like 50/30/20 and 50-30-20 identically', () => {
+    const filler =
+      'A clear monthly spending plan separates housing, groceries, utilities, savings, ' +
+      'and flexible discretionary categories so households avoid paycheck stress. ';
+    const body = [
+      'The 50/30/20 budget rule gives households a simple starting framework.',
+      '## How the 50/30/20 budget rule works',
+      filler.repeat(18),
+      'Applying the 50-30-20 budget rule consistently keeps fixed bills predictable.',
+      filler.repeat(18),
+    ].join('\n\n');
+
+    const report = scoreArticleSeo({
+      title: 'How the 50/30/20 Budget Rule Works in Real Life',
+      slug: '50-30-20-budget-rule',
+      metaDescription: 'x'.repeat(150),
+      contentMarkdown: body,
+      primaryKeyword: '50 30 20 budget rule',
+    });
+
+    const density = find(report, 'keyword-density');
+    expect(density.status).toBe('pass');
+    expect(density.detail).not.toContain('0.0%');
+  });
+
+  it('flags keyword stuffing across separator variants', () => {
+    const stuffed = `${'50/30/20 budget rule '.repeat(40)}\n\n## 50/30/20 budget rule\n\n${'50-30-20 budget rule '.repeat(40)}`;
+    const report = scoreArticleSeo({
+      title: 'The 50/30/20 budget rule guide for households',
+      slug: '50-30-20-budget-rule',
+      metaDescription: 'x'.repeat(150),
+      contentMarkdown: stuffed,
+      primaryKeyword: '50 30 20 budget rule',
+    });
+    const density = find(report, 'keyword-density');
+    expect(density.status).toBe('fail');
+    expect(density.critical).toBe(true);
+  });
+
+  it('does not count partial-word substrings toward keyword density', () => {
+    const body =
+      'Practical budgeting principles and household spending rules help families track expenses. '.repeat(
+        20,
+      );
+    const report = scoreArticleSeo({
+      title: 'Budgeting principles and spending rules',
+      slug: 'budgeting-rules',
+      metaDescription: 'x'.repeat(150),
+      contentMarkdown: body,
+      primaryKeyword: 'budget rule',
+    });
+    const density = find(report, 'keyword-density');
+    expect(density.status).toBe('warn');
+    expect(density.detail).toContain('0.0%');
+  });
 });
 
 describe('scoreArticleSeo — banned phrases', () => {
@@ -318,5 +374,83 @@ describe('parseSeoReport', () => {
   it('round-trips a generated report', () => {
     const report = scoreArticleSeo(goodArticle());
     expect(parseSeoReport(JSON.parse(JSON.stringify(report)))).toEqual(report);
+  });
+});
+
+describe('scoreArticleSeo — MCP safety and quality checks', () => {
+  it('flags invented internal links as a critical failure and excludes them from internal-links credit', () => {
+    const base = goodArticle();
+    const report = scoreArticleSeo({
+      ...base,
+      contentMarkdown: base.contentMarkdown.replace(
+        '/guides/pour-over',
+        'https://coffee.example.com/guides/made-up-post',
+      ),
+      siteUrl: 'https://coffee.example.com',
+      allowedInternalUrls: ['https://coffee.example.com/guides/real-post'],
+      internalLinkCandidates: 1,
+    });
+
+    const validCheck = find(report, 'valid-internal-links');
+    expect(validCheck.status).toBe('fail');
+    expect(validCheck.critical).toBe(true);
+    expect(validCheck.detail).toContain('made-up-post');
+    expect(find(report, 'internal-links').status).toBe('warn');
+    expect(report.verdict).toBe('fail');
+  });
+
+  it('warns on unresolved [VERIFY] markers and undated quantitative figures', () => {
+    const base = goodArticle();
+    const report = scoreArticleSeo({
+      ...base,
+      contentMarkdown: `${base.contentMarkdown}\n\nAverage savings rates sit at 4.5% [VERIFY: FDIC current rate].`,
+    });
+
+    expect(find(report, 'unresolved-verify-markers').status).toBe('warn');
+    expect(find(report, 'dated-figures').status).toBe('warn');
+
+    const datedReport = scoreArticleSeo({
+      ...base,
+      contentMarkdown: `${base.contentMarkdown}\n\nAverage savings rates sit at 4.5% as of November 2026.`,
+    });
+    expect(find(datedReport, 'dated-figures').status).toBe('pass');
+    expect(find(datedReport, 'unresolved-verify-markers').status).toBe('pass');
+  });
+
+  it('requires a disclaimer when requireDisclaimer is enabled', () => {
+    const base = goodArticle();
+    const missing = scoreArticleSeo({ ...base, requireDisclaimer: true });
+    expect(find(missing, 'disclaimer-present').status).toBe('fail');
+    expect(find(missing, 'disclaimer-present').critical).toBe(true);
+    expect(missing.verdict).toBe('fail');
+
+    const present = scoreArticleSeo({
+      ...base,
+      requireDisclaimer: true,
+      contentMarkdown: `${base.contentMarkdown}\n\n*Disclaimer: This article is for informational purposes only and is not financial advice.*`,
+    });
+    expect(find(present, 'disclaimer-present').status).toBe('pass');
+  });
+
+  it('requires the exact verbatim requiredDisclaimer block when configured', () => {
+    const base = goodArticle();
+    const required =
+      'WiselyRich publishes educational personal-finance content only and does not provide personalized investment, tax, or legal advice.';
+
+    const genericOnly = scoreArticleSeo({
+      ...base,
+      requiredDisclaimer: required,
+      contentMarkdown: `${base.contentMarkdown}\n\n*Disclaimer: Not financial advice.*`,
+    });
+    expect(find(genericOnly, 'disclaimer-present').status).toBe('fail');
+    expect(find(genericOnly, 'disclaimer-present').critical).toBe(true);
+    expect(genericOnly.verdict).toBe('fail');
+
+    const exact = scoreArticleSeo({
+      ...base,
+      requiredDisclaimer: required,
+      contentMarkdown: `${base.contentMarkdown}\n\n> *WiselyRich publishes educational personal-finance content only\n> and does not provide personalized investment, tax, or legal advice.*`,
+    });
+    expect(find(exact, 'disclaimer-present').status).toBe('pass');
   });
 });

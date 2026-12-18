@@ -24,13 +24,16 @@
     "db:migrate": "dotenv -e ../../.env -- prisma migrate dev",
     "db:deploy": "dotenv -e ../../.env -- prisma migrate deploy",
     "db:studio": "dotenv -e ../../.env -- prisma studio",
-    "auth:reset-link": "tsx src/scripts/reset-link.ts"
+    "auth:reset-link": "tsx src/scripts/reset-link.ts",
+    "mcp:stdio": "tsx src/scripts/mcp-stdio.ts"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@prisma/client": "^6.2.1",
     "nodemailer": "^8.0.10",
     "pino": "^9.6.0",
-    "zod": "^3.24.1"
+    "sharp": "^0.34.5",
+    "zod": "^3.25.76"
   },
   "devDependencies": {
     "@types/node": "^22.10.5",

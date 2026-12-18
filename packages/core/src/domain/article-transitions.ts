@@ -1,31 +1,23 @@
 import type { Article, ArticleStatus, Prisma } from '@prisma/client';
 import type { Actor } from '../auth/authorize';
-import { isSystemActor } from '../auth/system-actor';
 import { isPublishGrant, type PublishGrant } from '../auth/human-actor';
-import { auditActorFields } from '../auth/system-actor';
-import { recordAudit } from '../audit/audit-log';
 import type { Db } from '../db/types';
+import {
+  IllegalStateTransitionError,
+  actorClassOf,
+  createStateMachine,
+  type ActorClass,
+  type StateTransitionRule,
+} from './state-machine';
+
+export { actorClassOf, type ActorClass };
 
 /**
  * The article state machine (Spec §2.2, CLAUDE.md domain rules).
  *
- * Every status change goes through `transitionArticle`, which validates the
- * edge and writes an AuditLog row in the SAME transaction as the update.
- *
- * The table encodes two orthogonal constraints, deny-by-default:
- *   - is this edge legal at all?
- *   - which class of actor may take it?
- *
- * The second one is why this matters now: the autopilot drives the pipeline
- * machine-to-machine, so "a human did this" has to be expressible in the state
- * machine itself rather than assumed. The invariant that falls out, and is
- * asserted as a property test, is that NO system-class edge terminates in
- * APPROVED, PUBLISHING, or PUBLISHED. The cron cannot type a path to a
- * published article.
+ * Built on the shared `createStateMachine` factory so articles and media assets
+ * enforce the same deny-by-default actor-class and atomic-audit invariants.
  */
-
-export type ActorClass = 'human' | 'system';
-
 export interface TransitionRule {
   to: ArticleStatus;
   allow: ActorClass | 'any';
@@ -42,7 +34,10 @@ export const TRANSITIONS: Record<ArticleStatus, readonly TransitionRule[]> = {
   QUEUED: [
     { to: 'BRIEFED', allow: 'system' },
     { to: 'DRAFTING', allow: 'system' },
-    { to: 'PENDING_REVIEW', allow: 'system' },
+    // Human draft creation, autopilot (`system`), and MCP `submit_article_draft`
+    // all create articles in QUEUED and transition into PENDING_REVIEW via
+    // transitionArticle; none can reach human-only terminals.
+    { to: 'PENDING_REVIEW', allow: 'any' },
     ...HUMAN_TERMINALS,
   ],
   BRIEFED: [
@@ -111,27 +106,50 @@ export const TRANSITIONS: Record<ArticleStatus, readonly TransitionRule[]> = {
   ARCHIVED: [],
 };
 
-export class IllegalArticleTransitionError extends Error {
-  readonly from: ArticleStatus;
-  readonly to: ArticleStatus;
-  readonly actorClass: ActorClass;
-
+export class IllegalArticleTransitionError extends IllegalStateTransitionError<ArticleStatus> {
   constructor(from: ArticleStatus, to: ArticleStatus, actorClass: ActorClass, detail?: string) {
-    super(
-      `Illegal article transition ${from} -> ${to} for ${actorClass} actor${
-        detail ? `: ${detail}` : ''
-      }.`,
-    );
+    super(from, to, actorClass, detail, 'article');
     this.name = 'IllegalArticleTransitionError';
-    this.from = from;
-    this.to = to;
-    this.actorClass = actorClass;
   }
 }
 
-export function actorClassOf(actor: Actor): ActorClass {
-  return isSystemActor(actor) ? 'system' : 'human';
+function toMachineRules(
+  source: Record<ArticleStatus, readonly TransitionRule[]>,
+): Record<ArticleStatus, readonly StateTransitionRule<ArticleStatus, PublishGrant>[]> {
+  const out = {} as Record<
+    ArticleStatus,
+    readonly StateTransitionRule<ArticleStatus, PublishGrant>[]
+  >;
+  for (const status of Object.keys(source) as ArticleStatus[]) {
+    out[status] = source[status].map((rule) => ({
+      to: rule.to,
+      allow: rule.allow,
+      ...(rule.requiresPublishGrant
+        ? {
+            validateGuard: ({ entityId, grant }: { entityId: string; grant?: PublishGrant }) => {
+              if (!isPublishGrant(grant)) {
+                return 'a verified publish grant is required';
+              }
+              if (grant.articleId !== entityId) {
+                return 'publish grant was issued for a different article';
+              }
+              return null;
+            },
+          }
+        : {}),
+    }));
+  }
+  return out;
 }
+
+export const articleStateMachine = createStateMachine<ArticleStatus, PublishGrant>({
+  entityType: 'Article',
+  entityLabel: 'article',
+  defaultAction: 'article.transitioned',
+  transitions: toMachineRules(TRANSITIONS),
+  createError: (from, to, actorClass, detail) =>
+    new IllegalArticleTransitionError(from, to, actorClass, detail),
+});
 
 /** Pure predicate over the table; used by tests and by the guard below. */
 export function findTransitionRule(
@@ -151,6 +169,8 @@ export interface TransitionOptions {
    */
   action?: string;
   reason?: string;
+  organizationId?: string | null;
+  brandId?: string | null;
   metadata?: Record<string, unknown>;
   /** Required for PUBLISHING and PUBLISHED. */
   publishGrant?: PublishGrant;
@@ -172,54 +192,23 @@ export async function transitionArticle(
   actor: Actor,
   options: TransitionOptions = {},
 ): Promise<Article> {
-  const actorClass = actorClassOf(actor);
-  const rule = findTransitionRule(article.status, to, actorClass);
-  if (!rule) {
-    throw new IllegalArticleTransitionError(article.status, to, actorClass);
-  }
-  if (rule.requiresPublishGrant) {
-    if (!isPublishGrant(options.publishGrant)) {
-      throw new IllegalArticleTransitionError(
-        article.status,
-        to,
-        actorClass,
-        'a verified publish grant is required',
-      );
-    }
-    if (options.publishGrant.articleId !== article.id) {
-      throw new IllegalArticleTransitionError(
-        article.status,
-        to,
-        actorClass,
-        'publish grant was issued for a different article',
-      );
-    }
-  }
-
-  const apply = async (tx: Db): Promise<Article> => {
-    // `status` in the WHERE clause is an optimistic-concurrency guard: a racing
-    // transition fails with P2025 rather than silently clobbering. This is what
-    // makes a double-clicked Approve safe at the database level.
-    const updated = await tx.article.update({
-      where: { id: article.id, status: article.status },
-      data: { ...options.data, status: to },
-    });
-
-    await recordAudit(tx, {
-      ...auditActorFields(actor),
-      action: options.action ?? 'article.transitioned',
-      entityType: 'Article',
-      entityId: article.id,
-      metadata: {
-        from: article.status,
-        to,
-        ...(options.reason ? { reason: options.reason } : {}),
-        ...(options.metadata ?? {}),
-      } as Prisma.InputJsonValue,
-    });
-
-    return updated;
-  };
-
-  return '$transaction' in db ? db.$transaction((tx) => apply(tx)) : apply(db);
+  return articleStateMachine.executeTransition(db, {
+    entity: article,
+    to,
+    actor,
+    grant: options.publishGrant,
+    action: options.action,
+    reason: options.reason,
+    organizationId: options.organizationId,
+    brandId: options.brandId,
+    metadata: options.metadata,
+    applyUpdate: (tx) =>
+      // `status` in the WHERE clause is an optimistic-concurrency guard: a racing
+      // transition fails with P2025 rather than silently clobbering. This is what
+      // makes a double-clicked Approve safe at the database level.
+      tx.article.update({
+        where: { id: article.id, status: article.status },
+        data: { ...options.data, status: to },
+      }),
+  });
 }

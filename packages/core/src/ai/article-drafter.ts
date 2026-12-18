@@ -1,3 +1,4 @@
+import { LOW_BALANCE_MESSAGE } from './openrouter-chat';
 import { z } from 'zod';
 import { mapOpenRouterUsage, type LlmUsage } from '../cost/usage';
 
@@ -75,7 +76,7 @@ export const SEO_DRAFTING_RULES = [
   '- Link out to authoritative primary sources for any factual, statistical, or current claim; never link to direct competitors.',
   '- E-E-A-T: be specific (steps, examples, numbers, decision rules, tradeoffs), add an original angle, include honest caveats, and never fabricate facts, statistics, prices, quotes, or studies.',
   '- End with a conclusion that restates the takeaway and gives a clear next step.',
-  "- Avoid generic openers (\"In today's fast-paced world\", \"In the digital age\") and hype/filler (\"delve\", \"unlock\", \"game-changer\", \"comprehensive guide\" in the title) unless genuinely natural. Do not pad word count.",
+  '- Avoid generic openers ("In today\'s fast-paced world", "In the digital age") and hype/filler ("delve", "unlock", "game-changer", "comprehensive guide" in the title) unless genuinely natural. Do not pad word count.',
 ].join('\n');
 
 export type DraftArticle = z.infer<typeof DraftArticleSchema>;
@@ -147,6 +148,8 @@ export function buildArticleDraftMessages({
   keyword,
   instructions,
   styleGuide,
+  brandContext,
+  brandVoice,
   taxonomy,
   internalLinks,
   revision,
@@ -168,12 +171,25 @@ export function buildArticleDraftMessages({
     readingLevel?: string | null;
     bannedPhrases?: unknown;
   };
+  brandContext?: {
+    summary?: string;
+    differentiators?: string[];
+    proofPoints?: Array<{ claim: string; sourceUrl: string }>;
+    restrictedClaims?: string[];
+  };
+  brandVoice?: {
+    tone?: string;
+    audience?: string;
+    bannedPhrases?: string[];
+    readingLevel?: string;
+  };
   taxonomy?: DraftTaxonomy;
   revision?: ArticleRevisionContext;
 }): Array<{ role: 'system' | 'user'; content: string }> {
-  const bannedPhrases = Array.isArray(styleGuide.bannedPhrases)
+  const styleBanned = Array.isArray(styleGuide.bannedPhrases)
     ? styleGuide.bannedPhrases.filter((phrase): phrase is string => typeof phrase === 'string')
     : [];
+  const bannedPhrases = [...new Set([...(brandVoice?.bannedPhrases ?? []), ...styleBanned])];
 
   const hasCategories = (taxonomy?.categories.length ?? 0) > 0;
   const hasTags = (taxonomy?.tags.length ?? 0) > 0;
@@ -218,12 +234,37 @@ export function buildArticleDraftMessages({
         `Site URL: ${siteUrl}`,
         `Primary keyword: ${keyword}`,
         instructions ? `Extra article instructions:\n${instructions}` : null,
-        styleGuide.businessContext ? `Business context:\n${styleGuide.businessContext}` : null,
-        styleGuide.audienceNotes ? `Audience notes:\n${styleGuide.audienceNotes}` : null,
+        styleGuide.businessContext
+          ? `Business context:\n${styleGuide.businessContext}`
+          : brandContext?.summary
+            ? `Brand context:\n${brandContext.summary}`
+            : null,
+        brandContext?.differentiators && brandContext.differentiators.length > 0
+          ? `Brand differentiators:\n- ${brandContext.differentiators.join('\n- ')}`
+          : null,
+        brandContext?.proofPoints && brandContext.proofPoints.length > 0
+          ? `Verified brand proof points (cite source URL if used):\n${brandContext.proofPoints
+              .map((p) => `- ${p.claim} (${p.sourceUrl})`)
+              .join('\n')}`
+          : null,
+        brandContext?.restrictedClaims && brandContext.restrictedClaims.length > 0
+          ? `Restricted claims (NEVER make these):\n- ${brandContext.restrictedClaims.join('\n- ')}`
+          : null,
+        styleGuide.audienceNotes
+          ? `Audience notes:\n${styleGuide.audienceNotes}`
+          : brandVoice?.audience
+            ? `Audience notes:\n${brandVoice.audience}`
+            : null,
         styleGuide.seoGuidance ? `SEO guidance:\n${styleGuide.seoGuidance}` : null,
-        styleGuide.toneNotes ? `Tone notes:\n${styleGuide.toneNotes}` : null,
+        styleGuide.toneNotes
+          ? `Tone notes:\n${styleGuide.toneNotes}`
+          : brandVoice?.tone
+            ? `Tone notes:\n${brandVoice.tone}`
+            : null,
         styleGuide.formattingRules ? `Formatting rules:\n${styleGuide.formattingRules}` : null,
-        styleGuide.readingLevel ? `Reading level:\n${styleGuide.readingLevel}` : null,
+        (styleGuide.readingLevel ?? brandVoice?.readingLevel)
+          ? `Reading level:\n${styleGuide.readingLevel ?? brandVoice?.readingLevel}`
+          : null,
         styleGuide.imagePromptInstructions
           ? `Image prompt instructions:\n${styleGuide.imagePromptInstructions}`
           : null,
@@ -279,6 +320,13 @@ export function buildArticleDraftMessages({
   ];
 }
 
+/**
+ * About 8,000 words of article JSON, well beyond any draft we ask for. OpenRouter
+ * reserves credit for the longest possible answer, so leaving this open gets a
+ * small balance refused.
+ */
+const MAX_DRAFT_TOKENS = 16_000;
+
 export async function draftArticleWithOpenRouter({
   apiKey,
   model,
@@ -287,6 +335,8 @@ export async function draftArticleWithOpenRouter({
   keyword,
   instructions,
   styleGuide,
+  brandContext,
+  brandVoice,
   taxonomy,
   internalLinks,
   revision,
@@ -299,6 +349,8 @@ export async function draftArticleWithOpenRouter({
   keyword: string;
   instructions?: string;
   styleGuide: Parameters<typeof buildArticleDraftMessages>[0]['styleGuide'];
+  brandContext?: Parameters<typeof buildArticleDraftMessages>[0]['brandContext'];
+  brandVoice?: Parameters<typeof buildArticleDraftMessages>[0]['brandVoice'];
   taxonomy?: DraftTaxonomy;
   internalLinks?: Array<{ title: string; url: string }>;
   revision?: ArticleRevisionContext;
@@ -325,15 +377,19 @@ export async function draftArticleWithOpenRouter({
         keyword,
         instructions,
         styleGuide,
+        brandContext,
+        brandVoice,
         taxonomy,
         internalLinks,
         revision,
       }),
       temperature: 0.35,
+      max_tokens: MAX_DRAFT_TOKENS,
       response_format: { type: 'json_object' },
     }),
   });
 
+  if (response.status === 402) throw new ArticleDraftError(LOW_BALANCE_MESSAGE);
   if (!response.ok) {
     const body = await response.text();
     throw new ArticleDraftError(
@@ -528,9 +584,7 @@ export async function suggestInlineImagesWithOpenRouter({
   fetchFn?: FetchLike;
 }): Promise<{ images: DraftInlineImage[]; usage: LlmUsage }> {
   if (!apiKey) {
-    throw new ArticleDraftError(
-      'Save an OpenRouter API key in Settings before suggesting images.',
-    );
+    throw new ArticleDraftError('Save an OpenRouter API key in Settings before suggesting images.');
   }
 
   const response = await fetchFn(OPENROUTER_CHAT_URL, {

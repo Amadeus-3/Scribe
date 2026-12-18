@@ -2,6 +2,7 @@
 
 import { useActionState } from 'react';
 import { buttonClass } from '@/components/ui';
+import { CrossMark, Spinner } from '@/components/brand';
 import type { FormState } from '@/server/actions';
 
 /**
@@ -20,7 +21,7 @@ export function GenerateKeywordButton({
 }) {
   const [state, formAction, pending] = useActionState(action, { ok: false });
   return (
-    <form action={formAction} className="flex items-center gap-1.5">
+    <form action={formAction} className="flex flex-wrap items-center gap-2">
       <input type="hidden" name="siteId" value={siteId} />
       <input type="hidden" name="keyword" value={keyword} />
       <button
@@ -29,10 +30,17 @@ export function GenerateKeywordButton({
         aria-busy={pending}
         className={buttonClass({ variant: 'secondary', size: 'sm' })}
       >
-        {pending ? 'Generating…' : 'Generate'}
+        {pending ? <Spinner size={13} /> : null}
+        <span>{pending ? 'Generating…' : 'Generate'}</span>
       </button>
       {!state.ok && state.error ? (
-        <span className="max-w-[16rem] text-xs leading-4 text-danger">{state.error}</span>
+        <span
+          role="alert"
+          className="inline-flex max-w-[32ch] items-start gap-1.5 text-xs leading-4 text-danger"
+        >
+          <CrossMark size={9} color="#FF6B57" />
+          <span>{state.error}</span>
+        </span>
       ) : null}
     </form>
   );

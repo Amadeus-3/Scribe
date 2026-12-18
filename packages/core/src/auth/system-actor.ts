@@ -1,4 +1,5 @@
 import type { Actor } from './authorize';
+import { isMcpActor } from './mcp-actor';
 
 /**
  * The non-human actor used by crons and event handlers (Spec §10.1.6).
@@ -39,9 +40,13 @@ export function isSystemActor(actor: Actor): boolean {
  */
 export function auditActorFields(actor: Actor): {
   actorId: string | null;
-  actorType: 'human' | 'system';
+  actorType: 'human' | 'system' | 'mcp';
 } {
-  return isSystemActor(actor)
-    ? { actorId: null, actorType: 'system' }
-    : { actorId: actor.id, actorType: 'human' };
+  if (isSystemActor(actor)) {
+    return { actorId: null, actorType: 'system' };
+  }
+  if (isMcpActor(actor)) {
+    return { actorId: actor.id, actorType: 'mcp' };
+  }
+  return { actorId: actor.id, actorType: 'human' };
 }

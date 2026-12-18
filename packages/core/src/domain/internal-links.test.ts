@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   buildArticleUrl,
+  findDisallowedInternalLinks,
   normalizeArticlePathPrefix,
   stripDisallowedInternalLinks,
 } from './internal-links';
@@ -72,5 +73,24 @@ describe('stripDisallowedInternalLinks', () => {
   it('keeps an allowed link written with a trailing slash or title', () => {
     const md = '[g](https://example.com/blog/emergency-fund/ "Emergency fund")';
     expect(stripDisallowedInternalLinks(md, { siteBaseUrl, allowedUrls })).toBe(md);
+  });
+});
+
+describe('findDisallowedInternalLinks', () => {
+  const siteBaseUrl = 'https://example.com';
+  const allowedUrls = ['https://example.com/blog/emergency-fund'];
+
+  it('reports relative and same-host links not on the allowlist while ignoring allowed and external links', () => {
+    const md = [
+      '[valid](https://example.com/blog/emergency-fund)',
+      '[fake1](https://example.com/blog/nonexistent)',
+      '[fake2](/blog/also-fake)',
+      '[ext](https://federalreserve.gov/data)',
+      '![img](/img/chart.png)',
+    ].join(' ');
+    expect(findDisallowedInternalLinks(md, { siteBaseUrl, allowedUrls })).toEqual([
+      'https://example.com/blog/nonexistent',
+      '/blog/also-fake',
+    ]);
   });
 });

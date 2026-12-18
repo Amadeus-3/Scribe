@@ -44,6 +44,12 @@
       "runtimeExecutable": "pnpm",
       "runtimeArgs": ["--filter", "@scribe/worker", "dev"],
       "port": 4100
+    },
+    {
+      "name": "renderer",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["--filter", "@scribe/renderer", "dev"],
+      "port": 4200
     }
   ]
 }

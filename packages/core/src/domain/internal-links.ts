@@ -57,6 +57,73 @@ function canonicalKey(absoluteUrl: string): string | null {
 
 const LINK_PATTERN = /(!?)\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g;
 
+/** Canonicalize a site base URL + allowlist into comparison keys. */
+function buildAllowlistContext(args: { siteBaseUrl: string; allowedUrls: string[] }): {
+  siteOrigin: string;
+  siteHost: string;
+  allowed: Set<string>;
+} | null {
+  try {
+    const base = new URL(args.siteBaseUrl);
+    const allowed = new Set(
+      args.allowedUrls.map((u) => canonicalKey(u)).filter((k): k is string => k !== null),
+    );
+    return {
+      siteOrigin: base.origin,
+      siteHost: base.host.toLowerCase(),
+      allowed,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** True when a Markdown link href is an internal link NOT in `allowedUrls`. */
+function isDisallowedInternalHref(
+  href: string,
+  ctx: { siteOrigin: string; siteHost: string; allowed: Set<string> },
+): boolean {
+  const target = href.trim();
+  if (!target) return true;
+  if (target.startsWith('#')) return false; // in-page anchor
+  if (/^(mailto:|tel:|sms:)/i.test(target)) return false; // contact link
+
+  let resolved: URL;
+  try {
+    resolved = new URL(target, `${ctx.siteOrigin}/`);
+  } catch {
+    return true; // unparseable → treat as a broken internal reference
+  }
+  if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return false;
+  if (resolved.host.toLowerCase() !== ctx.siteHost) return false; // external — keep
+
+  const key = `${resolved.host.toLowerCase()}${resolved.pathname.replace(/\/+$/, '')}`;
+  return !ctx.allowed.has(key);
+}
+
+/**
+ * Return unique internal link targets in `markdown` that are NOT in `allowedUrls`
+ * (the exact links `stripDisallowedInternalLinks` would strip on save).
+ */
+export function findDisallowedInternalLinks(
+  markdown: string,
+  args: { siteBaseUrl: string; allowedUrls: string[] },
+): string[] {
+  if (!markdown) return [];
+  const ctx = buildAllowlistContext(args);
+  if (!ctx) return [];
+
+  const found = new Set<string>();
+  for (const match of markdown.matchAll(LINK_PATTERN)) {
+    if (match[1] === '!') continue; // image — never touch
+    const href = (match[3] ?? '').trim();
+    if (isDisallowedInternalHref(href, ctx)) {
+      found.add(href || '(empty)');
+    }
+  }
+  return [...found];
+}
+
 /**
  * Remove internal Markdown links whose target is not in `allowedUrls`, keeping
  * the anchor text. A link is "internal" when it is a relative path or an
@@ -69,41 +136,15 @@ export function stripDisallowedInternalLinks(
   args: { siteBaseUrl: string; allowedUrls: string[] },
 ): string {
   if (!markdown) return markdown;
-
-  let siteOrigin: string;
-  let siteHost: string;
-  try {
-    const base = new URL(args.siteBaseUrl);
-    siteOrigin = base.origin;
-    siteHost = base.host.toLowerCase();
-  } catch {
+  const ctx = buildAllowlistContext(args);
+  if (!ctx) {
     // Without a valid site URL we cannot tell internal from external — leave the
     // content untouched rather than risk stripping legitimate external links.
     return markdown;
   }
 
-  const allowed = new Set(
-    args.allowedUrls.map((u) => canonicalKey(u)).filter((k): k is string => k !== null),
-  );
-
   return markdown.replace(LINK_PATTERN, (match, bang: string, text: string, href: string) => {
     if (bang === '!') return match; // image — never touch
-    const target = href.trim();
-    if (!target) return text;
-    if (target.startsWith('#')) return match; // in-page anchor
-    if (/^(mailto:|tel:|sms:)/i.test(target)) return match; // contact link
-
-    let resolved: URL;
-    try {
-      resolved = new URL(target, `${siteOrigin}/`);
-    } catch {
-      return text; // unparseable → treat as a broken internal reference
-    }
-    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return match;
-    if (resolved.host.toLowerCase() !== siteHost) return match; // external — keep
-
-    // Internal link: keep only if it resolves to a known published post.
-    const key = `${resolved.host.toLowerCase()}${resolved.pathname.replace(/\/+$/, '')}`;
-    return allowed.has(key) ? match : text;
+    return isDisallowedInternalHref(href, ctx) ? text : match;
   });
 }

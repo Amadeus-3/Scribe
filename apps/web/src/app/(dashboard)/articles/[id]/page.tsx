@@ -1,49 +1,126 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import {
-  prisma,
-  getArticle,
-  getSite,
-  listArticlePublishRecords,
-  listArticleImages,
-  listSiteTaxonomy,
+  articleWhere,
   can,
-  type SiteTaxonomyDTO,
+  getArticle,
+  getArticlePublishStatus,
+  getSettings,
+  getSite,
+  listArticleImages,
+  listArticlePublishRecords,
+  listSiteTaxonomy,
+  loadClientAnswers,
+  prisma,
 } from '@scribe/core';
 import { requireActor } from '@/lib/session';
-import { PageHeader, Card, Field, Badge, StatusBadge, buttonClass, inputClass } from '@/components/ui';
+import { articleImageUrl } from '@/lib/article-image-url';
+import { getActiveBrandContext } from '@/lib/brand-context';
+import { STUDIO_ENABLED } from '@/lib/features';
+import { Card, Disclosure, Field, StatusBadge, buttonClass, inputClass } from '@/components/ui';
+import { SignatureTab } from '@/components/brand';
 import { SeoScoreCard } from '@/components/seo-score-card';
 import { InlineImagesCard } from '@/components/inline-images-card';
-import { TaxonomyFields } from '@/components/taxonomy-fields';
 import { ActionForm } from '@/components/action-form';
+import { ClientAnswerCard } from '@/components/client-answer-card';
+import { ApproveConfirmButton } from '@/components/approve-confirm-button';
+import { ArticleReviewEditor } from '@/components/article-review-editor';
+import { SendStatus } from '@/components/send-status';
 import {
-  updateArticleDraftAction,
   approveArticleAction,
-  requestArticleChangesAction,
-  rejectArticleAction,
-  publishArticleAction,
-  uploadArticleImageAction,
   autoAssignTaxonomyAction,
+  publishArticleAction,
   regenerateArticleAction,
+  rejectArticleAction,
+  repurposeArticleAction,
+  requestArticleChangesAction,
+  updateArticleDraftAction,
   updateArticleKeywordAction,
+  uploadArticleImageAction,
 } from '@/server/actions';
 
-export default async function ArticleDetailPage({ params }: { params: Promise<{ id: string }> }) {
+function siteHost(baseUrl: string, fallback: string): string {
+  try {
+    return new URL(baseUrl).host || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+const EDITOR_FORM_ID = 'article-editor-form';
+/** How long the category picker waits for the CMS before giving up. */
+const CMS_LISTS_TIMEOUT_MS = 5_000;
+
+export default async function ArticleDetailPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const { id } = await params;
+  const { signed, queue } = await searchParams;
   const actor = await requireActor();
+  const { scope } = await getActiveBrandContext(actor);
   const article = await getArticle(prisma, actor, id);
   if (!article) notFound();
 
-  const site = await getSite(prisma, actor, article.siteId);
-  const inlineImages = await listArticleImages(prisma, actor, article.id);
-  const publishRecords = await listArticlePublishRecords(prisma, actor, article.id);
-  // Best-effort: the CMS may be unreachable/misconfigured — degrade to no picker.
-  let taxonomy: SiteTaxonomyDTO | null = null;
-  try {
-    taxonomy = await listSiteTaxonomy(prisma, actor, article.siteId);
-  } catch {
-    taxonomy = null;
-  }
+  const signedId = typeof signed === 'string' && signed !== article.id ? signed : null;
+  const [
+    site,
+    inlineImages,
+    publishRecords,
+    settings,
+    articleMeta,
+    queueSiblings,
+    ownSendStatus,
+    signedSendStatus,
+  ] = await Promise.all([
+    getSite(prisma, actor, article.siteId),
+    listArticleImages(prisma, actor, article.id),
+    listArticlePublishRecords(prisma, actor, article.id),
+    getSettings(prisma, scope?.organizationId),
+    prisma.article.findUnique({
+      where: { id: article.id },
+      select: {
+        costUsd: true,
+        reviews: {
+          where: { decision: 'APPROVED' },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: {
+            createdAt: true,
+            reviewer: { select: { name: true, email: true } },
+          },
+        },
+      },
+    }),
+    prisma.article.findMany({
+      where: {
+        ...articleWhere(scope),
+        status: { in: ['PENDING_REVIEW', 'CHANGES_REQUESTED'] },
+      },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true },
+    }),
+    getArticlePublishStatus(prisma, actor, article.id),
+    signedId ? getArticlePublishStatus(prisma, actor, signedId) : null,
+  ]);
+  if (!ownSendStatus) notFound();
+  const clientAnswer = (
+    await loadClientAnswers(prisma, actor, { articleIds: [article.id] }, scope)
+  ).get(`article:${article.id}`);
+
+  // Deliberately not awaited: the CMS is another server, possibly slow or down,
+  // and reading the article must not wait for it. The picker streams in later;
+  // null means the CMS could not be reached.
+  const hasCmsLists = site?.cmsType === 'STRAPI' && site.hasCredentials;
+  const taxonomy = hasCmsLists
+    ? listSiteTaxonomy(prisma, actor, article.siteId, { timeoutMs: CMS_LISTS_TIMEOUT_MS }).catch(
+        () => null,
+      )
+    : null;
+
   const latestPublishRecord = publishRecords[0] ?? null;
   const hasPublished = publishRecords.some((record) => record.status === 'success');
   const canEdit = can(actor.role, 'article.edit');
@@ -51,335 +128,443 @@ export default async function ArticleDetailPage({ params }: { params: Promise<{ 
   const canRequestChanges = can(actor.role, 'article.requestChanges');
   const canReject = can(actor.role, 'article.reject');
   const canPublish = can(actor.role, 'article.publish');
-  // Approving now publishes, so the Publish button is the RECOVERY path rather
-  // than the happy path: it appears when a publish failed, or when an approved
-  // article has no successful/in-flight publish for its current version (the
-  // event never landed, or Inngest was down).
+
   const settledForVersion = publishRecords.some(
     (record) =>
       record.idempotencyKey === `publish:${article.id}:${article.currentVersion}` &&
       (record.status === 'success' || record.status === 'pending'),
   );
   const publishable =
-    article.status === 'PUBLISH_FAILED' ||
-    (article.status === 'APPROVED' && !settledForVersion);
-  const approveLabel = canPublish ? 'Approve & publish' : 'Approve';
-  const imageSrc =
-    article.imageMimeType && article.imageDataBase64
-      ? `data:${article.imageMimeType};base64,${article.imageDataBase64}`
+    article.status === 'PUBLISH_FAILED' || (article.status === 'APPROVED' && !settledForVersion);
+  const canApproveNow =
+    canApprove && (article.status === 'PENDING_REVIEW' || article.status === 'CHANGES_REQUESTED');
+  const canRequestChangesNow = canRequestChanges && article.status === 'PENDING_REVIEW';
+  const canRejectNow =
+    canReject &&
+    article.status !== 'DRAFTING' &&
+    article.status !== 'DRAFTED' &&
+    article.status !== 'QA_PASSED' &&
+    article.status !== 'PUBLISHING' &&
+    article.status !== 'PUBLISHED' &&
+    article.status !== 'REJECTED' &&
+    article.status !== 'ARCHIVED';
+  const canPublishNow = canPublish && publishable;
+
+  // The event bus refused the job, so nothing is on its way: say so right away
+  // instead of showing "sending" until the grace period runs out.
+  const sendStatus =
+    queue === 'failed' && article.status === 'APPROVED' && ownSendStatus.phase === 'sending'
+      ? {
+          ...ownSendStatus,
+          phase: 'not_sent' as const,
+          reason: 'It could not be queued for sending.',
+        }
+      : ownSendStatus;
+  const publishMode = sendStatus.target.mode;
+  // "Sent" is already covered by the Published record card.
+  const showSendStatus = sendStatus.phase !== null && sendStatus.phase !== 'sent';
+  const showPublishButton = canPublishNow && sendStatus.phase !== 'sending';
+
+  const publishLabel =
+    publishMode === 'live'
+      ? hasPublished
+        ? 'Publish the update live'
+        : 'Publish live'
+      : publishMode === 'draft'
+        ? 'Send as draft'
+        : 'Try again';
+
+  const imageSrc = articleImageUrl(article.id, article.imageDataBase64);
+
+  const cmsLabel = site?.cmsType === 'WORDPRESS' ? 'WordPress' : 'Strapi';
+  const siteLabel = site ? siteHost(site.baseUrl, site.name) : 'site';
+  const seoFlags = article.seoReport?.flags ?? [];
+  const openFlagsCount = seoFlags.length;
+  const costUsd = Number(articleMeta?.costUsd ?? 0);
+  const latestApproval = articleMeta?.reviews[0] ?? null;
+
+  const queueIndex = queueSiblings.findIndex((s) => s.id === article.id);
+  const prevId = queueIndex > 0 ? queueSiblings[queueIndex - 1]?.id : null;
+  const nextId =
+    queueIndex >= 0 && queueIndex < queueSiblings.length - 1
+      ? queueSiblings[queueIndex + 1]?.id
       : null;
 
   return (
-    <>
-      <PageHeader
-        title={article.title ?? 'Untitled article'}
-        description={article.slug ?? undefined}
-        actions={
-          <>
-            <StatusBadge status={article.status} />
-            {site ? (
-              <Link href={`/sites/${site.id}`} className={buttonClass({ variant: 'secondary', size: 'sm' })}>
-                Back to site
-              </Link>
-            ) : null}
-          </>
-        }
-      />
-
-      <div className="grid gap-4 lg:grid-cols-[1fr_360px]">
-        <Card title="Review editor">
-          {canEdit ? (
-            // Key on regenAttempts so a regenerate remounts the form and reloads
-            // the new draft into these uncontrolled inputs. Without this, the
-            // stale textarea would be saved back over the regenerated content.
-            <ActionForm
-              key={article.regenAttempts}
-              action={updateArticleDraftAction}
-              submitLabel="Save article"
-            >
-              <input type="hidden" name="id" value={article.id} />
-              <Field label="Title" name="title">
-                <input
-                  id="title"
-                  name="title"
-                  required
-                  defaultValue={article.title ?? ''}
-                  className={inputClass}
-                />
-              </Field>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <Field label="Slug" name="slug">
-                  <input
-                    id="slug"
-                    name="slug"
-                    defaultValue={article.slug ?? ''}
-                    className={inputClass}
-                  />
-                </Field>
-                <Field label="Meta description" name="metaDescription">
-                  <input
-                    id="metaDescription"
-                    name="metaDescription"
-                    defaultValue={article.metaDescription ?? ''}
-                    className={inputClass}
-                  />
-                </Field>
-              </div>
-              <Field
-                label="Manual image prompt(s)"
-                name="imagePrompt"
-                hint="Copy this into your image generator, then upload the finished image."
-              >
-                <textarea
-                  id="imagePrompt"
-                  name="imagePrompt"
-                  rows={4}
-                  defaultValue={article.imagePrompt ?? ''}
-                  className={inputClass}
-                />
-              </Field>
-              {taxonomy ? (
-                <TaxonomyFields
-                  taxonomy={taxonomy}
-                  categorySlug={article.categorySlug}
-                  tagSlugs={article.tagSlugs}
-                />
-              ) : null}
-              <Field label="Draft markdown" name="contentMarkdown">
-                <textarea
-                  id="contentMarkdown"
-                  name="contentMarkdown"
-                  required
-                  rows={28}
-                  defaultValue={article.contentMarkdown ?? ''}
-                  className={`${inputClass} font-mono leading-6`}
-                />
-              </Field>
-            </ActionForm>
-          ) : (
-            <pre className="whitespace-pre-wrap rounded-md bg-panel-2 p-3 text-sm leading-6 text-fg">
-              {article.contentMarkdown ?? 'No draft content.'}
-            </pre>
-          )}
-        </Card>
-
-        <div className="grid content-start gap-4">
-          <Card
-            title="Review actions"
-            description={
-              canPublish
-                ? 'Approving publishes the article to the CMS as a draft.'
-                : 'Approve the draft when the article, metadata, taxonomy, and image prompt are ready.'
-            }
+    <div className="mx-auto w-full max-w-[1400px]">
+      {/* Sticky Review Header */}
+      <header className="sticky top-0 z-10 -mx-4 mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-border bg-panel px-4 py-2.5 sm:-mx-7 sm:px-7">
+        <div className="flex min-w-0 items-center gap-3.5">
+          <Link
+            href="/inbox"
+            aria-label="Back to inbox"
+            className="flex size-11 shrink-0 items-center justify-center rounded-[4px] border border-border-field text-fg no-underline hover:bg-panel-2"
           >
-            <div className="grid gap-3">
-              {canApprove ? (
-                <ActionForm action={approveArticleAction} submitLabel={approveLabel}>
-                  <input type="hidden" name="id" value={article.id} />
-                </ActionForm>
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              aria-hidden="true"
+            >
+              <path d="M15 5l-7 7 7 7" />
+            </svg>
+          </Link>
+          <div className="hidden min-w-0 sm:block">
+            <div className="font-mono text-[11px] text-muted">{siteLabel} / inbox</div>
+            <div className="text-base font-bold text-fg">Review editor</div>
+          </div>
+          <StatusBadge status={article.status} />
+          {queueIndex >= 0 ? (
+            <nav
+              aria-label="Inbox position"
+              className="hidden items-center gap-1 font-mono text-xs text-muted md:flex"
+            >
+              {prevId ? (
+                <Link
+                  href={`/articles/${prevId}`}
+                  aria-label="Previous article"
+                  className="flex size-11 items-center justify-center rounded-[4px] text-fg no-underline hover:bg-panel-2"
+                >
+                  ‹
+                </Link>
+              ) : (
+                <span className="flex size-11 items-center justify-center text-caption">‹</span>
+              )}
+              <span>
+                {queueIndex + 1} / {queueSiblings.length}
+              </span>
+              {nextId ? (
+                <Link
+                  href={`/articles/${nextId}`}
+                  aria-label="Next article"
+                  className="flex size-11 items-center justify-center rounded-[4px] text-fg no-underline hover:bg-panel-2"
+                >
+                  ›
+                </Link>
+              ) : (
+                <span className="flex size-11 items-center justify-center text-caption">›</span>
+              )}
+            </nav>
+          ) : null}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {openFlagsCount > 0 ? (
+            <a
+              href="#flags"
+              className="hidden min-h-11 items-center font-mono text-xs text-warn no-underline hover:underline sm:inline-flex"
+            >
+              {openFlagsCount} open {openFlagsCount === 1 ? 'flag' : 'flags'}
+            </a>
+          ) : null}
+          {canEdit ? (
+            <button
+              type="submit"
+              form={EDITOR_FORM_ID}
+              className={buttonClass({ variant: 'secondary' })}
+            >
+              <span
+                id="editor-dirty-dot"
+                aria-hidden="true"
+                className="hidden size-[7px] rounded-full bg-warn"
+              />
+              <span>Save edits</span>
+            </button>
+          ) : null}
+          {canApproveNow ? (
+            <ApproveConfirmButton
+              key={article.id}
+              articleId={article.id}
+              editorFormId={EDITOR_FORM_ID}
+              version={article.currentVersion}
+              target={sendStatus.target}
+              cmsLabel={cmsLabel}
+              siteLabel={siteLabel}
+              openFlagsCount={openFlagsCount}
+              canPublish={canPublish}
+              action={approveArticleAction}
+            />
+          ) : latestApproval ? (
+            <SignatureTab
+              actor={latestApproval.reviewer.name ?? latestApproval.reviewer.email}
+              time={latestApproval.createdAt.toISOString().slice(11, 16)}
+            />
+          ) : null}
+        </div>
+      </header>
+
+      {signedSendStatus?.phase ? (
+        <div className="mb-6">
+          <SendStatus key={signedSendStatus.articleId} initial={signedSendStatus} />
+        </div>
+      ) : null}
+
+      <div className="flex flex-wrap items-start gap-6">
+        <ArticleReviewEditor
+          key={`${article.id}:${article.regenAttempts}`}
+          articleId={article.id}
+          formId={EDITOR_FORM_ID}
+          canEdit={canEdit}
+          currentVersion={article.currentVersion}
+          initialTitle={article.title ?? ''}
+          initialSlug={article.slug ?? ''}
+          initialMetaDescription={article.metaDescription ?? ''}
+          initialImagePrompt={article.imagePrompt ?? ''}
+          initialMarkdown={article.contentMarkdown ?? ''}
+          taxonomy={taxonomy}
+          categorySlug={article.categorySlug}
+          tagSlugs={article.tagSlugs}
+          heroImageSrc={imageSrc}
+          wordCount={article.wordCount}
+          action={updateArticleDraftAction}
+        />
+
+        <aside aria-label="Review panel" className="flex min-w-0 flex-[1_1_300px] flex-col gap-4">
+          {clientAnswer ? <ClientAnswerCard answer={clientAnswer} /> : null}
+
+          {/* Before you sign */}
+          {openFlagsCount > 0 ? (
+            <section
+              id="flags"
+              className="grid gap-3 rounded-[4px] border border-border bg-panel p-[18px]"
+            >
+              <h2 className="text-[15px] font-bold text-fg">
+                Before you sign{' '}
+                <span className="ml-1 font-mono text-xs font-normal text-warn">
+                  {openFlagsCount} open
+                </span>
+              </h2>
+              <ul className="grid gap-2.5 text-[13px] leading-[1.45]">
+                {seoFlags.map((flag, idx) => (
+                  <li key={idx} className="flex gap-2.5">
+                    <span className="w-[34px] shrink-0 font-mono text-[11px] text-warn">seo</span>
+                    <span className="text-fg-soft">{flag}</span>
+                  </li>
+                ))}
+              </ul>
+              <p className="text-xs leading-5 text-muted">
+                You can still approve. Open flags are listed in the confirmation and the audit log.
+              </p>
+            </section>
+          ) : null}
+
+          {/* Progress, failure and recovery once the article is signed */}
+          {showSendStatus || showPublishButton ? (
+            <section className="grid gap-3 rounded-[4px] border border-border bg-panel p-[18px]">
+              <h2 className="text-[15px] font-bold text-fg">Publishing</h2>
+              {showSendStatus ? (
+                <SendStatus
+                  key={`${sendStatus.phase}:${sendStatus.reason ?? ''}`}
+                  initial={sendStatus}
+                  onArticlePage
+                />
               ) : null}
-              {canRequestChanges ? (
+              {showPublishButton ? (
                 <ActionForm
-                  action={requestArticleChangesAction}
-                  submitLabel="Request changes"
-                  submitVariant="secondary"
+                  action={publishArticleAction}
+                  submitLabel={publishLabel}
+                  pendingLabel="Publishing…"
+                  submitVariant="primary"
                 >
                   <input type="hidden" name="id" value={article.id} />
-                  <Field label="Reason" name="reason" hint="Optional">
-                    <textarea id="reason" name="reason" rows={3} className={inputClass} />
-                  </Field>
                 </ActionForm>
               ) : null}
-              {canReject ? (
-                <ActionForm action={rejectArticleAction} submitLabel="Reject" submitVariant="danger">
-                  <input type="hidden" name="id" value={article.id} />
-                  <Field label="Reason" name="reason" hint="Optional">
-                    <textarea id="reason" name="reason" rows={3} className={inputClass} />
-                  </Field>
-                </ActionForm>
-              ) : null}
-            </div>
-          </Card>
-
-          {canEdit ? (
-            <Card
-              title="Primary keyword"
-              description="The SEO target this article is scored against. Refine it to a concise phrase, then re-score / regenerate."
-            >
-              <ActionForm action={updateArticleKeywordAction} submitLabel="Save keyword & re-score">
-                <input type="hidden" name="id" value={article.id} />
-                <Field label="Keyword" name="keyword">
-                  <input
-                    id="keyword"
-                    name="keyword"
-                    required
-                    defaultValue={article.keyword ?? ''}
-                    className={inputClass}
-                  />
-                </Field>
-              </ActionForm>
-            </Card>
+            </section>
           ) : null}
+
+          {/* Published record */}
+          {latestPublishRecord?.url ? (
+            <section className="grid gap-2.5 rounded-[4px] border border-border bg-panel p-[18px]">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[15px] font-bold text-fg">Published record</h2>
+                {latestApproval ? (
+                  <SignatureTab
+                    actor={latestApproval.reviewer.name ?? latestApproval.reviewer.email}
+                  />
+                ) : null}
+              </div>
+              <a
+                href={latestPublishRecord.url}
+                target="_blank"
+                rel="noreferrer"
+                className="break-all font-mono text-xs text-accent hover:underline"
+              >
+                {latestPublishRecord.url}
+              </a>
+            </section>
+          ) : null}
+
+          {/* Review actions (Request changes / Reject) */}
+          <Card title="Review actions">
+            {canRequestChangesNow || canRejectNow ? (
+              <div className="grid gap-3">
+                {canRequestChangesNow ? (
+                  <ActionForm
+                    action={requestArticleChangesAction}
+                    submitLabel="Request changes"
+                    pendingLabel="Sending…"
+                    submitVariant="secondary"
+                  >
+                    <input type="hidden" name="id" value={article.id} />
+                    <Field
+                      label="Note for the record"
+                      name="reason"
+                      hint="Optional. Saved in the audit log."
+                    >
+                      <textarea
+                        id="reason"
+                        name="reason"
+                        rows={2}
+                        placeholder="Optional. Saved in the audit log."
+                        className={inputClass}
+                      />
+                    </Field>
+                  </ActionForm>
+                ) : null}
+                {canRejectNow ? (
+                  <ActionForm
+                    action={rejectArticleAction}
+                    submitLabel="Reject"
+                    pendingLabel="Rejecting…"
+                    submitVariant="danger"
+                    className={canRequestChangesNow ? 'border-t border-border pt-3' : undefined}
+                  >
+                    <input type="hidden" name="id" value={article.id} />
+                    <Field label="Rejection reason" name="reject-reason" hint="Optional">
+                      <textarea
+                        id="reject-reason"
+                        name="reason"
+                        rows={2}
+                        placeholder="Optional"
+                        className={inputClass}
+                      />
+                    </Field>
+                  </ActionForm>
+                ) : null}
+                {canApproveNow ? (
+                  <p className="text-xs leading-5 text-muted">
+                    Approve, at the top, signs what is on screen with your name.{' '}
+                    {!canPublish
+                      ? 'An admin then sends it to the CMS.'
+                      : publishMode === 'live'
+                        ? `It then goes live on ${siteLabel} right away.`
+                        : publishMode === 'draft'
+                          ? `It then goes to ${cmsLabel} as a draft, not public.`
+                          : `It can't be sent yet. ${sendStatus.target.blocker ?? ''}`}
+                  </p>
+                ) : null}
+              </div>
+            ) : (
+              <p className="text-[13px] leading-5 text-muted">
+                {article.status === 'PUBLISHING'
+                  ? 'Publishing in progress.'
+                  : article.status === 'PUBLISHED'
+                    ? 'This article has been signed and sent to the CMS.'
+                    : 'No review actions available in this status.'}
+              </p>
+            )}
+          </Card>
 
           <SeoScoreCard report={article.seoReport} />
 
-          {canEdit && taxonomy ? (
-            <Card
-              title="AI metadata"
-              description="Let the model assign this article's category and tags from your CMS taxonomy. Existing drafts can be classified without re-writing the content."
-            >
-              <ActionForm action={autoAssignTaxonomyAction} submitLabel="Auto-assign category & tags">
-                <input type="hidden" name="id" value={article.id} />
-              </ActionForm>
-            </Card>
-          ) : null}
+          {/* Article metadata */}
+          <Card title="Article metadata">
+            <dl className="grid gap-2 text-[13px]">
+              <div className="flex flex-wrap justify-between gap-x-2.5 gap-y-1">
+                <dt className="text-muted">Keyword</dt>
+                <dd className="break-all font-mono text-accent">{article.keyword ?? 'None'}</dd>
+              </div>
+              <div className="flex flex-wrap justify-between gap-x-2.5 gap-y-1">
+                <dt className="text-muted">Sends to</dt>
+                <dd className="text-fg">
+                  {cmsLabel} · {siteLabel}
+                </dd>
+              </div>
+              <div className="flex flex-wrap justify-between gap-x-2.5 gap-y-1">
+                <dt className="text-muted">AI cost</dt>
+                <dd className="font-mono text-fg">
+                  ${costUsd.toFixed(2)} / ${settings.per_article_cost_ceiling_usd.toFixed(2)}
+                </dd>
+              </div>
+              <div className="flex flex-wrap justify-between gap-x-2.5 gap-y-1">
+                <dt className="text-muted">Model</dt>
+                <dd className="truncate font-mono text-xs text-fg-soft">
+                  {article.llmModel ?? 'Unknown'}
+                </dd>
+              </div>
+            </dl>
+            {canEdit ? (
+              <div className="mt-3 border-t border-border pt-3">
+                <Disclosure summary="Edit primary keyword">
+                  <ActionForm
+                    action={updateArticleKeywordAction}
+                    submitLabel="Save keyword & re-score"
+                    pendingLabel="Re-scoring…"
+                    submitVariant="secondary"
+                  >
+                    <input type="hidden" name="id" value={article.id} />
+                    <Field label="Keyword" name="keyword">
+                      <input
+                        id="keyword"
+                        name="keyword"
+                        required
+                        defaultValue={article.keyword ?? ''}
+                        className={inputClass}
+                      />
+                    </Field>
+                  </ActionForm>
+                </Disclosure>
+              </div>
+            ) : null}
+          </Card>
 
+          {/* Regenerate with AI */}
           {canEdit && article.status !== 'PUBLISHING' ? (
-            <Card
-              title="Regenerate (AI)"
-              description="Rewrite this draft with the model, folding in your comments and the current SEO findings. Saved as a new version and sent back to review — the live CMS post is untouched until you publish again."
-            >
-              <ActionForm action={regenerateArticleAction} submitLabel="Regenerate draft">
+            <Disclosure summary="Regenerate with AI" hint={`v${article.currentVersion + 1}`}>
+              <ActionForm
+                action={regenerateArticleAction}
+                submitLabel={`Regenerate as v${article.currentVersion + 1}`}
+                pendingLabel="Regenerating…"
+                submitVariant="secondary"
+              >
                 <input type="hidden" name="id" value={article.id} />
                 <Field
                   label="Comments for the rewrite"
                   name="comments"
-                  hint="Optional. The current SEO findings are sent automatically."
+                  hint="Current SEO findings are sent automatically."
                 >
-                  <textarea id="comments" name="comments" rows={4} className={inputClass} />
+                  <textarea id="comments" name="comments" rows={3} className={inputClass} />
                 </Field>
-                {article.seoReport && article.seoReport.flags.length > 0 ? (
-                  <p className="text-xs text-muted">
-                    Will also address {article.seoReport.flags.length} SEO flag
-                    {article.seoReport.flags.length === 1 ? '' : 's'}.
-                  </p>
-                ) : null}
               </ActionForm>
-            </Card>
+            </Disclosure>
           ) : null}
 
-          <Card title="Article metadata">
-            <dl className="grid gap-2 text-sm">
-              <div>
-                <dt className="text-xs text-muted">Meta description</dt>
-                <dd>{article.metaDescription ?? 'None'}</dd>
-              </div>
-              <div>
-                <dt className="text-xs text-muted">Word count</dt>
-                <dd>{article.wordCount ?? 'Unknown'}</dd>
-              </div>
-              <div>
-                <dt className="text-xs text-muted">Category</dt>
-                <dd>{article.categorySlug ?? 'None'}</dd>
-              </div>
-              <div>
-                <dt className="text-xs text-muted">Tags</dt>
-                <dd>{article.tagSlugs.length > 0 ? article.tagSlugs.join(', ') : 'None'}</dd>
-              </div>
-              <div>
-                <dt className="text-xs text-muted">Model</dt>
-                <dd>{article.llmModel ?? 'Unknown'}</dd>
-              </div>
-            </dl>
-          </Card>
-
-          <Card
-            title="Publishing"
-            description="Approved articles are sent to the configured Strapi collection. Public vs draft behavior is controlled on the site CMS settings."
-          >
-            <dl className="grid gap-2 text-sm">
-              <div>
-                <dt className="text-xs text-muted">Latest attempt</dt>
-                <dd>
-                  {latestPublishRecord ? (
-                    <Badge
-                      tone={
-                        latestPublishRecord.status === 'success'
-                          ? 'ok'
-                          : latestPublishRecord.status === 'pending'
-                            ? 'warn'
-                            : 'danger'
-                      }
-                    >
-                      {latestPublishRecord.status}
-                    </Badge>
-                  ) : (
-                    'None'
-                  )}
-                </dd>
-              </div>
-              {latestPublishRecord?.url ? (
-                <div>
-                  <dt className="text-xs text-muted">CMS URL</dt>
-                  <dd>
-                    <a
-                      href={latestPublishRecord.url}
-                      className="text-accent hover:underline"
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      {latestPublishRecord.url}
-                    </a>
-                  </dd>
-                </div>
-              ) : null}
-              {latestPublishRecord?.error ? (
-                <div>
-                  <dt className="text-xs text-muted">Error</dt>
-                  <dd className="text-danger">{latestPublishRecord.error}</dd>
-                </div>
-              ) : null}
-            </dl>
-            {canPublish && publishable ? (
+          {canEdit && hasCmsLists ? (
+            <Disclosure summary="AI taxonomy">
+              <p className="text-xs leading-5 text-muted">
+                Classify this article into your CMS categories and tags without rewriting copy.
+              </p>
               <ActionForm
-                action={publishArticleAction}
-                submitLabel={
-                  hasPublished
-                    ? 'Republish (update live post)'
-                    : article.status === 'PUBLISH_FAILED'
-                      ? 'Retry publish'
-                      : 'Publish'
-                }
-                className="mt-3 border-t border-border pt-3"
+                action={autoAssignTaxonomyAction}
+                submitLabel="Auto-assign category & tags"
+                pendingLabel="Classifying…"
+                submitVariant="secondary"
               >
                 <input type="hidden" name="id" value={article.id} />
               </ActionForm>
-            ) : (
-              <p className="mt-3 border-t border-border pt-3 text-sm text-muted">
-                {article.status === 'PUBLISHED'
-                  ? 'This article has already been published.'
-                  : !canPublish
-                    ? 'Only an Admin can publish approved articles.'
-                    : 'Approve the article before publishing.'}
-              </p>
-            )}
-          </Card>
+            </Disclosure>
+          ) : null}
 
-          <Card
-            title="Manual image"
-            description="Use this prompt in your image tool, then upload the finished article image."
-          >
-            {imageSrc ? (
-              <img
-                src={imageSrc}
-                alt={article.title ?? 'Article image'}
-                className="aspect-video w-full rounded-md object-cover"
-              />
-            ) : (
-              <p className="text-sm text-muted">No image uploaded yet.</p>
-            )}
-            <div className="mt-3 rounded-md border border-border bg-panel-2 p-3">
-              <div className="text-xs font-medium text-muted">Image prompt(s)</div>
-              <p className="mt-1 whitespace-pre-wrap text-sm leading-5">
-                {article.imagePrompt ?? 'No image prompt yet. Add one in the review editor.'}
-              </p>
-            </div>
-            {canEdit ? (
+          {canEdit ? (
+            <Disclosure summary="Hero image upload">
               <ActionForm
                 action={uploadArticleImageAction}
-                submitLabel={imageSrc ? 'Replace image' : 'Upload image'}
-                className="mt-3 border-t border-border pt-3"
-                encType="multipart/form-data"
+                submitLabel={imageSrc ? 'Replace hero image' : 'Upload hero image'}
+                pendingLabel="Uploading…"
+                submitVariant="secondary"
               >
                 <input type="hidden" name="id" value={article.id} />
                 <Field
@@ -397,16 +582,29 @@ export default async function ArticleDetailPage({ params }: { params: Promise<{ 
                   />
                 </Field>
               </ActionForm>
-            ) : null}
-          </Card>
+            </Disclosure>
+          ) : null}
 
-          <InlineImagesCard
-            articleId={article.id}
-            images={inlineImages}
-            canEdit={canEdit}
-          />
-        </div>
+          <InlineImagesCard articleId={article.id} images={inlineImages} canEdit={canEdit} />
+
+          {STUDIO_ENABLED && can(actor.role, 'campaign.create') ? (
+            <Disclosure summary="Repurpose into campaign">
+              <p className="text-xs leading-5 text-muted">
+                Turn this article into a social campaign across carousels, posts, stories, and
+                reels.
+              </p>
+              <ActionForm
+                action={repurposeArticleAction.bind(null, article.id)}
+                submitLabel="Repurpose into campaign"
+                pendingLabel="Creating…"
+                submitVariant="secondary"
+              >
+                <></>
+              </ActionForm>
+            </Disclosure>
+          ) : null}
+        </aside>
       </div>
-    </>
+    </div>
   );
 }

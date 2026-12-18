@@ -2,10 +2,22 @@ import 'server-only';
 import { EventSchemas, Inngest } from 'inngest';
 import {
   PIPELINE_EVENTS,
+  UserFacingError,
+  logger,
   ArticleApprovedDataSchema,
+  AssetApprovedDataSchema,
+  AssetGenerateRequestedDataSchema,
+  BrandExtractRequestedDataSchema,
+  CampaignRequestedDataSchema,
+  KeywordClaimedDataSchema,
   TickRequestedDataSchema,
   type ArticleApprovedEmitter,
   type ArticleApprovedData,
+  type AssetApprovedData,
+  type AssetGenerateRequestedData,
+  type BrandExtractRequestedData,
+  type CampaignRequestedData,
+  type ClaimedKeyword,
   type TickRequestedData,
 } from '@scribe/core';
 
@@ -23,7 +35,12 @@ const inngest = new Inngest({
   id: 'scribe-web',
   schemas: new EventSchemas().fromZod({
     [PIPELINE_EVENTS.articleApproved]: { data: ArticleApprovedDataSchema },
+    [PIPELINE_EVENTS.keywordClaimed]: { data: KeywordClaimedDataSchema },
     [PIPELINE_EVENTS.tickRequested]: { data: TickRequestedDataSchema },
+    [PIPELINE_EVENTS.assetApproved]: { data: AssetApprovedDataSchema },
+    [PIPELINE_EVENTS.assetGenerateRequested]: { data: AssetGenerateRequestedDataSchema },
+    [PIPELINE_EVENTS.campaignRequested]: { data: CampaignRequestedDataSchema },
+    [PIPELINE_EVENTS.brandExtractRequested]: { data: BrandExtractRequestedDataSchema },
   }),
 });
 
@@ -35,9 +52,7 @@ const inngest = new Inngest({
  * Inngest's dedupe. Duplicate publishing is prevented at the CMS boundary by
  * the deterministic idempotency key instead.
  */
-export const emitArticleApproved: ArticleApprovedEmitter = async (
-  payload: ArticleApprovedData,
-) => {
+export const emitArticleApproved: ArticleApprovedEmitter = async (payload: ArticleApprovedData) => {
   await inngest.send({
     name: PIPELINE_EVENTS.articleApproved,
     id: `${PIPELINE_EVENTS.articleApproved}:${payload.reviewId}`,
@@ -48,4 +63,65 @@ export const emitArticleApproved: ArticleApprovedEmitter = async (
 /** Ask the autopilot to evaluate now instead of waiting for the next tick. */
 export async function emitTickRequested(data: TickRequestedData): Promise<void> {
   await inngest.send({ name: PIPELINE_EVENTS.tickRequested, data });
+}
+
+export async function emitAssetApproved(data: AssetApprovedData): Promise<void> {
+  await inngest.send({
+    name: PIPELINE_EVENTS.assetApproved,
+    id: `${PIPELINE_EVENTS.assetApproved}:${data.reviewId}`,
+    data,
+  });
+}
+
+/**
+ * The saved work is safe even when the job queue is down, so say that instead of
+ * surfacing a bare network error.
+ */
+async function sendWork(send: () => Promise<unknown>): Promise<void> {
+  try {
+    await send();
+  } catch (cause) {
+    logger.error(
+      { errorType: cause instanceof Error ? cause.name : typeof cause },
+      'job queue unreachable',
+    );
+    throw new UserFacingError(
+      'Saved, but the background worker could not be reached. Open it and press the button to start again.',
+      { cause },
+    );
+  }
+}
+
+/** Ask the worker to write ("generate") or only draw ("render") an asset. */
+export async function requestAssetWork(data: AssetGenerateRequestedData): Promise<void> {
+  await sendWork(() => inngest.send({ name: PIPELINE_EVENTS.assetGenerateRequested, data }));
+}
+
+/**
+ * Ask the worker to draft one claimed keyword: the same event the autopilot
+ * sends, so the article gets the same images, taxonomy and review gate.
+ */
+export async function requestArticleWork(keyword: ClaimedKeyword): Promise<void> {
+  await sendWork(() =>
+    inngest.send({
+      name: PIPELINE_EVENTS.keywordClaimed,
+      data: {
+        siteId: keyword.siteId,
+        keywordId: keyword.id,
+        term: keyword.term,
+        source: keyword.source,
+        claimedAt: new Date().toISOString(),
+        tickId: 'calendar',
+      },
+    }),
+  );
+}
+
+/** Ask the worker to write a campaign's brief and everything in its plan. */
+export async function requestCampaignWork(data: CampaignRequestedData): Promise<void> {
+  await sendWork(() => inngest.send({ name: PIPELINE_EVENTS.campaignRequested, data }));
+}
+
+export async function emitBrandExtractRequested(data: BrandExtractRequestedData): Promise<void> {
+  await inngest.send({ name: PIPELINE_EVENTS.brandExtractRequested, data });
 }

@@ -1,3 +1,4 @@
+import { findDisallowedInternalLinks } from '../domain/internal-links';
 import {
   type SeoCheck,
   type SeoCheckStatus,
@@ -45,6 +46,32 @@ export interface ScoreArticleSeoInput {
    * treated as external (legacy behavior).
    */
   siteUrl?: string;
+  /**
+   * When provided alongside `siteUrl`, any internal link NOT on this allowlist
+   * is flagged as a critical failure (instead of waiting until save-time stripping).
+   */
+  allowedInternalUrls?: string[];
+  /**
+   * When true, requires an informational / non-advice disclaimer in the body.
+   */
+  requireDisclaimer?: boolean;
+  /**
+   * Exact verbatim disclaimer block required by the site's style guide. Takes
+   * precedence over `requireDisclaimer` when non-empty.
+   */
+  requiredDisclaimer?: string | null;
+}
+
+function normalizeForExactMatch(text: string): string {
+  return stripMarkdown(text).replace(/\s+/g, ' ').trim();
+}
+
+const VERIFY_MARKER_RE = /\[VERIFY(?::[^\]]*)?\]/gi;
+
+/** Return unique unresolved `[VERIFY]` / `[VERIFY: ...]` markers in `markdown`. */
+export function findUnresolvedVerifyMarkers(markdown: string): string[] {
+  if (!markdown) return [];
+  return [...new Set(markdown.match(VERIFY_MARKER_RE) ?? [])];
 }
 
 const STOPWORDS = new Set([
@@ -119,10 +146,23 @@ function hasWord(textLower: string, word: string): boolean {
   return new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(word)}(?:[^a-z0-9]|$)`).test(textLower);
 }
 
-/** Count non-overlapping occurrences of a phrase in already-lowercased text. */
+/** Normalize text to lowercase alphanumeric tokens joined by single spaces. */
+function normalizeTokens(text: string): string {
+  return (text.toLowerCase().match(/[a-z0-9]+/g) ?? []).join(' ');
+}
+
+/** Count non-overlapping occurrences of a phrase using separator-agnostic token matching. */
 function countPhrase(textLower: string, phraseLower: string): number {
-  if (!phraseLower) return 0;
-  return textLower.split(phraseLower).length - 1;
+  const normPhrase = normalizeTokens(phraseLower);
+  if (!normPhrase) return 0;
+  const normText = normalizeTokens(textLower);
+  if (!normText) return 0;
+  const pattern = new RegExp(`(?:^| )${escapeRegExp(normPhrase)}(?=$| )`, 'g');
+  let count = 0;
+  while (pattern.exec(normText) !== null) {
+    count += 1;
+  }
+  return count;
 }
 
 /** Significant (non-stopword) words of the keyword, lowercased. */
@@ -154,7 +194,7 @@ function containsKeyword(text: string, keyword: string): boolean {
   const t = text.toLowerCase();
   const kw = keyword.toLowerCase().trim();
   if (!kw) return false;
-  if (t.includes(kw)) return true;
+  if (t.includes(kw) || countPhrase(t, kw) > 0) return true;
   const core = coreWords(keyword);
   if (core.length === 0) return false;
   const present = coreWordsPresent(t, core);
@@ -655,8 +695,118 @@ export function scoreArticleSeo(input: ScoreArticleSeoInput): SeoReport {
     });
   }
 
+  const verifyMarkers = findUnresolvedVerifyMarkers(md);
+  checks.push({
+    id: 'unresolved-verify-markers',
+    label: 'Unresolved [VERIFY] markers',
+    category: 'readability',
+    weight: 1,
+    critical: false,
+    ...band(
+      verifyMarkers.length === 0,
+      verifyMarkers.length > 0,
+      'No unresolved [VERIFY] markers.',
+      `${verifyMarkers.length} unresolved [VERIFY] marker(s) (${verifyMarkers.slice(0, 3).join(', ')}) — resolve before approval.`,
+      '',
+    ),
+  });
+
+  const hasQuantFigures =
+    /\$\s?\d|\b\d+(?:\.\d+)?\s?%|\b(?:limit|rate|ap[ry]|fee|penalty|bracket)\b[^.\n]{0,40}\d/i.test(
+      plain,
+    );
+  const hasDatedContext =
+    /\bas of\s+(?:[A-Z][a-z]+\s+\d{4}|\d{4})\b|\b(?:in|for|updated)\s+20\d{2}\b|\b20\d{2}\s+(?:limit|rate|data|report|survey|figures?|tax|brackets?)\b/i.test(
+      plain,
+    );
+  checks.push({
+    id: 'dated-figures',
+    label: 'Dated factual figures',
+    category: 'readability',
+    weight: 1,
+    critical: false,
+    ...band(
+      !hasQuantFigures || hasDatedContext,
+      hasQuantFigures && !hasDatedContext,
+      hasQuantFigures
+        ? 'Factual figures include date context.'
+        : 'No quantitative figures requiring date attribution.',
+      'Add an "as of <Month Year>" date to factual figures and statistics.',
+      '',
+    ),
+  });
+
+  const exactDisclaimer = input.requiredDisclaimer?.trim();
+  if (exactDisclaimer) {
+    const normalizedBody = normalizeForExactMatch(md);
+    const normalizedExpected = normalizeForExactMatch(exactDisclaimer);
+    const hasExactDisclaimer =
+      normalizedExpected.length > 0 && normalizedBody.includes(normalizedExpected);
+    checks.push({
+      id: 'disclaimer-present',
+      label: 'Required disclaimer',
+      category: 'readability',
+      weight: 1,
+      critical: true,
+      ...band(
+        hasExactDisclaimer,
+        false,
+        'Includes the exact required site disclaimer.',
+        '',
+        'Include the site’s exact required disclaimer block verbatim.',
+      ),
+    });
+  } else if (input.requireDisclaimer) {
+    const hasDisclaimer =
+      /\b(?:disclaimer|not financial advice|not legal advice|not medical advice|for informational purposes only|educational purposes only|consult a (?:qualified|licensed|certified))\b/i.test(
+        plain,
+      );
+    checks.push({
+      id: 'disclaimer-present',
+      label: 'Required disclaimer',
+      category: 'readability',
+      weight: 1,
+      critical: true,
+      ...band(
+        hasDisclaimer,
+        false,
+        'Includes the required informational / non-advice disclaimer.',
+        '',
+        'Add the required informational / non-advice disclaimer.',
+      ),
+    });
+  }
+
   // ── Links ──────────────────────────────────────────────────────────────────
-  const internalLinks = links.filter((l) => !l.external).length;
+  const disallowedInternalLinks =
+    input.allowedInternalUrls !== undefined && input.siteUrl
+      ? findDisallowedInternalLinks(md, {
+          siteBaseUrl: input.siteUrl,
+          allowedUrls: input.allowedInternalUrls,
+        })
+      : [];
+  const disallowedSet = new Set(disallowedInternalLinks);
+
+  if (input.allowedInternalUrls !== undefined && input.siteUrl) {
+    checks.push({
+      id: 'valid-internal-links',
+      label: 'Valid internal links',
+      category: 'links',
+      weight: 2,
+      critical: true,
+      ...band(
+        disallowedInternalLinks.length === 0,
+        false,
+        'All internal links match known published posts.',
+        '',
+        `Remove or replace disallowed internal link(s) that will be stripped on save: ${disallowedInternalLinks.join(', ')}.`,
+      ),
+    });
+  }
+
+  const internalLinks = links.filter(
+    (l) => !l.external && !disallowedSet.has(l.href.trim()),
+  ).length;
   const suggestsInternal = /internal link|related (article|read|post|guide)|see also/i.test(md);
   // When the site has no other published posts, internal links are impossible —
   // don't penalize their absence (and don't ask the regenerator to add them).

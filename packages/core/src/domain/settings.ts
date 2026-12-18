@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { Prisma } from '@prisma/client';
 import type { Db } from '../db/types';
+import { DEFAULT_ORGANIZATION_ID, ensureDefaultOrganization } from '../tenancy/organization';
 
 /**
  * Non-secret operational config lives in the Setting table so it changes without
@@ -12,14 +13,39 @@ import type { Db } from '../db/types';
  * (Spec §7.2, §7.4) — edit them in the Settings UI.
  */
 export const SettingsSchema = z.object({
-  // Budget guardrails (Decision §18.7)
+  // Budget guardrails (Decision §18.7, Plan §14.3–14.4)
   monthly_budget_usd: z.number().nonnegative().default(50),
   per_article_cost_ceiling_usd: z.number().nonnegative().default(2),
+  per_campaign_cost_ceiling_usd: z.number().nonnegative().default(5),
+  per_asset_cost_ceiling_usd: z.number().nonnegative().default(1),
+  campaign_image_pool_size: z.number().int().min(1).max(16).default(6),
 
-  // Pipeline batch sizes
+  // Multi-media campaign autopilot & rendering (Plan §14.4)
+  autopilot_campaigns_per_week: z.number().int().nonnegative().max(50).default(2),
+  autopilot_format_mix: z
+    .object({
+      POST: z.number().int().nonnegative().max(10).default(3),
+      CAROUSEL: z.number().int().nonnegative().max(5).default(1),
+      STORY: z.number().int().nonnegative().max(5).default(1),
+      SLIDES: z.number().int().nonnegative().max(5).default(0),
+      REEL: z.number().int().nonnegative().max(5).default(1),
+    })
+    .default({ POST: 3, CAROUSEL: 1, STORY: 1, SLIDES: 0, REEL: 1 }),
+  tts_provider: z.enum(['mock', 'elevenlabs', 'openai']).default('mock'),
+  tts_default_voice: z.string().min(1).default('default'),
+  /** Estimated USD per 1,000 characters of voice-over; adjust to your plan. */
+  tts_pricing: z
+    .object({
+      elevenlabs: z.number().nonnegative().default(0.3),
+      openai: z.number().nonnegative().default(0.02),
+    })
+    .default({ elevenlabs: 0.3, openai: 0.02 }),
+  render_max_concurrency: z.number().int().positive().max(8).default(1),
+  reel_max_seconds: z.number().int().min(15).max(90).default(60),
+  media_retention_days_unapproved: z.number().int().positive().max(365).default(30),
+
+  // How many keywords a discovery run may add
   keyword_buffer_target: z.number().int().positive().default(20),
-  briefs_per_run: z.number().int().positive().default(5),
-  max_regen: z.number().int().nonnegative().default(2),
 
   // Trending-topic discovery: opt-in weekly cron (per-site flag also required).
   discovery_cron_enabled: z.boolean().default(false),
@@ -138,11 +164,9 @@ export const SettingsSchema = z.object({
     }),
 
   // Flat per-image price in USD (image providers bill per image, not per token).
-  image_pricing: z
-    .record(z.string(), z.object({ perImageUsd: z.number().nonnegative() }))
-    .default({
-      'gemini-3.1-flash-image': { perImageUsd: 0.039 },
-    }),
+  image_pricing: z.record(z.string(), z.object({ perImageUsd: z.number().nonnegative() })).default({
+    'gemini-3.1-flash-image': { perImageUsd: 0.039 },
+  }),
 });
 
 export type Settings = z.infer<typeof SettingsSchema>;
@@ -152,9 +176,12 @@ export type OpenRouterTextModel = Settings['openrouter']['modelCatalog'][number]
 /** All settings with seeded defaults applied. */
 export const DEFAULT_SETTINGS: Settings = SettingsSchema.parse({});
 
-/** Read every setting, filling defaults for any unset/absent key. */
-export async function getSettings(db: Db): Promise<Settings> {
-  const rows = await db.setting.findMany();
+/** Read every setting for an organization, filling defaults for any unset/absent key. */
+export async function getSettings(
+  db: Db,
+  organizationId: string = DEFAULT_ORGANIZATION_ID,
+): Promise<Settings> {
+  const rows = await db.setting.findMany({ where: { organizationId } });
   const raw: Record<string, unknown> = {};
   for (const row of rows) {
     raw[row.key] = row.value;
@@ -162,22 +189,30 @@ export async function getSettings(db: Db): Promise<Settings> {
   return SettingsSchema.parse(raw);
 }
 
-export async function getSetting<K extends SettingKey>(db: Db, key: K): Promise<Settings[K]> {
-  const settings = await getSettings(db);
+export async function getSetting<K extends SettingKey>(
+  db: Db,
+  key: K,
+  organizationId: string = DEFAULT_ORGANIZATION_ID,
+): Promise<Settings[K]> {
+  const settings = await getSettings(db, organizationId);
   return settings[key];
 }
 
-/** Validate a single setting against its schema and upsert it. */
+/** Validate a single setting against its schema and upsert it for an organization. */
 export async function setSetting<K extends SettingKey>(
   db: Db,
   key: K,
   value: unknown,
+  organizationId: string = DEFAULT_ORGANIZATION_ID,
 ): Promise<Settings[K]> {
   const parsed = SettingsSchema.shape[key].parse(value) as Settings[K];
   const jsonValue = parsed as unknown as Prisma.InputJsonValue;
+  if (organizationId === DEFAULT_ORGANIZATION_ID && 'organization' in db && db.organization) {
+    await ensureDefaultOrganization(db);
+  }
   await db.setting.upsert({
-    where: { key },
-    create: { key, value: jsonValue },
+    where: { organizationId_key: { organizationId, key } },
+    create: { organizationId, key, value: jsonValue },
     update: { value: jsonValue },
   });
   return parsed;

@@ -105,8 +105,11 @@ model User {
   image         String?
   authTokens    AuthToken[]
   createdAt     DateTime    @default(now())
-  reviews       Review[]
-  auditLogs     AuditLog[]
+  reviews        Review[]
+  assetReviews   AssetReview[]
+  auditLogs      AuditLog[]
+  mcpTokens      McpToken[]
+  oauthAuthCodes OAuthAuthCode[]
 }
 
 /// Why a token is being handed out. INVITE lets an invitee set their first
@@ -138,8 +141,171 @@ model AuthToken {
 
 // ── Auth.js (NextAuth v5) adapter models ─────────────────────────────────────
 
+enum BrandStatus {
+  ACTIVE
+  PAUSED
+  ARCHIVED
+}
+
+enum MediaSource {
+  UPLOAD
+  GENERATED
+  RENDERED
+  EXTRACTED
+  LIBRARY
+}
+
+enum AssetKind {
+  POST
+  CAROUSEL
+  STORY
+  SLIDES
+  REEL
+}
+
+enum AssetStatus {
+  // An idea on the calendar: nothing is written until a person starts it.
+  PLANNED
+  QUEUED
+  GENERATING
+  GENERATION_FAILED
+  RENDERING
+  RENDER_FAILED
+  PENDING_REVIEW
+  CHANGES_REQUESTED
+  APPROVED
+  REJECTED
+  ARCHIVED
+}
+
+enum CampaignStatus {
+  PLANNED
+  BRIEFING
+  GENERATING
+  IN_REVIEW
+  DONE
+  ARCHIVED
+}
+
+enum CampaignSource {
+  MANUAL
+  KEYWORD
+  ARTICLE_REPURPOSE
+  CALENDAR
+  AUTOPILOT
+}
+
+model Organization {
+  id                  String               @id @default(cuid())
+  name                String
+  slug                String               @unique
+  plan                String               @default("self_hosted")
+  brands              Brand[]
+  mediaFiles          MediaFile[]
+  settings            Setting[]
+  providerCredentials ProviderCredential[]
+  usageRecords        UsageRecord[]
+  auditLogs           AuditLog[]
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+}
+
+model Brand {
+  id             String               @id @default(cuid())
+  organizationId String
+  organization   Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name           String
+  slug           String
+  primaryUrl     String
+  status         BrandStatus          @default(ACTIVE)
+  languages      String[]             @default(["en"])
+  timezone       String               @default("UTC")
+  brandKit       BrandKit?
+  kitVersions    BrandKitVersion[]
+  kitSuggestions BrandKitSuggestion[]
+  sites          Site[]
+  campaigns      Campaign[]
+  assets         MediaAsset[]
+  mediaFiles     MediaFile[]
+  usageRecords   UsageRecord[]
+  auditLogs      AuditLog[]
+  clientShares   ClientShare[]
+  createdAt      DateTime             @default(now())
+  updatedAt      DateTime             @updatedAt
+
+  @@unique([organizationId, slug])
+  @@index([organizationId, status])
+}
+
+model BrandKit {
+  id               String   @id @default(cuid())
+  brandId          String   @unique
+  brand            Brand    @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  version          Int      @default(1)
+  palette          Json
+  typography       Json
+  logos            Json
+  voice            Json
+  context          Json
+  visualStyle      Json
+  handles          Json
+  templateDefaults Json
+  updatedAt        DateTime @updatedAt
+}
+
+model BrandKitVersion {
+  id          String   @id @default(cuid())
+  brandId     String
+  brand       Brand    @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  version     Int
+  snapshot    Json
+  createdById String?
+  createdAt   DateTime @default(now())
+
+  @@unique([brandId, version])
+}
+
+model BrandKitSuggestion {
+  id        String   @id @default(cuid())
+  brandId   String
+  brand     Brand    @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  payload   Json
+  status    String   @default("pending") // "pending" | "applied" | "dismissed"
+  createdAt DateTime @default(now())
+
+  @@index([brandId, status])
+}
+
+model MediaFile {
+  id             String         @id @default(cuid())
+  organizationId String
+  organization   Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  brandId        String?
+  brand          Brand?         @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  storageKey     String         @unique
+  mimeType       String
+  bytes          Int
+  sha256         String
+  width          Int?
+  height         Int?
+  durationMs     Int?
+  source         MediaSource
+  provenance     Json
+  tags           String[]       @default([])
+  description    String?
+  focalPoint     Json?
+  heroArticles   Article[]      @relation("ArticleHeroMediaFile")
+  articleImages  ArticleImage[]
+  createdAt      DateTime       @default(now())
+
+  @@index([brandId, source])
+  @@index([sha256])
+}
+
 model Site {
   id                       String      @id @default(cuid())
+  brandId                  String
+  brand                    Brand       @relation(fields: [brandId], references: [id], onDelete: Cascade)
   name                     String
   baseUrl                  String
   // Public URL path prefix for published posts, e.g. "/blog" → links resolve to
@@ -151,6 +317,7 @@ model Site {
   cmsCredentialsEnc        String?
   defaultAuthor            String? // CMS author/username to attribute posts to
   status                   SiteStatus  @default(ACTIVE)
+  // Unused: briefs have no approval step. Kept so dropping it stays a separate migration.
   briefAutoApprove         Boolean     @default(true)
   // Google Search Console property id, e.g. "sc-domain:example.com" (non-secret).
   gscPropertyUrl           String?
@@ -166,7 +333,10 @@ model Site {
   styleGuide               StyleGuide?
   keywords                 Keyword[]
   articles                 Article[]
+  sitePosts                SitePost[]
   createdAt                DateTime    @default(now())
+
+  @@index([brandId])
 }
 
 model StyleGuide {
@@ -180,6 +350,7 @@ model StyleGuide {
   imagePromptInstructions String?
   toneNotes               String?
   formattingRules         String?
+  requiredDisclaimer      String? // exact disclaimer block required verbatim on every article
   readingLevel            String? // e.g. "Grade 8"
   bannedPhrases           Json? // string[]
   // Structured niche for trending-topic discovery (validated by SiteTopicsSchema).
@@ -209,11 +380,15 @@ model Keyword {
   // cleared on release. Without it a claim orphaned by a worker crash could
   // never be detected as stale, since Keyword has no updatedAt.
   claimedAt      DateTime?
+  // Editorial calendar day. It lives here and not on Article because a planned
+  // article has no Article row yet, and every article has exactly one keyword.
+  scheduledOn    DateTime?     @db.Date
   brief          Brief?
   article        Article?
 
   @@unique([siteId, term])
   @@index([siteId, status])
+  @@index([siteId, scheduledOn])
   @@index([siteId, source])
 }
 
@@ -241,6 +416,8 @@ model Article {
   keyword          Keyword           @relation(fields: [keywordId], references: [id], onDelete: Cascade)
   briefId          String?           @unique
   brief            Brief?            @relation(fields: [briefId], references: [id])
+  campaignId       String?
+  campaign         Campaign?         @relation(fields: [campaignId], references: [id], onDelete: SetNull)
   title            String?
   slug             String?
   metaDescription  String?
@@ -251,6 +428,8 @@ model Article {
   imagePrompt      String?
   imageMimeType    String?
   imageDataBase64  String?
+  heroMediaFileId  String?
+  heroMediaFile    MediaFile?        @relation("ArticleHeroMediaFile", fields: [heroMediaFileId], references: [id], onDelete: SetNull)
   // In-body (supporting) images, each with its own prompt + optional uploaded asset.
   images           ArticleImage[]
   contentMarkdown  String? // canonical content
@@ -273,6 +452,7 @@ model Article {
   reviews          Review[]
   publishRecords   PublishRecord[]
   usageRecords     UsageRecord[]
+  clientShareItems ClientShareItem[]
   createdAt        DateTime          @default(now())
   updatedAt        DateTime          @updatedAt
 
@@ -282,6 +462,7 @@ model Article {
   @@index([siteId, createdAt])
   // Review-digest lookup: unnotified articles awaiting review.
   @@index([status, reviewNotifiedAt])
+  @@index([campaignId])
 }
 
 // In-body / supporting images suggested by the drafter for one article.
@@ -300,6 +481,8 @@ model ArticleImage {
   aspectRatio String? // e.g. "16:9", "4:3"
   mimeType    String? // set once an image is uploaded/generated
   dataBase64  String? // the asset, base64-encoded; null until provided
+  mediaFileId String?
+  mediaFile   MediaFile? @relation(fields: [mediaFileId], references: [id], onDelete: SetNull)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
@@ -349,44 +532,303 @@ model PublishRecord {
 }
 
 model UsageRecord {
-  id           String   @id @default(cuid())
-  articleId    String?
-  article      Article? @relation(fields: [articleId], references: [id], onDelete: SetNull)
-  provider     String   @default("anthropic")
-  model        String
-  purpose      String // "brief" | "draft_outline" | "draft_section" | "qa" | ...
-  inputTokens  Int
-  outputTokens Int
-  cachedTokens Int      @default(0)
-  costUsd      Decimal  @db.Decimal(10, 6)
-  createdAt    DateTime @default(now())
+  id             String        @id @default(cuid())
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  brandId        String?
+  brand          Brand?        @relation(fields: [brandId], references: [id], onDelete: SetNull)
+  articleId      String?
+  article        Article?      @relation(fields: [articleId], references: [id], onDelete: SetNull)
+  campaignId     String?
+  assetId        String?
+  provider       String        @default("anthropic")
+  model          String
+  purpose        String // "brief" | "draft_outline" | "draft_section" | "qa" | ...
+  unit           String        @default("tokens")
+  quantity       Decimal?      @db.Decimal(14, 4)
+  inputTokens    Int           @default(0)
+  outputTokens   Int           @default(0)
+  cachedTokens   Int           @default(0)
+  costUsd        Decimal       @db.Decimal(10, 6)
+  createdAt      DateTime      @default(now())
 
   @@index([createdAt])
   @@index([articleId])
+  @@index([organizationId, createdAt])
+  @@index([brandId, createdAt])
+  @@index([campaignId])
+  @@index([assetId])
 }
 
 model AuditLog {
-  id         String   @id @default(cuid())
-  actorId    String? // null for system/cron actions
-  actor      User?    @relation(fields: [actorId], references: [id])
-  actorType  String // "human" | "system"
-  action     String // e.g. "article.approved", "site.credentials.updated"
-  entityType String
-  entityId   String
-  metadata   Json?
-  createdAt  DateTime @default(now())
+  id             String        @id @default(cuid())
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  brandId        String?
+  brand          Brand?        @relation(fields: [brandId], references: [id], onDelete: SetNull)
+  actorId        String? // null for system/cron actions
+  actor          User?         @relation(fields: [actorId], references: [id])
+  actorType      String // "human" | "system"
+  action         String // e.g. "article.approved", "site.credentials.updated"
+  entityType     String
+  entityId       String
+  metadata       Json?
+  createdAt      DateTime      @default(now())
 
   @@index([entityType, entityId])
   @@index([createdAt])
+  @@index([organizationId, createdAt])
+  @@index([brandId, createdAt])
 }
 
 model Setting {
-  key   String @id
-  value Json
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  key            String
+  value          Json
+
+  @@unique([organizationId, key])
+  @@index([organizationId])
 }
 
 model ProviderCredential {
-  provider       String   @id
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  provider       String
   credentialsEnc String
-  updatedAt      DateTime @updatedAt
+  updatedAt      DateTime     @updatedAt
+
+  @@unique([organizationId, provider])
+  @@index([organizationId])
+}
+
+/// Revocable bearer token for MCP clients (manual API tokens & OAuth 2.1 tokens).
+/// Only the SHA-256 hash of the raw `scr_...` secret is persisted.
+model McpToken {
+  id         String    @id @default(cuid())
+  name       String
+  tokenHash  String    @unique
+  prefix     String
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  clientId   String?
+  expiresAt  DateTime?
+  lastUsedAt DateTime?
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([userId])
+}
+
+/// Dynamically registered OAuth 2.1 public clients (Claude.ai, ChatGPT, etc.).
+model OAuthClient {
+  id           String          @id @default(cuid())
+  clientId     String          @unique
+  clientName   String
+  redirectUris Json // string[] validated by OAuthRedirectUrisSchema
+  createdAt    DateTime        @default(now())
+  authCodes    OAuthAuthCode[]
+}
+
+/// Short-lived, single-use OAuth 2.1 PKCE authorization codes.
+model OAuthAuthCode {
+  id                  String      @id @default(cuid())
+  codeHash            String      @unique
+  clientId            String
+  client              OAuthClient @relation(fields: [clientId], references: [clientId], onDelete: Cascade)
+  userId              String
+  user                User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  redirectUri         String
+  codeChallenge       String
+  codeChallengeMethod String      @default("S256")
+  scope               String      @default("scribe:write")
+  expiresAt           DateTime
+  usedAt              DateTime?
+  createdAt           DateTime    @default(now())
+
+  @@index([userId])
+}
+
+/// Existing live posts synced from the site's CMS (Strapi) or public sitemap.
+/// Merged with Scribe's own PUBLISHED articles for internal-link allowlists
+/// and topic cannibalization checks.
+model SitePost {
+  id         String   @id @default(cuid())
+  siteId     String
+  site       Site     @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  url        String
+  slug       String?
+  title      String
+  source     String // "strapi" | "sitemap"
+  externalId String? // CMS documentId when synced from Strapi
+  syncedAt   DateTime @default(now())
+  createdAt  DateTime @default(now())
+
+  @@unique([siteId, url])
+  @@index([siteId])
+}
+
+model MediaAsset {
+  id                String          @id @default(cuid())
+  brandId           String
+  brand             Brand           @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  campaignId        String?
+  campaign          Campaign?       @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  kind              AssetKind
+  status            AssetStatus     @default(QUEUED)
+  title             String
+  language          String          @default("en")
+  templateId        String
+  aspectRatio       String
+  formatProfiles    String[]        @default([])
+  spec              Json
+  specSchemaVersion Int             @default(1)
+  copy              Json
+  brandKitVersion   Int             @default(1)
+  currentVersion    Int             @default(1)
+  qaReport          Json?
+  renderError       String?
+  costUsd           Decimal         @default(0) @db.Decimal(10, 4)
+  autoGenerated     Boolean         @default(false)
+  aiDisclosure      Json
+  // What the person asked for when planning it, in their own words.
+  notes             String?
+  // Editorial calendar day, and when a person recorded having posted it.
+  scheduledOn       DateTime?       @db.Date
+  postedAt          DateTime?
+  revisions         AssetRevision[]
+  outputs           AssetOutput[]
+  reviews           AssetReview[]
+  clientShareItems  ClientShareItem[]
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  @@index([brandId, status])
+  @@index([campaignId])
+  @@index([brandId, scheduledOn])
+  @@index([status, updatedAt])
+}
+
+model AssetRevision {
+  id         String             @id @default(cuid())
+  assetId    String
+  asset      MediaAsset         @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  version    Int
+  spec       Json
+  copy       Json
+  templateId String
+  authorType RevisionAuthorType
+  editedById String?
+  note       String?
+  createdAt  DateTime           @default(now())
+
+  @@unique([assetId, version])
+}
+
+model AssetOutput {
+  id          String     @id @default(cuid())
+  assetId     String
+  asset       MediaAsset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  version     Int
+  role        String
+  index       Int        @default(0)
+  mediaFileId String
+  renderHash  String
+  createdAt   DateTime   @default(now())
+
+  @@index([assetId, version])
+}
+
+model AssetReview {
+  id         String         @id @default(cuid())
+  assetId    String
+  asset      MediaAsset     @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  version    Int
+  reviewerId String
+  reviewer   User           @relation(fields: [reviewerId], references: [id])
+  decision   ReviewDecision
+  reason     String?
+  createdAt  DateTime       @default(now())
+
+  @@index([assetId])
+}
+
+model Campaign {
+  id              String         @id @default(cuid())
+  brandId         String
+  brand           Brand          @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  title           String
+  status          CampaignStatus @default(PLANNED)
+  source          CampaignSource @default(MANUAL)
+  keywordId       String?
+  sourceArticleId String?
+  // What the person asked for, in their own words; the brief is written from it.
+  notes           String?
+  brief           Json?
+  plan            Json
+  // Why the last generation run stopped, shown on the campaign page.
+  lastError       String?
+  costUsd         Decimal        @default(0) @db.Decimal(10, 4)
+  autoGenerated   Boolean        @default(false)
+  createdById     String?
+  assets          MediaAsset[]
+  articles        Article[]
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@index([brandId, status])
+}
+
+/// A private link a client opens without an account to look at chosen pieces.
+/// It grants reading those pieces and leaving feedback, and nothing else.
+model ClientShare {
+  id          String            @id @default(cuid())
+  brandId     String
+  brand       Brand             @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  title       String
+  // SHA-256 of the secret in the link. The link itself is shown once.
+  tokenHash   String            @unique
+  expiresAt   DateTime
+  revokedAt   DateTime?
+  // A User.id, kept as a plain string so it never blocks deleting that user.
+  createdById String?
+  items       ClientShareItem[]
+  createdAt   DateTime          @default(now())
+
+  @@index([brandId, createdAt])
+}
+
+/// Exactly one of assetId and articleId is set.
+model ClientShareItem {
+  id        String           @id @default(cuid())
+  shareId   String
+  share     ClientShare      @relation(fields: [shareId], references: [id], onDelete: Cascade)
+  assetId   String?
+  asset     MediaAsset?      @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  articleId String?
+  article   Article?         @relation(fields: [articleId], references: [id], onDelete: Cascade)
+  feedback  ClientFeedback[]
+
+  @@unique([shareId, assetId])
+  @@unique([shareId, articleId])
+  @@index([assetId])
+  @@index([articleId])
+}
+
+/// Append-only: a client who changes their mind adds a row. An answer counts
+/// only for the version it was given on.
+model ClientFeedback {
+  id         String          @id @default(cuid())
+  itemId     String
+  item       ClientShareItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  version    Int
+  decision   ReviewDecision
+  // Typed by the client, so it is a label and never an identity.
+  clientName String
+  comment    String?
+  createdAt  DateTime        @default(now())
+
+  @@index([itemId, createdAt])
 }

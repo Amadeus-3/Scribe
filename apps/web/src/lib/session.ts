@@ -1,13 +1,14 @@
+import { cache } from 'react';
 import { redirect } from 'next/navigation';
 import { auth } from '@/auth';
 import { authorize, type Actor, type Action } from '@scribe/core';
 
-/** Current actor from the session, or null if unauthenticated. */
-export async function getActor(): Promise<Actor | null> {
+/** Current actor from the session (per-request memoized), or null if unauthenticated. */
+export const getActor = cache(async (): Promise<Actor | null> => {
   const session = await auth();
   if (!session?.user?.id) return null;
   return { id: session.user.id, role: session.user.role };
-}
+});
 
 /** Require an authenticated actor; redirect to /login otherwise. */
 export async function requireActor(): Promise<Actor> {

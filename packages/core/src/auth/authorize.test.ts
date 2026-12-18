@@ -6,6 +6,12 @@ const editor: Actor = { id: 'u-editor', role: 'EDITOR' };
 const viewer: Actor = { id: 'u-viewer', role: 'VIEWER' };
 
 const READS: Action[] = [
+  'brand.read',
+  'brandKit.read',
+  'media.read',
+  'campaign.read',
+  'asset.read',
+  'clientShare.read',
   'site.read',
   'styleGuide.read',
   'keyword.read',
@@ -31,6 +37,14 @@ describe('RBAC matrix (Spec §1.4)', () => {
     // allowed
     for (const action of [
       ...READS,
+      'media.upload',
+      'asset.edit',
+      'asset.approve',
+      'asset.requestChanges',
+      'asset.reject',
+      'asset.export',
+      'asset.archive',
+      'clientShare.manage',
       'article.edit',
       'article.approve',
       'article.requestChanges',
@@ -43,12 +57,22 @@ describe('RBAC matrix (Spec §1.4)', () => {
     }
     // denied
     for (const action of [
+      'brand.create',
+      'brand.update',
+      'brand.archive',
+      'brandKit.update',
+      'media.delete',
+      'campaign.create',
+      'campaign.update',
+      'campaign.archive',
+      'asset.create',
       'site.create',
       'site.update',
       'site.delete',
       'site.credentials.manage',
       'styleGuide.update',
       'keyword.create',
+      'keyword.update',
       'keyword.delete',
       'article.create',
       'article.publish',
@@ -80,5 +104,26 @@ describe('authorize()', () => {
       expect(err).toBeInstanceOf(AuthorizationError);
       expect((err as AuthorizationError).action).toBe('site.create');
     }
+  });
+
+  it('enforces organization and brand resource scope when present on the actor', () => {
+    const scopedActor: Actor = {
+      id: 'u-scoped',
+      role: 'ADMIN',
+      organizationId: 'org_1',
+      brandIds: ['brand_1'],
+    };
+
+    expect(() =>
+      authorize(scopedActor, 'brand.update', { organizationId: 'org_1', brandId: 'brand_1' }),
+    ).not.toThrow();
+
+    expect(() =>
+      authorize(scopedActor, 'brand.update', { organizationId: 'org_2', brandId: 'brand_1' }),
+    ).toThrow(AuthorizationError);
+
+    expect(() =>
+      authorize(scopedActor, 'brand.update', { organizationId: 'org_1', brandId: 'brand_2' }),
+    ).toThrow(AuthorizationError);
   });
 });

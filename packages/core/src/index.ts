@@ -14,6 +14,7 @@ export * from './crypto/encryption';
 export * from './auth/authorize';
 export * from './auth/system-actor';
 export * from './auth/human-actor';
+export * from './auth/mcp-actor';
 export * from './auth/password';
 export * from './auth/auth-token';
 
@@ -27,6 +28,13 @@ export * from './domain/style-guide';
 export * from './domain/site';
 export * from './domain/keyword';
 export * from './domain/article-transitions';
+export * from './domain/publish-status';
+export * from './domain/state-machine';
+export * from './domain/brand';
+
+// Tenancy
+export * from './tenancy/organization';
+export * from './tenancy/scope';
 
 // Pipeline (autopilot)
 export * from './pipeline/pacing';
@@ -68,18 +76,74 @@ export * from './cost/usage';
 // CMS publishers
 export * from './cms/strapi-publisher';
 export * from './cms/strapi-taxonomy';
+export * from './cms/site-posts-sync';
 
 // Services (authorize + Zod + audit-in-transaction)
+export * from './services/brand-service';
 export * from './services/pipeline-service';
 export * from './services/site-service';
+export * from './services/site-post-service';
 export * from './services/style-guide-service';
 export * from './services/keyword-service';
 export * from './services/article-service';
+export * from './services/article-image-file';
 export * from './services/settings-service';
 export * from './services/provider-credential-service';
 export * from './services/keyword-discovery-service';
 export * from './services/user-service';
 export * from './services/auth-service';
+export * from './services/mcp-auth-service';
+
+// MCP server
+export * from './mcp/server';
+
+// Media storage
+export * from './media/storage';
+export * from './media/upload';
+export * from './media/media-service';
+
+// Brand Kit & extraction
+export * from './brand/palette';
+export * from './brand/schemas';
+export * from './brand/brand-kit-service';
+export * from './brand/brand-extract';
+
+// Rendering
+export * from './render/renderer';
+export * from './render/render-service';
+
+// Format profiles & Media Assets & Exports
+export * from './formats/profiles';
+export * from './assets/specs';
+export * from './assets/asset-transitions';
+export * from './assets/asset-qa';
+export * from './assets/spec-generator';
+export * from './assets/image-pool';
+export * from './assets/asset-service';
+export * from './assets/content-service';
+export * from './export/zip';
+export * from './export/watermark';
+export * from './export/bundle';
+
+export * from './domain/user-facing-error';
+
+// Editorial calendar
+export * from './calendar/calendar-date';
+export * from './calendar/calendar-service';
+
+// Client approval links
+export * from './client-share/client-share-service';
+
+// Campaigns, Slide Decks (PPTX), TTS & Reel Timeline
+export * from './campaign/schemas';
+export * from './campaign/brief-generator';
+export * from './campaign/campaign-service';
+export * from './slides/layout-grid';
+export * from './slides/pptx-builder';
+export * from './speech/tts';
+export * from './speech/voiceover-track';
+export * from './speech/voiceover-service';
+export * from './render/reel-renderer';
 
 // Database access + generated Prisma types and enums
 export type { Db } from './db/types';

@@ -157,7 +157,7 @@ on its own.**
    via `onFailure`; the site page offers Requeue.
 4. **SEO QA** — the deterministic report runs inline at draft time
    (`packages/core/src/seo`), advisory only. No `qa.run` function yet; bounded
-   regeneration on hard-fail is still pending (`max_regen` remains unused).
+   regeneration on hard-fail is still pending.
 5. **Review** (dashboard) — the mandatory human gate: edit, approve, request
    changes, reject. Nothing above this line can advance past it.
 6. **Publish** — `publish-run` (`publish.ts`) reacts to `article.approved`,

@@ -20,8 +20,10 @@ WORKDIR /app
 FROM base AS deps
 COPY pnpm-workspace.yaml pnpm-lock.yaml .npmrc package.json ./
 COPY packages/core/package.json packages/core/package.json
+COPY packages/templates/package.json packages/templates/package.json
 COPY apps/web/package.json apps/web/package.json
 COPY apps/worker/package.json apps/worker/package.json
+COPY apps/renderer/package.json apps/renderer/package.json
 # onlyBuiltDependencies (in root package.json) lets esbuild/Prisma/sharp build.
 RUN pnpm install --frozen-lockfile
 

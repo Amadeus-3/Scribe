@@ -1,0 +1,39 @@
+import Link from 'next/link';
+import type { PieceAnswer } from '@scribe/core';
+import { buttonClass } from '@/components/ui';
+
+/** Clients waiting for a change. Shown above the review queue: they are outside the team. */
+export function ClientRequests({ requests }: { requests: PieceAnswer[] }) {
+  if (requests.length === 0) return null;
+  return (
+    <section
+      aria-labelledby="client-requests"
+      className="mb-6 max-w-[1120px] rounded-[4px] border border-warn bg-warn/8 p-4"
+    >
+      <h2 id="client-requests" className="text-sm font-bold text-fg">
+        Your clients asked for changes ({requests.length})
+      </h2>
+      <ul className="mt-2 divide-y divide-border">
+        {requests.map((request) => (
+          <li
+            key={`${request.type}:${request.pieceId}`}
+            className="flex flex-wrap items-center justify-between gap-3 py-3"
+          >
+            <div className="min-w-0 flex-[1_1_300px] text-sm">
+              <p className="font-semibold text-fg">{request.title}</p>
+              <p dir="auto" className="mt-0.5 line-clamp-3 break-words text-muted">
+                {request.clientName}: {request.comment}
+              </p>
+            </div>
+            <Link
+              href={`/${request.type === 'asset' ? 'assets' : 'articles'}/${request.pieceId}`}
+              className={buttonClass({ variant: 'secondary', size: 'sm' })}
+            >
+              Open
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}

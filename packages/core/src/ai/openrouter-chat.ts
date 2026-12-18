@@ -36,9 +36,7 @@ type FetchLike = (
 ) => Promise<HttpResponseLike>;
 
 const ChatResponseSchema = z.object({
-  choices: z
-    .array(z.object({ message: z.object({ content: z.string().nullable() }) }))
-    .min(1),
+  choices: z.array(z.object({ message: z.object({ content: z.string().nullable() }) })).min(1),
   usage: UsageRawSchema,
 });
 
@@ -46,6 +44,9 @@ export interface OpenRouterChatResult {
   content: string;
   usage: LlmUsage;
 }
+
+export const LOW_BALANCE_MESSAGE =
+  'Your OpenRouter balance is too low for this request. Add credits at openrouter.ai, then try again.';
 
 export class OpenRouterChatError extends Error {
   constructor(message: string) {
@@ -66,6 +67,7 @@ export async function callOpenRouterChat({
   responseFormat,
   plugins,
   temperature = 0.2,
+  maxTokens,
   fetchFn = fetch,
 }: {
   apiKey?: string;
@@ -75,6 +77,11 @@ export async function callOpenRouterChat({
   /** e.g. [{ id: 'web', max_results: 5 }] to enable grounded web search. */
   plugins?: Array<Record<string, unknown>>;
   temperature?: number;
+  /**
+   * Cap on the answer. OpenRouter reserves credit for the longest possible
+   * answer, so without a cap a small balance is refused even for a short one.
+   */
+  maxTokens?: number;
   fetchFn?: FetchLike;
 }): Promise<OpenRouterChatResult> {
   if (!apiKey) {
@@ -83,6 +90,7 @@ export async function callOpenRouterChat({
   const body: Record<string, unknown> = { model, messages, temperature };
   if (responseFormat) body.response_format = responseFormat;
   if (plugins) body.plugins = plugins;
+  if (maxTokens) body.max_tokens = maxTokens;
 
   const res = await fetchFn(OPENROUTER_CHAT_URL, {
     method: 'POST',
@@ -94,6 +102,9 @@ export async function callOpenRouterChat({
     body: JSON.stringify(body),
   });
   if (!res.ok) {
+    if (res.status === 402) {
+      throw new OpenRouterChatError(LOW_BALANCE_MESSAGE);
+    }
     const text = await res.text();
     throw new OpenRouterChatError(
       `OpenRouter chat failed (${res.status} ${res.statusText}): ${text.slice(0, 240)}`,

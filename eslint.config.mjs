@@ -51,6 +51,20 @@ export default tseslint.config(
     },
   },
   {
+    // Pure template surface: never render untrusted HTML
+    files: ['packages/templates/**/*.{ts,tsx}'],
+    languageOptions: { globals: { ...globals.browser } },
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'JSXAttribute[name.name="dangerouslySetInnerHTML"]',
+          message: 'Templates must never use dangerouslySetInnerHTML.',
+        },
+      ],
+    },
+  },
+  {
     // Tests may use devDependencies and looser console rules.
     files: ['**/*.{test,spec}.{ts,tsx}', '**/test/**', '**/tests/**'],
     rules: {

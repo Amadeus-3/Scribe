@@ -6,6 +6,12 @@ import {
   DiscoveryRequestedDataSchema,
   TickRequestedDataSchema,
   ArticleApprovedDataSchema,
+  BrandExtractRequestedDataSchema,
+  CampaignRequestedDataSchema,
+  AssetGenerateRequestedDataSchema,
+  AssetRenderRequestedDataSchema,
+  AssetRenderedDataSchema,
+  AssetApprovedDataSchema,
 } from '@scribe/core';
 
 /**
@@ -30,5 +36,11 @@ export const inngest = new Inngest({
     [PIPELINE_EVENTS.discoveryRequested]: { data: DiscoveryRequestedDataSchema },
     [PIPELINE_EVENTS.tickRequested]: { data: TickRequestedDataSchema },
     [PIPELINE_EVENTS.articleApproved]: { data: ArticleApprovedDataSchema },
+    [PIPELINE_EVENTS.brandExtractRequested]: { data: BrandExtractRequestedDataSchema },
+    [PIPELINE_EVENTS.campaignRequested]: { data: CampaignRequestedDataSchema },
+    [PIPELINE_EVENTS.assetGenerateRequested]: { data: AssetGenerateRequestedDataSchema },
+    [PIPELINE_EVENTS.assetRenderRequested]: { data: AssetRenderRequestedDataSchema },
+    [PIPELINE_EVENTS.assetRendered]: { data: AssetRenderedDataSchema },
+    [PIPELINE_EVENTS.assetApproved]: { data: AssetApprovedDataSchema },
   }),
 });

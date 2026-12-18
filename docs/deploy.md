@@ -111,6 +111,19 @@ openssl rand -hex 32      # INNGEST_EVENT_KEY, and separately INNGEST_SIGNING_KE
 chmod 600 /opt/scribe/.env
 ```
 
+Images and videos are kept in the `scribe_media` Docker volume, which web,
+worker and renderer share. There is nothing to set for it. (To use S3 or R2
+instead, set `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID` and
+`S3_SECRET_ACCESS_KEY`.)
+
+The renderer runs Chromium and ffmpeg and is capped at 2 GB of memory (a reel
+peaks around 1.3 GB). On a box with little free memory and no swap, add a swap
+file before the first deploy that includes it:
+
+```bash
+sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile && echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+```
+
 Back up `ENCRYPTION_KEY` somewhere safe. Without it every stored CMS
 credential is unreadable.
 
@@ -264,6 +277,16 @@ Restore:
 ```bash
 gunzip -c /opt/scribe/backups/scribe-YYYY-MM-DD.sql.gz | docker exec -i scribe-postgres psql -U scribe scribe
 ```
+
+Images and videos live in the `scribe_media` volume. Back it up too, for
+example weekly:
+
+```bash
+docker run --rm -v scribe_scribe_media:/media:ro -v /opt/scribe/backups:/out alpine tar czf /out/media-$(date +%F).tar.gz -C /media .
+```
+
+(The volume name starts with the compose project name, usually the stack
+folder's name: check with `docker volume ls | grep media`.)
 
 Also back up `/opt/scribe/.env` (it holds `ENCRYPTION_KEY`) off the box.
 

@@ -20,3 +20,6 @@
 .DS_Store
 .vscode
 .idea
+
+# Local media files
+.scribe-media

@@ -3,7 +3,8 @@ import { redirect } from 'next/navigation';
 import { prisma, needsSetup } from '@scribe/core';
 import { AuthShell } from '@/components/auth-shell';
 import { ActionForm } from '@/components/action-form';
-import { Field, inputClass } from '@/components/ui';
+import { CrossMark } from '@/components/brand';
+import { Field, buttonClass, inputClass } from '@/components/ui';
 import { loginAction } from '@/server/auth-actions';
 import { safeRedirectPath } from '@/lib/app-url';
 
@@ -27,28 +28,36 @@ export default async function LoginPage({
   return (
     <AuthShell
       title="Sign in"
-      description="Access is by invitation. Ask an admin if you need an account."
+      description="Accounts are invite-only. Ask an admin for a code."
       footer={
-        <>
-          <Link href="/forgot" className="text-accent hover:underline">
-            Forgot your password?
+        <div className="grid gap-3 pt-1">
+          <div className="flex items-center gap-2.5 text-[13px] text-muted">
+            <span className="flex-1 border-t border-border" />
+            <span>Have an invitation?</span>
+            <span className="flex-1 border-t border-border" />
+          </div>
+          <Link
+            href="/join"
+            className={buttonClass({
+              variant: 'secondary',
+              className: 'w-full bg-transparent no-underline',
+            })}
+          >
+            Join with a code
           </Link>
-          <span className="mx-2">·</span>
-          <Link href="/join" className="text-accent hover:underline">
-            Have an invite code?
-          </Link>
-        </>
+        </div>
       }
     >
       {authError ? (
         <p
           role="alert"
-          className="mb-3 rounded-md border border-danger/30 bg-danger/10 px-2.5 py-1.5 text-xs text-danger"
+          className="flex items-center gap-2 rounded-[4px] border border-danger bg-danger/8 px-3 py-2 text-[13px] text-fg"
         >
-          Your session ended. Sign in again.
+          <CrossMark size={10} color="#FF6B57" />
+          <span>Your session ended. Sign in again.</span>
         </p>
       ) : null}
-      <ActionForm action={loginAction} submitLabel="Sign in">
+      <ActionForm action={loginAction} submitLabel="Sign in" pendingLabel="Signing in…">
         <input type="hidden" name="callbackUrl" value={callbackUrl} />
         <Field label="Email" name="email">
           <input
@@ -57,19 +66,28 @@ export default async function LoginPage({
             type="email"
             required
             autoComplete="email"
-            className={inputClass}
+            placeholder="you@company.com"
+            className={`${inputClass} h-[46px] bg-panel text-[15px]`}
           />
         </Field>
-        <Field label="Password" name="password">
-          <input
-            id="password"
-            name="password"
-            type="password"
-            required
-            autoComplete="current-password"
-            className={inputClass}
-          />
-        </Field>
+        <div className="grid gap-0.5">
+          <Field label="Password" name="password">
+            <input
+              id="password"
+              name="password"
+              type="password"
+              required
+              autoComplete="current-password"
+              className={`${inputClass} h-[46px] bg-panel text-[15px]`}
+            />
+          </Field>
+          <Link
+            href="/forgot"
+            className="inline-flex min-h-11 items-center justify-self-end text-[13px] font-medium text-accent no-underline hover:text-fg"
+          >
+            Forgot your password?
+          </Link>
+        </div>
       </ActionForm>
     </AuthShell>
   );

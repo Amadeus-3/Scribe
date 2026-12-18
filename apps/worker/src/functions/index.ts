@@ -4,6 +4,11 @@ import { pipelineTick } from './pipeline-tick';
 import { articleAutodraft } from './article-autodraft';
 import { publishOnApproval } from './publish';
 import { reviewDigest } from './review-digest';
+import { brandExtractFn } from './brand-extract';
+import { campaignBriefFn } from './campaign-brief';
+import { assetGenerateFn } from './asset-generate';
+import { assetQaFn } from './asset-qa';
+import { assetExportFn } from './asset-export';
 
 type ScribeFunction = ReturnType<typeof inngest.createFunction>;
 
@@ -26,4 +31,9 @@ export const functions: ScribeFunction[] = [
   articleAutodraft,
   publishOnApproval,
   reviewDigest,
+  brandExtractFn,
+  campaignBriefFn,
+  assetGenerateFn,
+  assetQaFn,
+  assetExportFn,
 ];

@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["DOM", "DOM.Iterable", "ES2022"],
+    "jsx": "react-jsx",
+    "types": ["node"]
+  },
+  // tsx applies these options only to files listed here, and the templates are
+  // consumed as source: without them their JSX compiles to a missing `React`.
+  "include": ["src/**/*.ts", "src/**/*.tsx", "../../packages/templates/src/**/*.tsx"],
+  "exclude": ["node_modules", "dist"]
+}

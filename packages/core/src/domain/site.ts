@@ -104,6 +104,7 @@ export type SiteCredentialsSummary =
     };
 
 export const SiteInputSchema = z.object({
+  brandId: z.string().min(1).optional(),
   name: z.string().min(1, 'Name is required'),
   baseUrl: z.string().url('Must be a valid URL'),
   // Public URL path prefix for posts, e.g. "/blog" → {baseUrl}/blog/{slug}.
@@ -117,7 +118,6 @@ export const SiteInputSchema = z.object({
     }),
   cmsType: CmsTypeSchema.default('WORDPRESS'),
   defaultAuthor: z.string().optional(),
-  briefAutoApprove: z.boolean().default(true),
   // Google Search Console property id, e.g. "https://example.com/" or "sc-domain:example.com".
   gscPropertyUrl: z
     .string()
