@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { AssetStatus, type ArticleStatus } from '@prisma/client';
 import { asMcpActor } from '../auth/mcp-actor';
-import { SYSTEM_ACTOR } from '../auth/system-actor';
+import { systemActorFor } from '../auth/system-actor';
 import { articleStateMachine } from '../domain/article-transitions';
 import { ASSET_APPROVAL_GRANT, assetStateMachine } from './asset-transitions';
 
-const humanActor = { id: 'usr_1', email: 'ed@example.com', role: 'EDITOR' as const };
-const mcpActor = asMcpActor({ id: 'usr_mcp', role: 'ADMIN' });
+const humanActor = { id: 'usr_1', role: 'EDITOR' as const, organizationId: 'org_1' };
+const mcpActor = asMcpActor({ id: 'usr_mcp', role: 'ADMIN', organizationId: 'org_1' });
+const SYSTEM_ACTOR = systemActorFor('org_1');
 
 describe('security: state-machine property tests across articles and assets', () => {
   it('never permits system or mcp actors to transition to APPROVED (or article PUBLISHING/PUBLISHED)', () => {

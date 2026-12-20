@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Actor } from '../auth/authorize';
 import { asMcpActor } from '../auth/mcp-actor';
-import { SYSTEM_ACTOR } from '../auth/system-actor';
+import { systemActorFor } from '../auth/system-actor';
 import type { Db } from '../db/types';
 import {
   IllegalStateTransitionError,
@@ -14,7 +14,8 @@ interface DemoGrant {
   entityId: string;
 }
 
-const human: Actor = { id: 'usr_1', role: 'ADMIN' };
+const human: Actor = { id: 'usr_1', role: 'ADMIN', organizationId: 'org_1' };
+const SYSTEM_ACTOR = systemActorFor('org_1');
 const mcp = asMcpActor(human, 'tok_1');
 
 const machine = createStateMachine<DemoStatus, DemoGrant>({

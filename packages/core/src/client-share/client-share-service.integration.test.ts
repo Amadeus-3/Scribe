@@ -1,12 +1,12 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { recordAssetOutputs } from '../assets/asset-service';
 import type { Actor } from '../auth/authorize';
-import { SYSTEM_ACTOR } from '../auth/system-actor';
+import { systemActorFor } from '../auth/system-actor';
 import { listCalendar } from '../calendar/calendar-service';
 import { storeRenderedMediaFile } from '../media/media-service';
 import { MemoryMediaStorage } from '../media/storage';
 import { CrossTenantAccessError } from '../tenancy/scope';
-import { createTestBrand, getTestPrisma, truncateAll } from '../test/db';
+import { createTestBrand, createTestUser, getTestPrisma, truncateAll } from '../test/db';
 import {
   applyClientRequest,
   createClientShare,
@@ -23,6 +23,7 @@ import {
 
 const db = getTestPrisma();
 const storage = new MemoryMediaStorage();
+const SYSTEM_ACTOR = systemActorFor('org_default');
 
 let admin: Actor;
 let viewer: Actor;
@@ -31,7 +32,11 @@ let assetId: string;
 let articleId: string;
 let fileId: string;
 
-async function createAsset(brand: string, status: 'APPROVED' | 'PENDING_REVIEW' = 'APPROVED') {
+async function createAsset(
+  brand: string,
+  status: 'APPROVED' | 'PENDING_REVIEW' = 'APPROVED',
+  actor: Actor = SYSTEM_ACTOR,
+) {
   const asset = await db.mediaAsset.create({
     data: {
       brandId: brand,
@@ -48,7 +53,7 @@ async function createAsset(brand: string, status: 'APPROVED' | 'PENDING_REVIEW' 
       scheduledOn: new Date('2027-01-12T00:00:00Z'),
     },
   });
-  const file = await storeRenderedMediaFile(db, storage, SYSTEM_ACTOR, {
+  const file = await storeRenderedMediaFile(db, storage, actor, {
     brandId: brand,
     bytes: Buffer.from(`png-${asset.id}`),
     mimeType: 'image/png',
@@ -97,11 +102,12 @@ beforeEach(async () => {
   brandId = (await createTestBrand(db, { name: 'Acme' })).id;
   const [a, v] = await Promise.all(
     (['ADMIN', 'VIEWER'] as const).map((role) =>
-      db.user.create({ data: { email: `${role}@example.com`, role } }),
+      createTestUser(db, { email: `${role}@example.com`, role }),
     ),
   );
-  admin = { id: a!.id, role: 'ADMIN' };
-  viewer = { id: v!.id, role: 'VIEWER' };
+  if (!a || !v) throw new Error('test users were not created');
+  admin = a.actor;
+  viewer = v.actor;
   ({ assetId, fileId } = await createAsset(brandId));
   const site = await db.site.create({
     data: { brandId, name: 'Blog', baseUrl: 'https://acme.example.com' },
@@ -215,6 +221,58 @@ describe('who can create and manage links', () => {
     await expect(revokeClientShare(db, admin, id, scope)).rejects.toThrow(CrossTenantAccessError);
     await expect(replaceClientShareToken(db, admin, id, scope)).rejects.toThrow(
       CrossTenantAccessError,
+    );
+  });
+
+  it("keeps another organisation out of this one's links", async () => {
+    const { actor: outsider } = await createTestUser(db, {
+      email: 'owner@other-agency.test',
+      role: 'ADMIN',
+      organizationId: 'org_other',
+    });
+    const outsiderBrand = await createTestBrand(db, {
+      name: 'Other agency client',
+      organizationId: 'org_other',
+    });
+    const { id, token } = await share();
+    await submitClientFeedback(db, token, answer(await pieceOf(token, 'POST')));
+
+    expect(await listClientShares(db, outsider)).toEqual([]);
+    expect(await listOpenClientRequests(db, outsider)).toEqual([]);
+    await expect(listShareCandidates(db, outsider, brandId)).rejects.toThrow(
+      CrossTenantAccessError,
+    );
+    await expect(
+      createClientShare(db, outsider, { brandId, title: 'Stolen', assetIds: [assetId] }),
+    ).rejects.toThrow(CrossTenantAccessError);
+    // Its own brand cannot carry this organisation's pieces either.
+    await expect(
+      createClientShare(db, outsider, {
+        brandId: outsiderBrand.id,
+        title: 'Stolen',
+        assetIds: [assetId],
+        articleIds: [articleId],
+      }),
+    ).rejects.toThrow(/no longer ready/);
+    await expect(revokeClientShare(db, outsider, id)).rejects.toThrow(CrossTenantAccessError);
+    await expect(replaceClientShareToken(db, outsider, id)).rejects.toThrow(CrossTenantAccessError);
+    await expect(applyClientRequest(db, outsider, assetId)).rejects.toThrow(CrossTenantAccessError);
+    // Naming this organisation in the narrowing is refused, not obeyed.
+    await expect(
+      listClientShares(db, outsider, { organizationId: admin.organizationId }),
+    ).rejects.toThrow(CrossTenantAccessError);
+
+    // The link itself still works for the client, with no actor at all.
+    expect(await openClientShare(db, token)).not.toBeNull();
+    expect((await getClientShareMedia(db, storage, token, fileId))?.body.toString()).toContain(
+      'png',
+    );
+    expect(await getClientShareArticleImage(db, token, articleId)).not.toBeNull();
+    const after = await db.clientShare.findUniqueOrThrow({ where: { id } });
+    expect(after.revokedAt).toBeNull();
+    expect(await db.clientShare.count({ where: { title: 'Stolen' } })).toBe(0);
+    expect((await db.mediaAsset.findUniqueOrThrow({ where: { id: assetId } })).status).toBe(
+      'APPROVED',
     );
   });
 

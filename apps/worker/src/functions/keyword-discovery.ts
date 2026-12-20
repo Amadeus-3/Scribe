@@ -1,18 +1,21 @@
 import {
   prisma,
   getSettings,
+  listDiscoveryOrganizations,
+  listDiscoverySites,
   runSiteDiscovery,
-  SYSTEM_ACTOR,
+  systemActorFor,
   logger,
   DiscoveryRequestedDataSchema,
   PIPELINE_EVENTS,
 } from '@scribe/core';
 import { inngest } from '../inngest/client';
+import { eventTenant } from './tenant';
 
 /**
- * Weekly trending-topic discovery (opt-in). It is OFF unless the global
- * `discovery_cron_enabled` setting is true, and only runs for ACTIVE sites that
- * have `discoveryEnabled`.
+ * Weekly trending-topic discovery (opt-in). For each organisation it is OFF
+ * unless that organisation's `discovery_cron_enabled` setting is true, and only
+ * runs for its ACTIVE sites that have `discoveryEnabled`.
  *
  * The cron only REQUESTS discovery; `discoveryRun` below does the work. One
  * code path means one place for flow control, and the autopilot tick reuses it
@@ -27,38 +30,43 @@ export const weeklyKeywordDiscovery = inngest.createFunction(
   WEEKLY_DISCOVERY_CONFIG,
   { cron: '0 9 * * 1' },
   async ({ step }) => {
-    const enabled = await step.run('check-enabled', async () => {
-      const settings = await getSettings(prisma);
-      return settings.discovery_cron_enabled;
-    });
-    if (!enabled) {
-      return { skipped: 'discovery_cron_enabled is false' };
-    }
-
-    const sites = await step.run('list-sites', () =>
-      prisma.site.findMany({
-        where: { status: 'ACTIVE', discoveryEnabled: true },
-        select: { id: true },
-      }),
+    const organizationIds = await step.run('list-organizations', () =>
+      listDiscoveryOrganizations(prisma),
     );
 
-    if (sites.length > 0) {
-      await step.sendEvent(
-        'request-discovery',
-        sites.map((site) => ({
-          name: PIPELINE_EVENTS.discoveryRequested,
-          data: { siteId: site.id, reason: 'weekly_cron' as const },
-        })),
-      );
+    let sites = 0;
+    const disabled: string[] = [];
+    for (const organizationId of organizationIds) {
+      const siteIds = await step.run(`list-sites-${organizationId}`, async () => {
+        const settings = await getSettings(prisma, organizationId);
+        if (!settings.discovery_cron_enabled) return null;
+        return listDiscoverySites(prisma, organizationId);
+      });
+      if (siteIds === null) {
+        disabled.push(organizationId);
+        continue;
+      }
+      if (siteIds.length > 0) {
+        await step.sendEvent(
+          `request-discovery-${organizationId}`,
+          siteIds.map((siteId) => ({
+            name: PIPELINE_EVENTS.discoveryRequested,
+            data: { siteId, reason: 'weekly_cron' as const },
+          })),
+        );
+        sites += siteIds.length;
+      }
     }
 
-    return { sites: sites.length };
+    return { organizations: organizationIds.length, sites, disabled };
   },
 );
 
 /**
- * Run discovery for one site. Runs as SYSTEM_ACTOR so the audit log attributes
- * it to the system (actorType 'system', null actorId), never a human.
+ * Run discovery for one site, as the system actor of the site's organisation
+ * (read from the database, so the API keys, settings and budget are that
+ * organisation's). The audit log attributes it to the system (actorType
+ * 'system', null actorId), never a human.
  *
  * Discovery only enqueues QUEUED keywords — it never drafts or publishes. The
  * autopilot tick is what turns a queued keyword into a draft.
@@ -81,8 +89,14 @@ export const discoveryRun = inngest.createFunction(
     const data = DiscoveryRequestedDataSchema.parse(event.data);
 
     return step.run(`discover-${data.siteId}`, async () => {
+      const tenant = await eventTenant(prisma, { kind: 'site', id: data.siteId });
+      if (!tenant) return { siteId: data.siteId, skipped: 'site_not_found' };
       try {
-        const result = await runSiteDiscovery(prisma, SYSTEM_ACTOR, data.siteId);
+        const result = await runSiteDiscovery(
+          prisma,
+          systemActorFor(tenant.organizationId),
+          data.siteId,
+        );
         return { siteId: data.siteId, created: result.created, skipped: result.skipped };
       } catch (e) {
         // Isolated: a failing site must not stop the others, and discovery
@@ -90,6 +104,7 @@ export const discoveryRun = inngest.createFunction(
         logger.warn(
           {
             siteId: data.siteId,
+            organizationId: tenant.organizationId,
             reason: data.reason,
             error: e instanceof Error ? e.message : 'unknown',
           },

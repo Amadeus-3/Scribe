@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  EventTenantMismatchError,
   FakeRenderer,
   MemoryMediaStorage,
   defaultAssetSpec,
@@ -55,6 +56,8 @@ function makeDb(kind: AssetKind, overrides: Record<string, unknown> = {}) {
     brandKit: { findUnique: vi.fn().mockResolvedValue(null) },
     mediaFile: {
       findUnique: vi.fn().mockResolvedValue(null),
+      // Every file this test stored belongs to the asset's organisation.
+      count: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) => where.id.in.length),
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
         ...data,
         id: `file_${String(data.sha256).slice(0, 8)}_${String(data.mimeType)}`,
@@ -155,6 +158,47 @@ describe('renderAsset', () => {
       'subtitles_vtt',
     ]);
     expect(summary?.files[0]?.hasVoiceover).toBe(false);
+  });
+
+  it('refuses a request naming another organisation or brand than the asset', async () => {
+    for (const claim of [{ organizationId: 'org_2' }, { brandId: 'brd_2' }]) {
+      const { db, outputs } = makeDb('CAROUSEL');
+      const renderer = new RecordingRenderer();
+      await expect(
+        renderAsset(
+          { ...request, ...claim },
+          { db, storage: new MemoryMediaStorage(), renderer, loadFontCss },
+        ),
+      ).rejects.toBeInstanceOf(EventTenantMismatchError);
+      expect(renderer.jobs).toHaveLength(0);
+      expect(outputs).toHaveLength(0);
+    }
+  });
+
+  it("reports the asset's own tenant from the database", async () => {
+    const { db } = makeDb('CAROUSEL');
+    const summary = await renderAsset(request, {
+      db,
+      storage: new MemoryMediaStorage(),
+      renderer: new FakeRenderer(),
+      loadFontCss,
+    });
+    expect(summary).toMatchObject({ organizationId: 'org_1', brandId: 'brd_1' });
+  });
+
+  it('does nothing when the asset is gone', async () => {
+    const { db, outputs } = makeDb('CAROUSEL');
+    vi.mocked(db.mediaAsset.findUnique).mockResolvedValue(null);
+    const renderer = new RecordingRenderer();
+    const summary = await renderAsset(request, {
+      db,
+      storage: new MemoryMediaStorage(),
+      renderer,
+      loadFontCss,
+    });
+    expect(summary).toBeNull();
+    expect(renderer.jobs).toHaveLength(0);
+    expect(outputs).toHaveLength(0);
   });
 
   it('does nothing when the asset was edited after the request', async () => {

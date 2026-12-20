@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getArticlePublishStatus, logger, prisma } from '@scribe/core';
+import { CrossTenantAccessError, getArticlePublishStatus, logger, prisma } from '@scribe/core';
 import { getActor } from '@/lib/session';
 
 /** Polled by the dashboard while an approved article is on its way to the CMS. */
@@ -16,6 +16,10 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     }
     return NextResponse.json(status, { headers: { 'Cache-Control': 'no-store' } });
   } catch (err) {
+    // Another organisation's article is answered exactly like a missing one.
+    if (err instanceof CrossTenantAccessError) {
+      return NextResponse.json({ error: 'Not found' }, { status: 404 });
+    }
     logger.error(
       { articleId: id, errorType: err instanceof Error ? err.name : typeof err },
       'publish status lookup failed',

@@ -23,7 +23,8 @@ import {
   assertSiteInScope,
   keywordWhere,
   mediaAssetWhere,
-  type TenantScope,
+  resolveScope,
+  type ScopeNarrowing,
 } from '../tenancy/scope';
 import { CalendarDateSchema, fromDbDate, toDbDate } from './calendar-date';
 
@@ -150,10 +151,11 @@ export async function listCalendar(
   db: PrismaClient,
   actor: Actor,
   range: { from: string; to: string },
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<{ entries: CalendarEntry[]; unscheduled: CalendarEntry[] }> {
-  authorize(actor, 'asset.read', scope);
-  authorize(actor, 'article.read', scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'asset.read', s);
+  authorize(actor, 'article.read', s);
   const between = {
     gte: toDbDate(CalendarDateSchema.parse(range.from)),
     lte: toDbDate(CalendarDateSchema.parse(range.to)),
@@ -161,13 +163,13 @@ export async function listCalendar(
 
   const [assets, keywords, looseAssets, looseKeywords] = await Promise.all([
     db.mediaAsset.findMany({
-      where: { ...mediaAssetWhere(scope), scheduledOn: between, status: { not: 'ARCHIVED' } },
+      where: { ...mediaAssetWhere(s), scheduledOn: between, status: { not: 'ARCHIVED' } },
       select: ASSET_SELECT,
       orderBy: { createdAt: 'asc' },
     }),
     db.keyword.findMany({
       where: {
-        ...keywordWhere(scope),
+        ...keywordWhere(s),
         scheduledOn: between,
         NOT: { article: { status: 'ARCHIVED' } },
       },
@@ -176,7 +178,7 @@ export async function listCalendar(
     }),
     db.mediaAsset.findMany({
       where: {
-        ...mediaAssetWhere(scope),
+        ...mediaAssetWhere(s),
         scheduledOn: null,
         postedAt: null,
         status: { notIn: ['ARCHIVED', 'REJECTED'] },
@@ -189,7 +191,7 @@ export async function listCalendar(
     // nobody has decided to write, and they would bury the real work.
     db.keyword.findMany({
       where: {
-        ...keywordWhere(scope),
+        ...keywordWhere(s),
         scheduledOn: null,
         article: { status: { notIn: ['ARCHIVED', 'REJECTED', 'PUBLISHED'] } },
       },
@@ -211,7 +213,7 @@ export async function listCalendar(
       assetIds: [...assets, ...looseAssets].map((row) => row.id),
       articleIds: [...keywords, ...looseKeywords].flatMap((row) => row.article?.id ?? []),
     },
-    scope,
+    s,
   );
 
   type AssetRow = (typeof assets)[number];
@@ -302,9 +304,10 @@ export async function planEntry(
   db: PrismaClient,
   actor: Actor,
   rawInput: unknown,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<{ type: CalendarEntry['type']; id: string }> {
   const input = PlanEntryInputSchema.parse(rawInput);
+  const s = resolveScope(actor, scope);
 
   if (input.format !== 'ARTICLE') {
     const { format, date, formatProfiles, ...rest } = input;
@@ -322,12 +325,12 @@ export async function planEntry(
         scheduledOn: date,
         planned: true,
       },
-      scope,
+      s,
     );
     return { type: 'asset', id: asset.id };
   }
 
-  const site = await assertSiteInScope(db, input.siteId, scope);
+  const site = await assertSiteInScope(db, input.siteId, s);
   const tenant = { organizationId: site.organizationId, brandId: site.brandId };
   authorize(actor, 'keyword.create', tenant);
   const scheduledOn = toDbDate(input.date);
@@ -369,15 +372,16 @@ export async function moveEntry(
   actor: Actor,
   rawRef: unknown,
   rawDate: unknown,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<void> {
   const ref = CalendarEntryRefSchema.parse(rawRef);
   const date = CalendarDateSchema.nullable().parse(rawDate);
   const scheduledOn = date ? toDbDate(date) : null;
+  const s = resolveScope(actor, scope);
   const scoped =
     ref.type === 'asset'
-      ? await assertAssetInScope(db, ref.id, scope)
-      : await assertKeywordInScope(db, ref.id, scope);
+      ? await assertAssetInScope(db, ref.id, s)
+      : await assertKeywordInScope(db, ref.id, s);
   const tenant = { organizationId: scoped.organizationId, brandId: scoped.brandId };
   authorize(actor, ref.type === 'asset' ? 'asset.edit' : 'article.edit', tenant);
 
@@ -414,15 +418,16 @@ export async function startEntry(
   db: PrismaClient,
   actor: Actor,
   rawRef: unknown,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<WriteRequest> {
   const ref = CalendarEntryRefSchema.parse(rawRef);
+  const s = resolveScope(actor, scope);
   if (ref.type === 'asset') {
-    const { asset, organizationId, mode } = await requeueAsset(db, actor, ref.id, scope);
+    const { asset, organizationId, mode } = await requeueAsset(db, actor, ref.id, s);
     return { type: 'asset', organizationId, brandId: asset.brandId, assetId: asset.id, mode };
   }
 
-  const scoped = await assertKeywordInScope(db, ref.id, scope);
+  const scoped = await assertKeywordInScope(db, ref.id, s);
   const tenant = { organizationId: scoped.organizationId, brandId: scoped.brandId };
   authorize(actor, 'article.create', tenant);
   const guide = await db.styleGuide.findUnique({
@@ -432,7 +437,7 @@ export async function startEntry(
   // The drafter refuses to write without one, so say it before claiming.
   if (!guide) throw new UserFacingError('Add a style guide to this site before writing articles.');
 
-  const keyword = await claimKeyword(db, ref.id);
+  const keyword = await claimKeyword(db, ref.id, scoped.organizationId);
   if (!keyword) throw new UserFacingError('This article is already being written.');
   await recordAudit(db, {
     ...auditActorFields(actor),
@@ -453,14 +458,15 @@ export async function removeIdea(
   db: PrismaClient,
   actor: Actor,
   rawRef: unknown,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<void> {
   const ref = CalendarEntryRefSchema.parse(rawRef);
+  const s = resolveScope(actor, scope);
   if (ref.type === 'article') {
-    await moveEntry(db, actor, ref, null, scope);
+    await moveEntry(db, actor, ref, null, s);
     return;
   }
-  const scoped = await assertAssetInScope(db, ref.id, scope);
+  const scoped = await assertAssetInScope(db, ref.id, s);
   authorize(actor, 'asset.archive', {
     organizationId: scoped.organizationId,
     brandId: scoped.brandId,
@@ -482,9 +488,9 @@ export async function setAssetPosted(
   actor: Actor,
   assetId: string,
   posted: boolean,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<void> {
-  const scoped = await assertAssetInScope(db, assetId, scope);
+  const scoped = await assertAssetInScope(db, assetId, resolveScope(actor, scope));
   const tenant = { organizationId: scoped.organizationId, brandId: scoped.brandId };
   authorize(actor, 'asset.export', tenant);
   await db.$transaction(async (tx) => {

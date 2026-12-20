@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { ACTIONS, can, authorize, AuthorizationError, type Action, type Actor } from './authorize';
 
-const admin: Actor = { id: 'u-admin', role: 'ADMIN' };
-const editor: Actor = { id: 'u-editor', role: 'EDITOR' };
-const viewer: Actor = { id: 'u-viewer', role: 'VIEWER' };
+const admin: Actor = { id: 'u-admin', role: 'ADMIN', organizationId: 'org_1' };
+const editor: Actor = { id: 'u-editor', role: 'EDITOR', organizationId: 'org_1' };
+const viewer: Actor = { id: 'u-viewer', role: 'VIEWER', organizationId: 'org_1' };
 
 const READS: Action[] = [
   'brand.read',
@@ -125,5 +125,17 @@ describe('authorize()', () => {
     expect(() =>
       authorize(scopedActor, 'brand.update', { organizationId: 'org_1', brandId: 'brand_2' }),
     ).toThrow(AuthorizationError);
+  });
+});
+
+describe('organisation boundary', () => {
+  it('refuses any resource of another organisation, whatever the role', () => {
+    expect(() => authorize(admin, 'article.read', { organizationId: 'org_2' })).toThrow(
+      AuthorizationError,
+    );
+    expect(() => authorize(admin, 'settings.update', { organizationId: 'org_2' })).toThrow(
+      AuthorizationError,
+    );
+    expect(() => authorize(admin, 'article.read', { organizationId: 'org_1' })).not.toThrow();
   });
 });

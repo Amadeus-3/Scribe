@@ -7,6 +7,7 @@ import {
   listBrandKitSuggestions,
   listBrandKitVersions,
   prisma,
+  scopeFor,
 } from '@scribe/core';
 import type { TemplateBrandKit } from '@scribe/templates';
 import { requireActor } from '@/lib/session';
@@ -40,18 +41,9 @@ export default async function BrandKitPage({
   if (!brand) notFound();
 
   const [snapshot, versions, suggestions] = await Promise.all([
-    getOrDefaultBrandKitSnapshot(prisma, actor, brand.id, {
-      organizationId: brand.organizationId,
-      brandId: brand.id,
-    }),
-    listBrandKitVersions(prisma, actor, brand.id, {
-      organizationId: brand.organizationId,
-      brandId: brand.id,
-    }),
-    listBrandKitSuggestions(prisma, actor, brand.id, {
-      organizationId: brand.organizationId,
-      brandId: brand.id,
-    }),
+    getOrDefaultBrandKitSnapshot(prisma, actor, brand.id, scopeFor(actor, brand.id)),
+    listBrandKitVersions(prisma, actor, brand.id, scopeFor(actor, brand.id)),
+    listBrandKitSuggestions(prisma, actor, brand.id, scopeFor(actor, brand.id)),
   ]);
 
   const canEdit = can(actor.role, 'brandKit.update');

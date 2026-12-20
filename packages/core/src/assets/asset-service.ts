@@ -15,6 +15,7 @@ import { isMcpActor } from '../auth/mcp-actor';
 import { UserFacingError } from '../domain/user-facing-error';
 import { CalendarDateSchema, fromDbDate, toDbDate } from '../calendar/calendar-date';
 import { auditActorFields, isSystemActor } from '../auth/system-actor';
+import type { Db } from '../db/types';
 
 function assertHumanActor(actor: Actor, actionDescription: string): void {
   if (isSystemActor(actor) || isMcpActor(actor)) {
@@ -25,8 +26,11 @@ import { recordAudit } from '../audit/audit-log';
 import {
   assertBrandInScope,
   assertAssetInScope,
+  assertCampaignInScope,
   CrossTenantAccessError,
   mediaAssetWhere,
+  resolveScope,
+  type ScopeNarrowing,
   type TenantScope,
 } from '../tenancy/scope';
 import { ASSET_APPROVAL_GRANT, transitionAsset } from './asset-transitions';
@@ -150,11 +154,20 @@ export async function createAsset(
   db: PrismaClient,
   actor: Actor,
   rawInput: unknown,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<AssetDTO> {
   const input = CreateAssetInputSchema.parse(rawInput);
-  const brand = await assertBrandInScope(db, input.brandId, scope);
+  const s = resolveScope(actor, scope);
+  const brand = await assertBrandInScope(db, input.brandId, s);
   authorize(actor, 'asset.create', { organizationId: brand.organizationId, brandId: brand.id });
+  if (input.campaignId) {
+    // The campaign id comes from the caller: without this an asset could join
+    // (and later read the brief and source article of) another tenant's campaign.
+    await assertCampaignInScope(db, input.campaignId, {
+      organizationId: brand.organizationId,
+      brandId: brand.id,
+    });
+  }
 
   const kit = await db.brandKit.findUnique({
     where: { brandId: brand.id },
@@ -224,11 +237,12 @@ export async function listAssets(
   db: PrismaClient,
   actor: Actor,
   filter?: { status?: AssetStatus; kind?: AssetKind; campaignId?: string },
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<AssetDTO[]> {
-  authorize(actor, 'asset.read', scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'asset.read', s);
   const where: Prisma.MediaAssetWhereInput = {
-    ...mediaAssetWhere(scope),
+    ...mediaAssetWhere(s),
     ...(filter?.status ? { status: filter.status } : {}),
     ...(filter?.kind ? { kind: filter.kind } : {}),
     ...(filter?.campaignId ? { campaignId: filter.campaignId } : {}),
@@ -245,11 +259,12 @@ export async function getAsset(
   db: PrismaClient,
   actor: Actor,
   assetId: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<AssetDetailDTO | null> {
-  authorize(actor, 'asset.read', scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'asset.read', s);
   try {
-    await assertAssetInScope(db, assetId, scope);
+    await assertAssetInScope(db, assetId, s);
   } catch (err) {
     if (err instanceof CrossTenantAccessError) return null;
     throw err;
@@ -288,10 +303,10 @@ export async function updateAssetSpec(
   actor: Actor,
   assetId: string,
   rawInput: unknown,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<AssetDTO> {
   const input = UpdateAssetSpecInputSchema.parse(rawInput);
-  const scoped = await assertAssetInScope(db, assetId, scope);
+  const scoped = await assertAssetInScope(db, assetId, resolveScope(actor, scope));
   authorize(actor, 'asset.edit', {
     organizationId: scoped.organizationId,
     brandId: scoped.brandId,
@@ -378,10 +393,10 @@ export async function approveAsset(
   actor: Actor,
   assetId: string,
   reason?: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<{ asset: AssetDTO; review: AssetReview }> {
   assertHumanActor(actor, 'approve an asset');
-  const scoped = await assertAssetInScope(db, assetId, scope);
+  const scoped = await assertAssetInScope(db, assetId, resolveScope(actor, scope));
   authorize(actor, 'asset.approve', {
     organizationId: scoped.organizationId,
     brandId: scoped.brandId,
@@ -415,10 +430,10 @@ export async function requestAssetChanges(
   actor: Actor,
   assetId: string,
   reason: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<AssetDTO> {
   assertHumanActor(actor, 'request asset changes');
-  const scoped = await assertAssetInScope(db, assetId, scope);
+  const scoped = await assertAssetInScope(db, assetId, resolveScope(actor, scope));
   authorize(actor, 'asset.requestChanges', {
     organizationId: scoped.organizationId,
     brandId: scoped.brandId,
@@ -449,10 +464,10 @@ export async function rejectAsset(
   actor: Actor,
   assetId: string,
   reason: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<AssetDTO> {
   assertHumanActor(actor, 'reject an asset');
-  const scoped = await assertAssetInScope(db, assetId, scope);
+  const scoped = await assertAssetInScope(db, assetId, resolveScope(actor, scope));
   authorize(actor, 'asset.reject', {
     organizationId: scoped.organizationId,
     brandId: scoped.brandId,
@@ -496,10 +511,10 @@ export async function requeueAsset(
   db: PrismaClient,
   actor: Actor,
   assetId: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<{ asset: AssetDTO; organizationId: string; mode: 'generate' | 'render' }> {
   assertHumanActor(actor, 'restart an asset');
-  const scoped = await assertAssetInScope(db, assetId, scope);
+  const scoped = await assertAssetInScope(db, assetId, resolveScope(actor, scope));
   authorize(actor, 'asset.edit', {
     organizationId: scoped.organizationId,
     brandId: scoped.brandId,
@@ -533,10 +548,10 @@ export async function archiveAsset(
   db: PrismaClient,
   actor: Actor,
   assetId: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<AssetDTO> {
   assertHumanActor(actor, 'archive an asset');
-  const scoped = await assertAssetInScope(db, assetId, scope);
+  const scoped = await assertAssetInScope(db, assetId, resolveScope(actor, scope));
   authorize(actor, 'asset.archive', {
     organizationId: scoped.organizationId,
     brandId: scoped.brandId,
@@ -550,10 +565,53 @@ export async function archiveAsset(
 }
 
 /**
+ * Where an asset lives, read from the database. With a scope it must be inside
+ * it (dashboard callers pass the actor's resolved scope); without one the
+ * tenant is derived from the asset itself, for system work that only knows an
+ * asset id and must never trust an organisation named in an event payload.
+ */
+async function locateAsset(
+  db: Db,
+  assetId: string,
+  scope?: TenantScope,
+): Promise<{ id: string; brandId: string; organizationId: string }> {
+  if (scope) return assertAssetInScope(db, assetId, scope);
+  const row = await db.mediaAsset.findUnique({
+    where: { id: assetId },
+    select: { id: true, brandId: true, brand: { select: { organizationId: true } } },
+  });
+  if (!row) throw new CrossTenantAccessError('Asset not found.');
+  return { id: row.id, brandId: row.brandId, organizationId: row.brand.organizationId };
+}
+
+/**
+ * The organisation and brand an asset belongs to, from the database, or null
+ * when it does not exist. For system work (worker, renderer) that holds only an
+ * asset id: act through `systemActorFor(tenant.organizationId)` rather than an
+ * organisation named in the event payload.
+ */
+export async function findAssetTenant(
+  db: PrismaClient,
+  assetId: string,
+): Promise<{ organizationId: string; brandId: string } | null> {
+  try {
+    const { organizationId, brandId } = await locateAsset(db, assetId);
+    return { organizationId, brandId };
+  } catch (err) {
+    if (err instanceof CrossTenantAccessError) return null;
+    throw err;
+  }
+}
+
+/**
  * Re-verifies from the database that a MediaAsset's CURRENT version is
  * `APPROVED` and backed by an active Admin/Editor `AssetReview` FK row.
  * Unlike PublishGrant, this has no 24-hour expiration: an approved deliverable
  * remains cleanly downloadable until edited, rejected, or archived.
+ *
+ * `scope`, when given, must hold (an asset outside it has no grant). The
+ * returned organizationId/brandId always come from the database, so a system
+ * caller can act for the asset's own organisation (`systemActorFor`).
  */
 export async function verifyAssetExportGrant(
   db: PrismaClient,
@@ -562,7 +620,7 @@ export async function verifyAssetExportGrant(
 ): Promise<VerifiedAssetExportGrant | null> {
   let scoped: { id: string; brandId: string; organizationId: string };
   try {
-    scoped = await assertAssetInScope(db, assetId, scope);
+    scoped = await locateAsset(db, assetId, scope);
   } catch (err) {
     if (err instanceof CrossTenantAccessError) return null;
     throw err;
@@ -584,13 +642,17 @@ export async function verifyAssetExportGrant(
     },
     orderBy: { createdAt: 'desc' },
     include: {
-      reviewer: { select: { id: true, email: true, role: true, status: true } },
+      reviewer: {
+        select: { id: true, email: true, role: true, status: true, organizationId: true },
+      },
     },
   });
   if (!review) return null;
   if (review.reviewer.status !== 'ACTIVE' || !can(review.reviewer.role, 'asset.approve')) {
     return null;
   }
+  // Only someone of the asset's own organisation can sign off its deliverable.
+  if (review.reviewer.organizationId !== scoped.organizationId) return null;
 
   return {
     assetId: asset.id,
@@ -604,6 +666,13 @@ export async function verifyAssetExportGrant(
   };
 }
 
+/**
+ * Attach rendered files to the version they were drawn from. Runs for the
+ * renderer, which has no human actor, so the tenant is taken from the asset in
+ * the database (or checked against `scope` when the caller has one), and every
+ * file must belong to that same tenant: an output pointing at another
+ * organisation's file would be served through this asset's export and links.
+ */
 export async function recordAssetOutputs(
   db: PrismaClient,
   assetId: string,
@@ -614,8 +683,22 @@ export async function recordAssetOutputs(
     mediaFileId: string;
     renderHash: string;
   }>,
+  scope?: TenantScope,
 ): Promise<void> {
   await db.$transaction(async (tx) => {
+    const asset = await locateAsset(tx, assetId, scope);
+    const fileIds = [...new Set(outputs.map((item) => item.mediaFileId))];
+    const owned = await tx.mediaFile.count({
+      where: {
+        id: { in: fileIds },
+        organizationId: asset.organizationId,
+        OR: [{ brandId: asset.brandId }, { brandId: null }],
+      },
+    });
+    if (owned !== fileIds.length) {
+      throw new CrossTenantAccessError('Media file not found.');
+    }
+
     // A retried or repeated render replaces its earlier files.
     await tx.assetOutput.deleteMany({ where: { assetId, version } });
     for (const item of outputs) {

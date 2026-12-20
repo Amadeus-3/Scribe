@@ -3,7 +3,6 @@ import { authorize, type Action, type Actor } from '../auth/authorize';
 import { recordAudit } from '../audit/audit-log';
 import { decryptSecret, encryptSecret } from '../crypto/encryption';
 import { GscServiceAccountSchema, type GscServiceAccount } from '../keyword-sources/types';
-import { DEFAULT_ORGANIZATION_ID, ensureDefaultOrganization } from '../tenancy/organization';
 
 const OPENROUTER_PROVIDER = 'openrouter';
 const GEMINI_PROVIDER = 'gemini';
@@ -42,8 +41,8 @@ async function getProviderCredentialSummary(
   db: PrismaClient,
   actor: Actor,
   provider: Provider,
-  organizationId: string = DEFAULT_ORGANIZATION_ID,
 ): Promise<ProviderCredentialSummary> {
+  const organizationId = actor.organizationId;
   authorize(actor, 'settings.read', { organizationId });
   const row = await db.providerCredential.findUnique({
     where: { organizationId_provider: { organizationId, provider } },
@@ -64,8 +63,8 @@ async function setProviderApiKey(
   provider: Provider,
   label: string,
   apiKey: string,
-  organizationId: string = DEFAULT_ORGANIZATION_ID,
 ): Promise<void> {
+  const organizationId = actor.organizationId;
   authorize(actor, 'settings.update', { organizationId });
   const trimmed = apiKey.trim();
   if (!trimmed) {
@@ -74,9 +73,6 @@ async function setProviderApiKey(
 
   const ciphertext = encryptSecret(JSON.stringify({ apiKey: trimmed }));
   await db.$transaction(async (tx) => {
-    if (organizationId === DEFAULT_ORGANIZATION_ID) {
-      await ensureDefaultOrganization(tx);
-    }
     await tx.providerCredential.upsert({
       where: { organizationId_provider: { organizationId, provider } },
       create: { organizationId, provider, credentialsEnc: ciphertext },
@@ -99,8 +95,8 @@ async function getProviderApiKey(
   actor: Actor,
   provider: Provider,
   action: Action = 'settings.update',
-  organizationId: string = DEFAULT_ORGANIZATION_ID,
 ): Promise<string | undefined> {
+  const organizationId = actor.organizationId;
   authorize(actor, action, { organizationId });
   const row = await db.providerCredential.findUnique({
     where: { organizationId_provider: { organizationId, provider } },
@@ -199,8 +195,8 @@ function envGscJson(): string | undefined {
 export async function getGscCredentialSummary(
   db: PrismaClient,
   actor: Actor,
-  organizationId: string = DEFAULT_ORGANIZATION_ID,
 ): Promise<ProviderCredentialSummary> {
+  const organizationId = actor.organizationId;
   authorize(actor, 'settings.read', { organizationId });
   const row = await db.providerCredential.findUnique({
     where: { organizationId_provider: { organizationId, provider: GSC_PROVIDER } },
@@ -219,8 +215,8 @@ export async function setGscServiceAccount(
   db: PrismaClient,
   actor: Actor,
   json: string,
-  organizationId: string = DEFAULT_ORGANIZATION_ID,
 ): Promise<void> {
+  const organizationId = actor.organizationId;
   authorize(actor, 'settings.update', { organizationId });
   let raw: unknown;
   try {
@@ -231,9 +227,6 @@ export async function setGscServiceAccount(
   const sa = GscServiceAccountSchema.parse(raw);
   const ciphertext = encryptSecret(JSON.stringify(sa));
   await db.$transaction(async (tx) => {
-    if (organizationId === DEFAULT_ORGANIZATION_ID) {
-      await ensureDefaultOrganization(tx);
-    }
     await tx.providerCredential.upsert({
       where: { organizationId_provider: { organizationId, provider: GSC_PROVIDER } },
       create: { organizationId, provider: GSC_PROVIDER, credentialsEnc: ciphertext },
@@ -256,8 +249,8 @@ export async function getGscServiceAccount(
   db: PrismaClient,
   actor: Actor,
   action: Action = 'keyword.create',
-  organizationId: string = DEFAULT_ORGANIZATION_ID,
 ): Promise<GscServiceAccount | undefined> {
+  const organizationId = actor.organizationId;
   authorize(actor, action, { organizationId });
   const row = await db.providerCredential.findUnique({
     where: { organizationId_provider: { organizationId, provider: GSC_PROVIDER } },

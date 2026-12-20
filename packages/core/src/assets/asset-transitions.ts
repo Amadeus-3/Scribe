@@ -116,7 +116,9 @@ export async function transitionAsset(
     grant: options.grant,
     action: options.action,
     reason: options.reason,
-    organizationId: options.organizationId,
+    // The audit row always names an organisation: the actor only ever acts
+    // inside its own, so it is the right one when a caller does not say.
+    organizationId: options.organizationId ?? actor.organizationId,
     brandId: asset.brandId,
     metadata: options.metadata,
     applyUpdate: (tx) =>

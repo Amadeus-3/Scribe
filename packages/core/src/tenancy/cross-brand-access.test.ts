@@ -25,7 +25,7 @@ import {
 import { getStyleGuide, upsertStyleGuide } from '../services/style-guide-service';
 import { listSitePosts, syncSitePosts } from '../services/site-post-service';
 
-const admin: Actor = { id: 'u_admin', role: 'ADMIN' };
+const admin: Actor = { id: 'u_admin', role: 'ADMIN', organizationId: 'org_default' };
 const scopeBrandA = { organizationId: 'org_default', brandId: 'brand_a' };
 
 function makeCrossBrandDb() {

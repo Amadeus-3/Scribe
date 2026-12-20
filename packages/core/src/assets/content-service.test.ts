@@ -1,6 +1,6 @@
 import type { PrismaClient } from '@prisma/client';
 import { describe, expect, it, vi } from 'vitest';
-import { SYSTEM_ACTOR } from '../auth/system-actor';
+import { systemActorFor } from '../auth/system-actor';
 import { defaultBrandKitSnapshot } from '../brand/schemas';
 import { generateCampaignBriefWithLlm } from '../campaign/brief-generator';
 import { BudgetExceededError } from '../cost/usage';
@@ -83,6 +83,8 @@ function makeDb(options: { status?: string; savedCount?: number; spentUsd?: numb
   };
   return { db: client as unknown as PrismaClient, mocks: db, asset };
 }
+
+const SYSTEM_ACTOR = systemActorFor('org_1');
 
 const run = (db: PrismaClient, textFetchFn: () => Promise<ReturnType<typeof chatResponse>>) =>
   generateAssetContent(db, new MemoryMediaStorage(), SYSTEM_ACTOR, 'ast_1', {

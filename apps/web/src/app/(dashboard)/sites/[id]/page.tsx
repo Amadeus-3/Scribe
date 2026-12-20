@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import clsx from 'clsx';
-import { getSite, getStyleGuide, prisma } from '@scribe/core';
+import { articleWhere, getSite, getStyleGuide, keywordWhere, prisma, scopeFor } from '@scribe/core';
 import { requireActor } from '@/lib/session';
 import { PageHeader, StatusBadge, buttonClass } from '@/components/ui';
 import { SiteArticlesTab } from '@/components/site-articles-tab';
@@ -26,8 +26,12 @@ export default async function SiteDetailPage({
 
   const [guide, waitingKeywords, articleCount] = await Promise.all([
     getStyleGuide(prisma, actor, id),
-    prisma.keyword.count({ where: { siteId: id, status: { not: 'DONE' } } }),
-    prisma.article.count({ where: { siteId: id } }),
+    // getSite proved the site is this organisation's; the tenant filter keeps
+    // these raw counts from ever reaching another tenant on their own.
+    prisma.keyword.count({
+      where: { ...keywordWhere(scopeFor(actor)), siteId: id, status: { not: 'DONE' } },
+    }),
+    prisma.article.count({ where: { ...articleWhere(scopeFor(actor)), siteId: id } }),
   ]);
 
   const missing = [

@@ -23,6 +23,7 @@ import { resolveSiteTopics, buildNicheDescription } from '../keyword-sources/sit
 import { runDiscovery } from '../keyword-sources/run-discovery';
 import { DEFAULT_KEYWORD_SOURCES } from '../keyword-sources/sources';
 import { getGscServiceAccount, getOpenRouterApiKey } from './provider-credential-service';
+import { assertSiteInScope, scopeFor, siteWhere } from '../tenancy/scope';
 
 export interface EnqueueDiscoveredKeywordsInput {
   siteId: string;
@@ -39,7 +40,8 @@ export interface EnqueueDiscoveredKeywordsResult {
  * Persist discovered candidates as QUEUED keywords with provenance + ranking
  * score. Validated per row, deduped vs existing site keywords (the unique
  * [siteId, term] constraint is the backstop), audited in-transaction. This is
- * the ONLY side effect of discovery — it never drafts or publishes.
+ * the ONLY side effect of discovery — it never drafts or publishes. The site
+ * must belong to the actor's organisation; any other behaves as missing.
  */
 export async function enqueueDiscoveredKeywords(
   db: PrismaClient,
@@ -47,6 +49,11 @@ export async function enqueueDiscoveredKeywords(
   input: EnqueueDiscoveredKeywordsInput,
 ): Promise<EnqueueDiscoveredKeywordsResult> {
   authorize(actor, 'keyword.create');
+  const tenant = await assertSiteInScope(db, input.siteId, scopeFor(actor));
+  authorize(actor, 'keyword.create', {
+    organizationId: tenant.organizationId,
+    brandId: tenant.brandId,
+  });
 
   // Defensive re-validation (discovery data originates from external sources).
   const valid = input.keywords.map((k) => DiscoveredKeywordSchema.parse(k));
@@ -73,6 +80,7 @@ export async function enqueueDiscoveredKeywords(
   for (const k of fresh) bySource[k.source] = (bySource[k.source] ?? 0) + 1;
 
   const { actorId, actorType } = auditActorFields(actor);
+  const auditTenant = { organizationId: tenant.organizationId, brandId: tenant.brandId };
 
   if (fresh.length === 0) {
     await db.$transaction(async (tx) => {
@@ -82,6 +90,7 @@ export async function enqueueDiscoveredKeywords(
         action: 'keywords.discovered',
         entityType: 'Site',
         entityId: input.siteId,
+        ...auditTenant,
         metadata: { created: 0, skipped, bySource: {} },
       });
     });
@@ -113,6 +122,7 @@ export async function enqueueDiscoveredKeywords(
       action: 'keywords.discovered',
       entityType: 'Site',
       entityId: input.siteId,
+      ...auditTenant,
       metadata: { created: result.count, skipped, bySource },
     });
 
@@ -133,10 +143,39 @@ export interface RunSiteDiscoveryResult extends EnqueueDiscoveredKeywordsResult 
 }
 
 /**
+ * One organisation's sites that opted into the weekly discovery cron. The cron
+ * still checks the organisation's own `discovery_cron_enabled` first.
+ */
+export async function listDiscoverySites(
+  db: PrismaClient,
+  organizationId: string,
+): Promise<string[]> {
+  const sites = await db.site.findMany({
+    where: { ...siteWhere({ organizationId }), status: 'ACTIVE', discoveryEnabled: true },
+    select: { id: true },
+    orderBy: { createdAt: 'asc' },
+  });
+  return sites.map((site) => site.id);
+}
+
+/** Organisations with at least one site opted into weekly discovery (the cron's loop). */
+export async function listDiscoveryOrganizations(db: PrismaClient): Promise<string[]> {
+  const organizations = await db.organization.findMany({
+    where: { brands: { some: { sites: { some: { status: 'ACTIVE', discoveryEnabled: true } } } } },
+    select: { id: true },
+    orderBy: { createdAt: 'asc' },
+  });
+  return organizations.map((org) => org.id);
+}
+
+/**
  * End-to-end discovery for one site: build the context (resolve topics, decrypt
  * GSC creds, get the OpenRouter key + models), run the enabled sources, and
  * enqueue the results. Used by the manual "Discover topics" action and the
- * opt-in weekly cron (which passes SYSTEM_ACTOR).
+ * opt-in weekly cron (which passes `systemActorFor(site's organisation)`).
+ *
+ * Everything is the actor's organisation's: the site must be one of its sites,
+ * and the settings, API keys and budget are its own.
  */
 export async function runSiteDiscovery(
   db: PrismaClient,
@@ -145,6 +184,11 @@ export async function runSiteDiscovery(
   options: RunSiteDiscoveryOptions = {},
 ): Promise<RunSiteDiscoveryResult> {
   authorize(actor, 'keyword.create');
+  const tenant = await assertSiteInScope(db, siteId, scopeFor(actor));
+  authorize(actor, 'keyword.create', {
+    organizationId: tenant.organizationId,
+    brandId: tenant.brandId,
+  });
   const site = await db.site.findUnique({ where: { id: siteId }, include: { styleGuide: true } });
   if (!site) {
     throw new Error('Site not found.');
@@ -152,10 +196,10 @@ export async function runSiteDiscovery(
 
   const topics = resolveSiteTopics(site.styleGuide);
   const nicheDescription = buildNicheDescription(topics, site.styleGuide);
-  const settings = await getSettings(db);
+  const settings = await getSettings(db, tenant.organizationId);
 
   // Budget guard — discovery uses paid LLM calls (relevance + web search).
-  await assertWithinBudget(db, {});
+  await assertWithinBudget(db, { organizationId: tenant.organizationId });
 
   const [serviceAccount, openRouterKey] = await Promise.all([
     getGscServiceAccount(db, actor, 'keyword.create').catch(() => undefined),
@@ -202,6 +246,8 @@ export async function runSiteDiscovery(
   for (const entry of usageEntries) {
     try {
       await recordUsage(db, {
+        organizationId: tenant.organizationId,
+        brandId: tenant.brandId,
         provider: 'openrouter',
         model: entry.model,
         purpose: entry.purpose,

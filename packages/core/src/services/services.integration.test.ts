@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
-import { getTestPrisma, truncateAll } from '../test/db';
+import { createTestUser, getTestPrisma, truncateAll } from '../test/db';
 import { AuthorizationError, type Actor } from '../auth/authorize';
 import { BudgetExceededError } from '../cost/usage';
 import {
@@ -60,12 +60,12 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await truncateAll(db);
-  const a = await db.user.create({ data: { email: 'admin@test.local', role: 'ADMIN' } });
-  const e = await db.user.create({ data: { email: 'editor@test.local', role: 'EDITOR' } });
-  const v = await db.user.create({ data: { email: 'viewer@test.local', role: 'VIEWER' } });
-  admin = { id: a.id, role: 'ADMIN' };
-  editor = { id: e.id, role: 'EDITOR' };
-  viewer = { id: v.id, role: 'VIEWER' };
+  const a = (await createTestUser(db, { email: 'admin@test.local', role: 'ADMIN' })).user;
+  const e = (await createTestUser(db, { email: 'editor@test.local', role: 'EDITOR' })).user;
+  const v = (await createTestUser(db, { email: 'viewer@test.local', role: 'VIEWER' })).user;
+  admin = { id: a.id, role: 'ADMIN', organizationId: a.organizationId };
+  editor = { id: e.id, role: 'EDITOR', organizationId: e.organizationId };
+  viewer = { id: v.id, role: 'VIEWER', organizationId: v.organizationId };
 });
 
 const siteInput = { name: 'My Blog', baseUrl: 'https://blog.example.com' };
@@ -1254,6 +1254,9 @@ describe('usage + budget (cost accounting, Spec §7.4 / §10.7)', () => {
       where: { articleId: article.id, purpose: 'draft' },
     });
     expect(usage).not.toBeNull();
+    // Spend lands on the site's organisation and brand, which the budget reads.
+    expect(usage?.organizationId).toBe(admin.organizationId);
+    expect(usage?.brandId).toBe(site.brandId);
     expect(usage?.provider).toBe('openrouter');
     expect(usage?.inputTokens).toBe(100_000);
     expect(usage?.outputTokens).toBe(20_000);
@@ -1277,6 +1280,8 @@ describe('usage + budget (cost accounting, Spec §7.4 / §10.7)', () => {
     await updateSetting(db, admin, 'monthly_budget_usd', 0.01);
     await db.usageRecord.create({
       data: {
+        // The budget is per organisation, so the spend must be this org's.
+        organizationId: admin.organizationId,
         provider: 'openrouter',
         model: 'm',
         purpose: 'draft',

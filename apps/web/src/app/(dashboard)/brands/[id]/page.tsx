@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { can, getBrand, listSites, prisma } from '@scribe/core';
+import { can, getBrand, listSites, prisma, scopeFor } from '@scribe/core';
 import { requireActor } from '@/lib/session';
 import {
   Badge,
@@ -26,10 +26,7 @@ export default async function BrandDetailPage({
   const brand = await getBrand(prisma, actor, id);
   if (!brand) notFound();
 
-  const sites = await listSites(prisma, actor, {
-    organizationId: brand.organizationId,
-    brandId: brand.id,
-  });
+  const sites = await listSites(prisma, actor, scopeFor(actor, brand.id));
   const canEdit = can(actor.role, 'brand.update');
   const canArchive = can(actor.role, 'brand.archive');
 

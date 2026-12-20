@@ -68,7 +68,12 @@ export interface ResourceScope {
 export interface Actor {
   id: string;
   role: Role;
-  organizationId?: string;
+  /**
+   * The one organisation this actor acts in. Required: every tenant query is
+   * scoped by it (`resolveScope`), and `authorize()` refuses any resource that
+   * names another organisation.
+   */
+  organizationId: string;
   brandIds?: readonly string[];
 }
 
@@ -136,11 +141,7 @@ export function authorize(actor: Actor, action: Action, resource?: ResourceScope
   if (!can(actor.role, action)) {
     throw new AuthorizationError(actor, action);
   }
-  if (
-    resource?.organizationId &&
-    actor.organizationId &&
-    actor.organizationId !== resource.organizationId
-  ) {
+  if (resource?.organizationId && actor.organizationId !== resource.organizationId) {
     throw new AuthorizationError(actor, action, 'Resource belongs to a different organization');
   }
   if (resource?.brandId && actor.brandIds && !actor.brandIds.includes(resource.brandId)) {

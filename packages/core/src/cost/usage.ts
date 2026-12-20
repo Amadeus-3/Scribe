@@ -208,20 +208,19 @@ export async function assertWithinBudget(
     articleId?: string | null;
     campaignId?: string | null;
     assetId?: string | null;
-    organizationId?: string;
-    brandId?: string;
+    /** Whose budget this is. Required: the monthly limit and spend are per organisation. */
+    organizationId: string;
     now?: Date;
-  } = {},
+  },
 ): Promise<void> {
   const settings = await getSettings(db, args.organizationId);
   const now = args.now ?? new Date();
 
   const monthlyLimit = settings.monthly_budget_usd;
   if (monthlyLimit > 0) {
-    const spent = await monthToDateSpendUsd(db, now, {
-      organizationId: args.organizationId,
-      brandId: args.brandId,
-    });
+    // The limit is the organisation's, so the spend is too: summing one brand
+    // here would let an org exceed its budget brand by brand.
+    const spent = await monthToDateSpendUsd(db, now, { organizationId: args.organizationId });
     if (spent >= monthlyLimit) {
       throw new BudgetExceededError('monthly', monthlyLimit, spent);
     }
@@ -259,7 +258,7 @@ export async function assertWithinBudget(
 export async function recordUsage(
   db: Db,
   args: {
-    organizationId?: string | null;
+    organizationId: string;
     brandId?: string | null;
     articleId?: string | null;
     campaignId?: string | null;
@@ -275,7 +274,7 @@ export async function recordUsage(
 ): Promise<void> {
   await db.usageRecord.create({
     data: {
-      ...(args.organizationId !== undefined ? { organizationId: args.organizationId } : {}),
+      organizationId: args.organizationId,
       ...(args.brandId !== undefined ? { brandId: args.brandId } : {}),
       articleId: args.articleId ?? null,
       campaignId: args.campaignId ?? null,

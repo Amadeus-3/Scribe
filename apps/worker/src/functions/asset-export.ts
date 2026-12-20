@@ -1,13 +1,14 @@
 import {
   AssetApprovedDataSchema,
   PIPELINE_EVENTS,
-  SYSTEM_ACTOR,
+  systemActorFor,
   buildAssetExportBundle,
   createMediaStorageFromEnv,
   prisma,
   verifyAssetExportGrant,
 } from '@scribe/core';
 import { inngest } from '../inngest/client';
+import { eventTenant, tenantScope } from './tenant';
 
 export const ASSET_EXPORT_CONFIG = {
   id: 'asset-export',
@@ -18,7 +19,8 @@ export const ASSET_EXPORT_CONFIG = {
 /**
  * Reacts to `asset.approved` by re-verifying the database AssetReview FK +
  * currentVersion before prebuilding the clean downloadable bundle. Never sends
- * anything to any external social network.
+ * anything to any external social network. The organisation is the asset's,
+ * read from the database; a payload naming another one stops the run.
  */
 export const assetExportFn = inngest.createFunction(
   ASSET_EXPORT_CONFIG,
@@ -26,10 +28,16 @@ export const assetExportFn = inngest.createFunction(
   async ({ event, step }) => {
     const payload = AssetApprovedDataSchema.parse(event.data);
     return step.run('prebuild-clean-export-bundle', async () => {
-      const grant = await verifyAssetExportGrant(prisma, payload.assetId, {
-        organizationId: payload.organizationId,
-        brandId: payload.brandId,
-      });
+      const tenant = await eventTenant(
+        prisma,
+        { kind: 'asset', id: payload.assetId },
+        { organizationId: payload.organizationId, brandId: payload.brandId },
+      );
+      if (!tenant) {
+        return { skipped: true, reason: 'asset_not_found' };
+      }
+      const scope = tenantScope(tenant);
+      const grant = await verifyAssetExportGrant(prisma, payload.assetId, scope);
       if (!grant || grant.reviewId !== payload.reviewId || grant.version !== payload.version) {
         return { skipped: true, reason: 'unverified_approval_grant' };
       }
@@ -38,14 +46,9 @@ export const assetExportFn = inngest.createFunction(
       const bundle = await buildAssetExportBundle(
         prisma,
         storage,
-        SYSTEM_ACTOR,
+        systemActorFor(tenant.organizationId),
         payload.assetId,
-        {
-          scope: {
-            organizationId: payload.organizationId,
-            brandId: payload.brandId,
-          },
-        },
+        { scope },
       );
 
       return {

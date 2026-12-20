@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import type { Prisma } from '@prisma/client';
 import type { Db } from '../db/types';
-import { DEFAULT_ORGANIZATION_ID, ensureDefaultOrganization } from '../tenancy/organization';
 
 /**
  * Non-secret operational config lives in the Setting table so it changes without
@@ -177,10 +176,7 @@ export type OpenRouterTextModel = Settings['openrouter']['modelCatalog'][number]
 export const DEFAULT_SETTINGS: Settings = SettingsSchema.parse({});
 
 /** Read every setting for an organization, filling defaults for any unset/absent key. */
-export async function getSettings(
-  db: Db,
-  organizationId: string = DEFAULT_ORGANIZATION_ID,
-): Promise<Settings> {
+export async function getSettings(db: Db, organizationId: string): Promise<Settings> {
   const rows = await db.setting.findMany({ where: { organizationId } });
   const raw: Record<string, unknown> = {};
   for (const row of rows) {
@@ -192,7 +188,7 @@ export async function getSettings(
 export async function getSetting<K extends SettingKey>(
   db: Db,
   key: K,
-  organizationId: string = DEFAULT_ORGANIZATION_ID,
+  organizationId: string,
 ): Promise<Settings[K]> {
   const settings = await getSettings(db, organizationId);
   return settings[key];
@@ -203,13 +199,10 @@ export async function setSetting<K extends SettingKey>(
   db: Db,
   key: K,
   value: unknown,
-  organizationId: string = DEFAULT_ORGANIZATION_ID,
+  organizationId: string,
 ): Promise<Settings[K]> {
   const parsed = SettingsSchema.shape[key].parse(value) as Settings[K];
   const jsonValue = parsed as unknown as Prisma.InputJsonValue;
-  if (organizationId === DEFAULT_ORGANIZATION_ID && 'organization' in db && db.organization) {
-    await ensureDefaultOrganization(db);
-  }
   await db.setting.upsert({
     where: { organizationId_key: { organizationId, key } },
     create: { organizationId, key, value: jsonValue },

@@ -13,14 +13,24 @@ import { PlatformCopySchema } from '../assets/specs';
 import { recordAudit } from '../audit/audit-log';
 import { authorize, type Actor } from '../auth/authorize';
 import { generateTokenSecret, hashTokenSecret } from '../auth/auth-token';
-import { SYSTEM_ACTOR, auditActorFields } from '../auth/system-actor';
+import { auditActorFields, systemActorFor } from '../auth/system-actor';
 import { fromDbDate } from '../calendar/calendar-date';
 import { UserFacingError } from '../domain/user-facing-error';
 import { getFormatProfile } from '../formats/profiles';
 import { getMediaFileBytes, type MediaFileDTO } from '../media/media-service';
 import type { MediaStorage } from '../media/storage';
 import { getArticleImageFile, type ArticleImageFile } from '../services/article-image-file';
-import { CrossTenantAccessError, assertBrandInScope, type TenantScope } from '../tenancy/scope';
+import {
+  CrossTenantAccessError,
+  articleWhere,
+  assertAssetInScope,
+  assertBrandInScope,
+  brandWhere,
+  mediaAssetWhere,
+  resolveScope,
+  type ScopeNarrowing,
+  type TenantScope,
+} from '../tenancy/scope';
 
 /**
  * Client approval links.
@@ -66,20 +76,21 @@ export async function listShareCandidates(
   db: PrismaClient,
   actor: Actor,
   brandId: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<ShareCandidate[]> {
-  const brand = await assertBrandInScope(db, brandId, scope);
-  authorize(actor, 'clientShare.manage', { organizationId: brand.organizationId, brandId });
+  const brand = await assertBrandInScope(db, brandId, resolveScope(actor, scope));
+  const tenant = { organizationId: brand.organizationId, brandId };
+  authorize(actor, 'clientShare.manage', tenant);
   const [assets, articles] = await Promise.all([
     db.mediaAsset.findMany({
-      where: { brandId, status: 'APPROVED', postedAt: null },
+      where: { ...mediaAssetWhere(tenant), status: 'APPROVED', postedAt: null },
       select: { id: true, title: true, kind: true, scheduledOn: true },
       orderBy: { createdAt: 'desc' },
       take: 100,
     }),
     db.article.findMany({
       where: {
-        site: { brandId },
+        ...articleWhere(tenant),
         status: { in: ['PENDING_REVIEW', 'APPROVED', 'PUBLISH_FAILED'] },
       },
       select: { id: true, title: true, keyword: { select: { term: true, scheduledOn: true } } },
@@ -130,13 +141,13 @@ export async function createClientShare(
   db: PrismaClient,
   actor: Actor,
   rawInput: unknown,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
   now: Date = new Date(),
 ): Promise<{ id: string; token: string }> {
   const input = CreateClientShareInputSchema.parse(rawInput);
   const assetIds = [...new Set(input.assetIds)];
   const articleIds = [...new Set(input.articleIds)];
-  const brand = await assertBrandInScope(db, input.brandId, scope);
+  const brand = await assertBrandInScope(db, input.brandId, resolveScope(actor, scope));
   const tenant = { organizationId: brand.organizationId, brandId: brand.id };
   authorize(actor, 'clientShare.manage', tenant);
 
@@ -144,12 +155,16 @@ export async function createClientShare(
   // another client's work.
   const [assets, articles] = await Promise.all([
     db.mediaAsset.count({
-      where: { id: { in: assetIds }, brandId: brand.id, status: { in: [...VISIBLE_ASSET] } },
+      where: {
+        id: { in: assetIds },
+        ...mediaAssetWhere(tenant),
+        status: { in: [...VISIBLE_ASSET] },
+      },
     }),
     db.article.count({
       where: {
         id: { in: articleIds },
-        site: { brandId: brand.id },
+        ...articleWhere(tenant),
         status: { in: [...VISIBLE_ARTICLE] },
       },
     }),
@@ -197,10 +212,11 @@ function daysFrom(now: Date, days: number): Date {
   return new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
 }
 
+/** A link of another organisation (or brand, when narrowed) is reported as missing. */
 async function assertShareInScope(
   db: PrismaClient,
   shareId: string,
-  scope?: TenantScope,
+  scope: TenantScope,
 ): Promise<{ id: string; brandId: string; organizationId: string }> {
   const share = await db.clientShare.findUnique({
     where: { id: shareId },
@@ -208,8 +224,8 @@ async function assertShareInScope(
   });
   if (
     !share ||
-    (scope?.brandId && share.brandId !== scope.brandId) ||
-    (scope?.organizationId && share.brand.organizationId !== scope.organizationId)
+    share.brand.organizationId !== scope.organizationId ||
+    (scope.brandId && share.brandId !== scope.brandId)
   ) {
     throw new CrossTenantAccessError('Link not found.');
   }
@@ -224,10 +240,10 @@ export async function replaceClientShareToken(
   db: PrismaClient,
   actor: Actor,
   shareId: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
   now: Date = new Date(),
 ): Promise<{ token: string }> {
-  const { id, ...tenant } = await assertShareInScope(db, shareId, scope);
+  const { id, ...tenant } = await assertShareInScope(db, shareId, resolveScope(actor, scope));
   authorize(actor, 'clientShare.manage', tenant);
   const token = generateTokenSecret();
   await db.$transaction(async (tx) => {
@@ -250,9 +266,9 @@ export async function revokeClientShare(
   db: PrismaClient,
   actor: Actor,
   shareId: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<void> {
-  const { id, ...tenant } = await assertShareInScope(db, shareId, scope);
+  const { id, ...tenant } = await assertShareInScope(db, shareId, resolveScope(actor, scope));
   authorize(actor, 'clientShare.manage', tenant);
   await db.$transaction(async (tx) => {
     await tx.clientShare.update({ where: { id }, data: { revokedAt: new Date() } });
@@ -366,15 +382,13 @@ export interface ClientShareDTO {
 export async function listClientShares(
   db: PrismaClient,
   actor: Actor,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
   now: Date = new Date(),
 ): Promise<ClientShareDTO[]> {
-  authorize(actor, 'clientShare.read', scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'clientShare.read', s);
   const shares = await db.clientShare.findMany({
-    where: {
-      ...(scope?.brandId ? { brandId: scope.brandId } : {}),
-      ...(scope?.organizationId ? { brand: { organizationId: scope.organizationId } } : {}),
-    },
+    where: { brand: brandWhere(s) },
     include: { brand: { select: { name: true } }, items: { include: ITEM_INCLUDE } },
     orderBy: { createdAt: 'desc' },
     take: 50,
@@ -418,16 +432,14 @@ export async function loadClientAnswers(
   db: PrismaClient,
   actor: Actor,
   filter: { assetIds?: string[]; articleIds?: string[] } | 'all',
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<Map<string, PieceAnswer>> {
-  authorize(actor, 'clientShare.read', scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'clientShare.read', s);
   const items = await db.clientShareItem.findMany({
     where: {
       feedback: { some: {} },
-      share: {
-        ...(scope?.brandId ? { brandId: scope.brandId } : {}),
-        ...(scope?.organizationId ? { brand: { organizationId: scope.organizationId } } : {}),
-      },
+      share: { brand: brandWhere(s) },
       ...(filter === 'all'
         ? {}
         : {
@@ -461,9 +473,10 @@ export async function loadClientAnswers(
 export async function listOpenClientRequests(
   db: PrismaClient,
   actor: Actor,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<PieceAnswer[]> {
-  const answers = [...(await loadClientAnswers(db, actor, 'all', scope)).values()];
+  const s = resolveScope(actor, scope);
+  const answers = [...(await loadClientAnswers(db, actor, 'all', s)).values()];
   const requests = answers.filter((answer) => answer.decision === 'CHANGES_REQUESTED');
   if (requests.length === 0) return [];
 
@@ -473,11 +486,15 @@ export async function listOpenClientRequests(
   // request stops being open.
   const [assets, articles] = await Promise.all([
     db.mediaAsset.findMany({
-      where: { id: { in: idsOf('asset') }, status: { in: [...VISIBLE_ASSET] } },
+      where: {
+        id: { in: idsOf('asset') },
+        ...mediaAssetWhere(s),
+        status: { in: [...VISIBLE_ASSET] },
+      },
       select: { id: true },
     }),
     db.article.findMany({
-      where: { id: { in: idsOf('article') }, status: 'PENDING_REVIEW' },
+      where: { id: { in: idsOf('article') }, ...articleWhere(s), status: 'PENDING_REVIEW' },
       select: { id: true },
     }),
   ]);
@@ -495,19 +512,24 @@ export async function applyClientRequest(
   db: PrismaClient,
   actor: Actor,
   assetId: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<Awaited<ReturnType<typeof requeueAsset>>> {
-  const answers = await loadClientAnswers(db, actor, { assetIds: [assetId] }, scope);
+  const s = resolveScope(actor, scope);
+  // Checked first, so another organisation's asset is a plain 404 rather than
+  // an answer about whether its client asked for changes.
+  const scoped = await assertAssetInScope(db, assetId, s);
+  const tenant = { organizationId: scoped.organizationId, brandId: scoped.brandId };
+  const answers = await loadClientAnswers(db, actor, { assetIds: [assetId] }, s);
   const answer = answers.get(`asset:${assetId}`);
   if (answer?.decision !== 'CHANGES_REQUESTED') {
     throw new UserFacingError('The client has no open change request for this version.');
   }
   const asset = await db.mediaAsset.findUniqueOrThrow({ where: { id: assetId } });
-  authorize(actor, 'asset.requestChanges', { brandId: asset.brandId });
+  authorize(actor, 'asset.requestChanges', tenant);
   if (asset.status === 'APPROVED') {
     await transitionAsset(db, asset, 'PENDING_REVIEW', actor, {
       action: 'asset.reopenedForClient',
-      ...(scope?.organizationId ? { organizationId: scope.organizationId } : {}),
+      organizationId: tenant.organizationId,
     });
   }
   await requestAssetChanges(
@@ -515,9 +537,9 @@ export async function applyClientRequest(
     actor,
     assetId,
     `${answer.clientName} (client): ${answer.comment ?? 'Please change this.'}`,
-    scope,
+    s,
   );
-  return requeueAsset(db, actor, assetId, scope);
+  return requeueAsset(db, actor, assetId, s);
 }
 
 // ── For the client ──────────────────────────────────────────────────────────
@@ -674,9 +696,10 @@ export async function getClientShareMedia(
     (output) => output.version === item.asset?.currentVersion,
   );
   if (!current) return null;
-  // The link has been checked above; the system actor only does the reading.
-  return getMediaFileBytes(db, storage, SYSTEM_ACTOR, mediaFileId, {
-    organizationId: share.brand.organizationId,
+  // The link has been checked above; the system actor only does the reading,
+  // inside the link's own organisation and brand (taken from the share row,
+  // never from the request).
+  return getMediaFileBytes(db, storage, systemActorFor(share.brand.organizationId), mediaFileId, {
     brandId: share.brand.id,
   });
 }
@@ -698,7 +721,11 @@ export async function getClientShareArticleImage(
     },
     select: { id: true },
   });
-  return item ? getArticleImageFile(db, SYSTEM_ACTOR, articleId) : null;
+  // The item check above ties the article to this link; the reader acts in the
+  // link's own organisation.
+  return item
+    ? getArticleImageFile(db, systemActorFor(share.brand.organizationId), articleId)
+    : null;
 }
 
 export const ClientFeedbackInputSchema = z

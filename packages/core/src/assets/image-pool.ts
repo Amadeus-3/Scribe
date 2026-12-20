@@ -4,7 +4,7 @@ import type { Actor } from '../auth/authorize';
 import type { BrandKitSnapshot } from '../brand/schemas';
 import type { MediaStorage } from '../media/storage';
 import { uploadMediaFile, type MediaFileDTO } from '../media/media-service';
-import type { TenantScope } from '../tenancy/scope';
+import type { ScopeNarrowing } from '../tenancy/scope';
 
 const FIXED_NEGATIVE_INSTRUCTIONS =
   'no text, no letters, no words, no typography, no logos, no watermarks, clean photography or illustration only';
@@ -64,7 +64,7 @@ export async function generateCampaignImagePool(
     brandKit: BrandKitSnapshot;
     concepts: string[];
     generateImage: ImageGeneratorFn;
-    scope?: TenantScope;
+    scope?: ScopeNarrowing;
   },
 ): Promise<CampaignImagePoolEntry[]> {
   const pool: CampaignImagePoolEntry[] = [];

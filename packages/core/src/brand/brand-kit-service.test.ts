@@ -1,11 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { AuthorizationError, type Actor } from '../auth/authorize';
-import { applyBrandKitSuggestion, saveBrandKit } from './brand-kit-service';
+import { CrossTenantAccessError } from '../tenancy/scope';
+import {
+  applyBrandKitSuggestion,
+  dismissBrandKitSuggestion,
+  getBrandKit,
+  saveBrandKit,
+} from './brand-kit-service';
 import { defaultBrandKitSnapshot } from './schemas';
 
-const admin: Actor = { id: 'u_admin', role: 'ADMIN' };
-const editor: Actor = { id: 'u_editor', role: 'EDITOR' };
+const admin: Actor = { id: 'u_admin', role: 'ADMIN', organizationId: 'org_default' };
+const editor: Actor = { id: 'u_editor', role: 'EDITOR', organizationId: 'org_default' };
 
 describe('brand-kit-service', () => {
   it('denies EDITOR from updating BrandKit', async () => {
@@ -99,7 +105,7 @@ describe('brand-kit-service', () => {
       brand: { findUnique: vi.fn().mockResolvedValue({ id: 'brand_1', organizationId: 'org_default' }) },
       brandKit: { findUnique: vi.fn().mockResolvedValue(null) },
       brandKitSuggestion: {
-        findUnique: vi.fn().mockResolvedValue({
+        findFirst: vi.fn().mockResolvedValue({
           id: 'sug_1',
           brandId: 'brand_1',
           status: 'pending',
@@ -130,5 +136,48 @@ describe('brand-kit-service', () => {
         entityId: 'sug_1',
       }),
     });
+  });
+
+  it('hides another organisation’s brand kit and suggestions like missing ones', async () => {
+    const foreignBrand = { id: 'brand_other', organizationId: 'org_other' };
+    const suggestionUpdate = vi.fn();
+    const kitUpsert = vi.fn();
+    const tx = {
+      brand: { findUnique: vi.fn().mockResolvedValue(foreignBrand) },
+      brandKit: { findUnique: vi.fn().mockResolvedValue(null), upsert: kitUpsert },
+    };
+    const db = {
+      brand: { findUnique: vi.fn().mockResolvedValue(foreignBrand) },
+      brandKit: { findUnique: vi.fn().mockResolvedValue(null) },
+      brandKitSuggestion: {
+        // The lookup is filtered by the actor's organisation, as Prisma would.
+        findFirst: vi.fn(
+          async ({ where }: { where: { brand: { organizationId: string } } }) =>
+            where.brand.organizationId === 'org_other'
+              ? { id: 'sug_other', brandId: 'brand_other', status: 'pending', payload: {} }
+              : null,
+        ),
+        update: suggestionUpdate,
+      },
+      $transaction: vi.fn(async (cb: (t: typeof tx) => Promise<unknown>) => cb(tx)),
+    } as unknown as PrismaClient;
+
+    await expect(getBrandKit(db, admin, 'brand_other')).rejects.toBeInstanceOf(
+      CrossTenantAccessError,
+    );
+    await expect(
+      saveBrandKit(db, admin, 'brand_other', { paletteColors: ['#2563eb'] }),
+    ).rejects.toBeInstanceOf(CrossTenantAccessError);
+    await expect(applyBrandKitSuggestion(db, admin, 'sug_other')).rejects.toBeInstanceOf(
+      CrossTenantAccessError,
+    );
+    await expect(dismissBrandKitSuggestion(db, admin, 'sug_other')).rejects.toBeInstanceOf(
+      CrossTenantAccessError,
+    );
+    await expect(
+      getBrandKit(db, admin, 'brand_other', { organizationId: 'org_other' }),
+    ).rejects.toBeInstanceOf(CrossTenantAccessError);
+    expect(kitUpsert).not.toHaveBeenCalled();
+    expect(suggestionUpdate).not.toHaveBeenCalled();
   });
 });

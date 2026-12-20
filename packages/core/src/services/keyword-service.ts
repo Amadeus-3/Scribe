@@ -10,19 +10,19 @@ import {
 import {
   assertKeywordInScope,
   assertSiteInScope,
-  type TenantScope,
+  resolveScope,
+  type ScopeNarrowing,
 } from '../tenancy/scope';
 
 export async function listKeywords(
   db: PrismaClient,
   actor: Actor,
   siteId: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<Keyword[]> {
-  authorize(actor, 'keyword.read', scope);
-  if (scope) {
-    await assertSiteInScope(db, siteId, scope);
-  }
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'keyword.read', s);
+  await assertSiteInScope(db, siteId, s);
   return db.keyword.findMany({ where: { siteId }, orderBy: { sourcedAt: 'desc' } });
 }
 
@@ -31,18 +31,17 @@ export async function addKeywords(
   db: PrismaClient,
   actor: Actor,
   input: unknown,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<number> {
-  authorize(actor, 'keyword.create', scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'keyword.create', s);
   const { siteId, terms } = KeywordSeedInputSchema.parse(input);
   return db.$transaction(async (tx) => {
-    const scoped = scope ? await assertSiteInScope(tx, siteId, scope) : null;
-    if (scoped) {
-      authorize(actor, 'keyword.create', {
-        organizationId: scoped.organizationId,
-        brandId: scoped.brandId,
-      });
-    }
+    const scoped = await assertSiteInScope(tx, siteId, s);
+    authorize(actor, 'keyword.create', {
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
+    });
     const result = await tx.keyword.createMany({
       data: terms.map((term) => ({ siteId, term })),
       skipDuplicates: true,
@@ -53,7 +52,8 @@ export async function addKeywords(
       action: 'keywords.added',
       entityType: 'Site',
       entityId: siteId,
-      ...(scoped ? { organizationId: scoped.organizationId, brandId: scoped.brandId } : {}),
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
       metadata: { requested: terms.length, created: result.count },
     });
     return result.count;
@@ -64,17 +64,16 @@ export async function deleteKeyword(
   db: PrismaClient,
   actor: Actor,
   id: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<void> {
-  authorize(actor, 'keyword.delete', scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'keyword.delete', s);
   await db.$transaction(async (tx) => {
-    const scoped = scope ? await assertKeywordInScope(tx, id, scope) : null;
-    if (scoped) {
-      authorize(actor, 'keyword.delete', {
-        organizationId: scoped.organizationId,
-        brandId: scoped.brandId,
-      });
-    }
+    const scoped = await assertKeywordInScope(tx, id, s);
+    authorize(actor, 'keyword.delete', {
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
+    });
     const keyword = await tx.keyword.delete({ where: { id } });
     await recordAudit(tx, {
       actorId: actor.id,
@@ -82,7 +81,8 @@ export async function deleteKeyword(
       action: 'keyword.deleted',
       entityType: 'Keyword',
       entityId: id,
-      ...(scoped ? { organizationId: scoped.organizationId, brandId: scoped.brandId } : {}),
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
       metadata: { term: keyword.term, siteId: keyword.siteId },
     });
   });
@@ -97,9 +97,10 @@ export async function importKeywords(
   db: PrismaClient,
   actor: Actor,
   input: unknown,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<number> {
-  authorize(actor, 'keyword.create', scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'keyword.create', s);
   const { siteId, keywords } = KeywordImportInputSchema.parse(input);
   const seen = new Set<string>();
   const unique = keywords.filter((keyword) => {
@@ -110,13 +111,11 @@ export async function importKeywords(
   });
 
   return db.$transaction(async (tx) => {
-    const scoped = scope ? await assertSiteInScope(tx, siteId, scope) : null;
-    if (scoped) {
-      authorize(actor, 'keyword.create', {
-        organizationId: scoped.organizationId,
-        brandId: scoped.brandId,
-      });
-    }
+    const scoped = await assertSiteInScope(tx, siteId, s);
+    authorize(actor, 'keyword.create', {
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
+    });
     const site = await tx.site.findUnique({ where: { id: siteId }, select: { id: true } });
     if (!site) throw new Error('Site not found.');
     const result = await tx.keyword.createMany({
@@ -128,7 +127,8 @@ export async function importKeywords(
       action: 'keywords.added',
       entityType: 'Site',
       entityId: siteId,
-      ...(scoped ? { organizationId: scoped.organizationId, brandId: scoped.brandId } : {}),
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
       metadata: { requested: keywords.length, created: result.count, withMetadata: true },
     });
     return result.count;
@@ -145,19 +145,19 @@ export async function updateKeyword(
   actor: Actor,
   id: string,
   rawInput: unknown,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<Keyword> {
-  authorize(actor, 'keyword.update', scope);
-  const input = KeywordUpdateInputSchema.parse(rawInput);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'keyword.update', s);
 
   return db.$transaction(async (tx) => {
-    const scoped = scope ? await assertKeywordInScope(tx, id, scope) : null;
-    if (scoped) {
-      authorize(actor, 'keyword.update', {
-        organizationId: scoped.organizationId,
-        brandId: scoped.brandId,
-      });
-    }
+    const scoped = await assertKeywordInScope(tx, id, s);
+    authorize(actor, 'keyword.update', {
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
+    });
+    // After the scope check: a foreign id gets the 404 whatever the input.
+    const input = KeywordUpdateInputSchema.parse(rawInput);
     const current = await tx.keyword.findUnique({
       where: { id },
       include: { article: { select: { id: true } } },
@@ -170,7 +170,9 @@ export async function updateKeyword(
         );
       }
       if (current.status === 'DONE') {
-        throw new Error('DONE keywords are managed by the pipeline and cannot be re-queued or skipped.');
+        throw new Error(
+          'DONE keywords are managed by the pipeline and cannot be re-queued or skipped.',
+        );
       }
     }
 
@@ -189,7 +191,8 @@ export async function updateKeyword(
       action: 'keyword.updated',
       entityType: 'Keyword',
       entityId: id,
-      ...(scoped ? { organizationId: scoped.organizationId, brandId: scoped.brandId } : {}),
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
       metadata: {
         siteId: current.siteId,
         term: current.term,

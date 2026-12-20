@@ -1,8 +1,8 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Actor } from '../auth/authorize';
-import { SYSTEM_ACTOR } from '../auth/system-actor';
+import { systemActorFor } from '../auth/system-actor';
 import { approveAsset, updateAssetSpec } from '../assets/asset-service';
-import { createTestBrand, getTestPrisma, truncateAll } from '../test/db';
+import { createTestBrand, createTestUser, getTestPrisma, truncateAll } from '../test/db';
 import { CrossTenantAccessError } from '../tenancy/scope';
 import {
   claimNextKeyword,
@@ -19,6 +19,8 @@ import {
 } from './calendar-service';
 
 const db = getTestPrisma();
+const ORG = 'org_default';
+const SYSTEM_ACTOR = systemActorFor(ORG);
 const JANUARY = { from: '2027-01-01', to: '2027-01-31' };
 
 let admin: Actor;
@@ -54,12 +56,13 @@ beforeEach(async () => {
   siteId = site.id;
   const [a, e, v] = await Promise.all(
     (['ADMIN', 'EDITOR', 'VIEWER'] as const).map((role) =>
-      db.user.create({ data: { email: `${role.toLowerCase()}@example.com`, role } }),
+      createTestUser(db, { email: `${role.toLowerCase()}@example.com`, role }),
     ),
   );
-  admin = { id: a!.id, role: 'ADMIN' };
-  editor = { id: e!.id, role: 'EDITOR' };
-  viewer = { id: v!.id, role: 'VIEWER' };
+  if (!a || !e || !v) throw new Error('test users were not created');
+  admin = a.actor;
+  editor = e.actor;
+  viewer = v.actor;
 });
 
 afterAll(async () => {
@@ -146,6 +149,46 @@ describe('moving', () => {
       CrossTenantAccessError,
     );
   });
+
+  it("never shows or touches another organisation's work", async () => {
+    const { actor: outsider } = await createTestUser(db, {
+      email: 'owner@other-agency.test',
+      role: 'ADMIN',
+      organizationId: 'org_other',
+    });
+    const asset = await planEntry(db, admin, post());
+    const keyword = await planEntry(db, admin, article());
+    await db.styleGuide.create({ data: { siteId, systemPrompt: 'Write well.' } });
+
+    const calendar = await listCalendar(db, outsider, JANUARY);
+    expect([...calendar.entries, ...calendar.unscheduled]).toEqual([]);
+    // Planning onto another organisation's brand or site is refused.
+    await expect(planEntry(db, outsider, post())).rejects.toThrow(CrossTenantAccessError);
+    await expect(planEntry(db, outsider, article())).rejects.toThrow(CrossTenantAccessError);
+    for (const ref of [asset, keyword]) {
+      await expect(moveEntry(db, outsider, ref, '2027-01-02')).rejects.toThrow(
+        CrossTenantAccessError,
+      );
+      await expect(startEntry(db, outsider, ref)).rejects.toThrow(CrossTenantAccessError);
+      await expect(removeIdea(db, outsider, ref)).rejects.toThrow(CrossTenantAccessError);
+    }
+    await expect(setAssetPosted(db, outsider, asset.id, true)).rejects.toThrow(
+      CrossTenantAccessError,
+    );
+    // A narrowing that names the owner's organisation is refused, not obeyed.
+    await expect(listCalendar(db, outsider, JANUARY, { organizationId: ORG })).rejects.toThrow(
+      CrossTenantAccessError,
+    );
+
+    const after = await listCalendar(db, admin, JANUARY);
+    expect(after.entries.map((entry) => [entry.id, entry.stage, entry.date])).toEqual([
+      [keyword.id, 'idea', '2027-01-20'],
+      [asset.id, 'idea', '2027-01-12'],
+    ]);
+    expect(await db.mediaAsset.count({ where: { brand: { organizationId: 'org_other' } } })).toBe(
+      0,
+    );
+  });
 });
 
 describe('starting', () => {
@@ -169,7 +212,7 @@ describe('starting', () => {
       keyword: { id: ref.id, term: 'how to store bikes' },
     });
     await expect(startEntry(db, admin, ref)).rejects.toThrow(/already being written/);
-    expect(await claimNextKeyword(db, siteId)).toBeNull();
+    expect(await claimNextKeyword(db, siteId, ORG)).toBeNull();
   });
 });
 
@@ -178,7 +221,7 @@ describe('failing', () => {
     await db.styleGuide.create({ data: { siteId, systemPrompt: 'Write well.' } });
     const ref = await planEntry(db, admin, article());
     await startEntry(db, admin, ref);
-    await releaseKeyword(db, ref.id, 'SKIPPED');
+    await releaseKeyword(db, ref.id, 'SKIPPED', ORG);
     await recordKeywordSkipped(db, SYSTEM_ACTOR, ref.id, 'first reason');
     await recordKeywordSkipped(db, SYSTEM_ACTOR, ref.id, 'latest reason');
 

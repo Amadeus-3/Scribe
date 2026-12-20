@@ -42,7 +42,7 @@ describe('createScribeMcpServer (unit)', () => {
     const fakeDb = {} as PrismaClient;
     const server = createScribeMcpServer(
       fakeDb,
-      { id: 'u-admin', role: 'ADMIN' },
+      { id: 'u-admin', role: 'ADMIN', organizationId: 'org_default' },
       { appBaseUrl: 'http://localhost:4000' },
     );
     const client = new Client({ name: 'test-client', version: '1.0.0' });

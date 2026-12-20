@@ -108,12 +108,9 @@ export default async function DashboardHome() {
       },
     }),
     monthToDateSpendUsd(prisma, new Date(), scope),
-    getSettings(prisma, scope?.organizationId),
+    getSettings(prisma, actor.organizationId),
     prisma.providerCredential.count({
-      where: {
-        ...(scope?.organizationId ? { organizationId: scope.organizationId } : {}),
-        provider: 'openrouter',
-      },
+      where: { organizationId: actor.organizationId, provider: 'openrouter' },
     }),
   ]);
 
@@ -185,7 +182,7 @@ export default async function DashboardHome() {
                 </p>
               </div>
             </Card>
-            <AutopilotPanel canRun={canRunAutopilot} organizationId={scope?.organizationId} />
+            <AutopilotPanel canRun={canRunAutopilot} actor={actor} />
           </div>
         </div>
       </div>
@@ -358,7 +355,7 @@ export default async function DashboardHome() {
         </Card>
 
         <div className="min-w-0 flex-[1_1_280px]">
-          <AutopilotPanel canRun={canRunAutopilot} organizationId={scope?.organizationId} />
+          <AutopilotPanel canRun={canRunAutopilot} actor={actor} />
         </div>
       </div>
     </div>

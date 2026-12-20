@@ -1,4 +1,5 @@
-import { PrismaClient, type Brand } from '@prisma/client';
+import { PrismaClient, type Brand, type Prisma, type Role, type User } from '@prisma/client';
+import type { Actor } from '../auth/authorize';
 
 /**
  * Integration tests run against a dedicated `<db>_test` database derived from
@@ -77,6 +78,40 @@ export async function truncateAll(db: PrismaClient): Promise<void> {
   await db.$executeRawUnsafe(`TRUNCATE TABLE ${list} RESTART IDENTITY CASCADE`);
 }
 
+/** Creates the organisation if it is missing (default: the self-hosted `org_default`). */
+export async function ensureTestOrganization(
+  db: PrismaClient,
+  organizationId = 'org_default',
+): Promise<string> {
+  await db.organization.upsert({
+    where: { id: organizationId },
+    create: {
+      id: organizationId,
+      name: organizationId === 'org_default' ? 'Default Organization' : organizationId,
+      slug: organizationId === 'org_default' ? 'default' : organizationId,
+    },
+    update: {},
+  });
+  return organizationId;
+}
+
+/**
+ * A user inside an organisation, and the Actor that represents them. Every user
+ * belongs to exactly one organisation, so tests create users through this.
+ */
+export async function createTestUser(
+  db: PrismaClient,
+  input: { email: string; role?: Role; organizationId?: string } & Omit<
+    Prisma.UserUncheckedCreateInput,
+    'email' | 'role' | 'organizationId'
+  >,
+): Promise<{ user: User; actor: Actor }> {
+  const { organizationId: orgInput, role = 'VIEWER', ...rest } = input;
+  const organizationId = await ensureTestOrganization(db, orgInput);
+  const user = await db.user.create({ data: { ...rest, role, organizationId } });
+  return { user, actor: { id: user.id, role: user.role, organizationId } };
+}
+
 export async function createTestBrand(
   db: PrismaClient,
   overrides: {
@@ -87,16 +122,7 @@ export async function createTestBrand(
     organizationId?: string;
   } = {},
 ): Promise<Brand> {
-  const organizationId = overrides.organizationId ?? 'org_default';
-  await db.organization.upsert({
-    where: { id: organizationId },
-    create: {
-      id: organizationId,
-      name: 'Default Organization',
-      slug: organizationId === 'org_default' ? 'default' : organizationId,
-    },
-    update: {},
-  });
+  const organizationId = await ensureTestOrganization(db, overrides.organizationId);
   const suffix = Math.random().toString(36).slice(2, 8);
   return db.brand.create({
     data: {

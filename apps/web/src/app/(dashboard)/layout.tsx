@@ -35,7 +35,7 @@ export default async function DashboardLayout({ children }: { children: ReactNod
     prisma.mediaAsset.count({
       where: { ...assetFilter, status: { in: ['PENDING_REVIEW', 'CHANGES_REQUESTED'] } },
     }),
-    getSettings(prisma, scope?.organizationId),
+    getSettings(prisma, actor.organizationId),
     listOpenClientRequests(prisma, actor, scope),
   ]);
 

@@ -16,18 +16,27 @@ export interface SystemActor extends Actor {
   readonly __system: true;
 }
 
-export const SYSTEM_ACTOR: SystemActor = { id: 'system', role: 'ADMIN', __system: true };
+export const SYSTEM_ACTOR_ID = 'system';
+
+/**
+ * The system actor for work done on behalf of one organisation. Crons and
+ * event handlers resolve the organisation from the entity they process (site →
+ * brand → organizationId), never from an event payload, then act through this.
+ */
+export function systemActorFor(organizationId: string): SystemActor {
+  return { id: SYSTEM_ACTOR_ID, role: 'ADMIN', organizationId, __system: true };
+}
 
 /**
  * An Actor that is provably not the system sentinel. Parameters typed with this
- * reject `SYSTEM_ACTOR` at compile time — a deterrent, not the control. The
+ * reject `systemActorFor(...)` at compile time — a deterrent, not the control. The
  * runtime guard is still required, because a plain `Actor` value carrying
  * `id: 'system'` satisfies this type.
  */
 export type HumanClaimActor = Actor & { readonly __system?: never };
 
 export function isSystemActor(actor: Actor): boolean {
-  return actor.id === SYSTEM_ACTOR.id;
+  return actor.id === SYSTEM_ACTOR_ID;
 }
 
 /**

@@ -7,6 +7,7 @@ import {
   listAutopilotSitesBlockedOnStyleGuide,
   loadSiteThroughput,
   rollingWindowStart,
+  type Actor,
   type PacingDecision,
 } from '@scribe/core';
 import { Card, Badge, buttonClass } from '@/components/ui';
@@ -37,21 +38,18 @@ function formatShortWhen(date: Date | null): string {
   return date.toISOString().slice(11, 16) + ' UTC';
 }
 
-export async function AutopilotPanel({
-  canRun,
-  organizationId,
-}: {
-  canRun: boolean;
-  organizationId?: string;
-}) {
-  const settings = await getSettings(prisma, organizationId);
-  const [sites, blocked] = await Promise.all([
-    listAutopilotSites(prisma),
-    listAutopilotSitesBlockedOnStyleGuide(prisma),
+export async function AutopilotPanel({ canRun, actor }: { canRun: boolean; actor: Actor }) {
+  // Settings, sites and pacing are all the signed-in organisation's own.
+  const { organizationId } = actor;
+  const [settings, sites, blocked] = await Promise.all([
+    getSettings(prisma, organizationId),
+    listAutopilotSites(prisma, organizationId),
+    listAutopilotSitesBlockedOnStyleGuide(prisma, organizationId),
   ]);
 
   const throughput = await loadSiteThroughput(
     prisma,
+    organizationId,
     sites.map((site) => site.id),
     rollingWindowStart(new Date()),
   );

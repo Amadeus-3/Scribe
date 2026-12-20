@@ -1,6 +1,6 @@
 import type { PrismaClient, Role } from '@prisma/client';
 import { authorize, type Actor } from './authorize';
-import { SYSTEM_ACTOR } from './system-actor';
+import { SYSTEM_ACTOR_ID } from './system-actor';
 import { recordAudit } from '../audit/audit-log';
 import type { Db } from '../db/types';
 
@@ -11,9 +11,9 @@ import type { Db } from '../db/types';
  *    an authenticated HUMAN Admin/Editor. Verify the actor at the publish step,
  *    not just the UI. No LLM/cron/scraper/web content may trigger a publish."
  *
- * Why `authorize()` alone cannot satisfy that: SYSTEM_ACTOR carries role ADMIN
+ * Why `authorize()` alone cannot satisfy that: the system actor carries role ADMIN
  * so it can do its legitimate pipeline work, which means
- * `authorize(SYSTEM_ACTOR, 'article.publish')` returns cleanly. Role is not
+ * `authorize(systemActorFor(org), 'article.publish')` returns cleanly. Role is not
  * humanity. This module supplies the missing check and is the single door both
  * the synchronous server action and the event-driven worker pass through.
  *
@@ -28,7 +28,7 @@ import type { Db } from '../db/types';
 
 /** Ids that can never denote a human, checked before any DB lookup. */
 export const RESERVED_ACTOR_IDS: ReadonlySet<string> = new Set([
-  SYSTEM_ACTOR.id,
+  SYSTEM_ACTOR_ID,
   'cron',
   'worker',
   'scheduler',
@@ -61,6 +61,7 @@ export type HumanActorDenialReason =
   | 'actor_disabled'
   | 'role_not_permitted'
   | 'role_claim_mismatch'
+  | 'org_mismatch'
   | 'missing_review_proof'
   | 'review_not_found'
   | 'review_not_approval'
@@ -115,7 +116,7 @@ export function isPublishGrant(value: unknown): value is PublishGrant {
  *
  * `role` is optional because the guard reads the authoritative role from the
  * database anyway — the event path only carries an id. The `__system?: never`
- * brand still makes `SYSTEM_ACTOR` a compile error at any call site that takes
+ * brand still makes a system actor a compile error at any call site that takes
  * this type.
  */
 export type PublishActorClaim = { id: string; role?: Role } & { readonly __system?: never };
@@ -173,14 +174,14 @@ export async function assertHumanPublishActor(
   if (claimedId === undefined || claimedId === null) {
     return deny(db, input, 'missing_actor_id');
   }
-  // The line that stops today's SYSTEM_ACTOR, before any query runs.
+  // The line that stops the system actor, before any query runs.
   if (RESERVED_ACTOR_IDS.has(claimedId)) {
     return deny(db, input, 'reserved_actor_id');
   }
 
   const user = await db.user.findUnique({
     where: { id: claimedId },
-    select: { id: true, role: true, status: true },
+    select: { id: true, role: true, status: true, organizationId: true },
   });
   // The real backstop: rename the sentinel out of RESERVED_ACTOR_IDS and there
   // is still no User row for it, so it still cannot publish.
@@ -199,8 +200,22 @@ export async function assertHumanPublishActor(
 
   // Call the single authorization helper rather than reimplementing a role
   // matrix (Spec §10.1.4). The checks above exist precisely because this line
-  // alone passes for SYSTEM_ACTOR.
-  authorize({ id: user.id, role: user.role }, 'article.publish');
+  // alone passes for the system actor.
+  authorize(
+    { id: user.id, role: user.role, organizationId: user.organizationId },
+    'article.publish',
+  );
+
+  // A real admin of another organisation is still not this article's
+  // publisher. The article's organisation is read from the database, not from
+  // the caller.
+  const article = await db.article.findUnique({
+    where: { id: input.articleId },
+    select: { site: { select: { brand: { select: { organizationId: true } } } } },
+  });
+  if (!article || article.site.brand.organizationId !== user.organizationId) {
+    return deny(db, input, 'org_mismatch');
+  }
 
   // Auth.js uses a JWT session strategy and only re-reads the role at sign-in,
   // so a demoted user's session keeps asserting its old role until they log in
@@ -233,7 +248,7 @@ export async function assertHumanPublishActor(
 
   return {
     [GRANT_BRAND]: true,
-    actor: { id: user.id, role: user.role },
+    actor: { id: user.id, role: user.role, organizationId: user.organizationId },
     articleId: input.articleId,
     reviewId,
     origin: input.origin,

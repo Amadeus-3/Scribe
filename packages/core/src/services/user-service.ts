@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { authorize, type Actor } from '../auth/authorize';
 import { recordAudit } from '../audit/audit-log';
 import type { Db } from '../db/types';
+import { CrossTenantAccessError } from '../tenancy/scope';
 import { createAuthToken, type IssuedCode } from './auth-service';
 
 /**
@@ -47,6 +48,7 @@ export interface TeamMember {
 export async function listTeam(db: PrismaClient, actor: Actor): Promise<TeamMember[]> {
   authorize(actor, 'user.manage');
   const users = await db.user.findMany({
+    where: { organizationId: actor.organizationId },
     orderBy: [{ createdAt: 'asc' }],
     select: {
       id: true,
@@ -79,12 +81,19 @@ export async function inviteUser(
   authorize(actor, 'user.manage');
   const { email, role } = InviteUserSchema.parse(input);
 
-  const existing = await db.user.findUnique({ where: { email }, select: { status: true } });
+  const existing = await db.user.findUnique({
+    where: { email },
+    select: { status: true, organizationId: true },
+  });
   if (existing) {
+    // One organisation per person (v1): an address already used in another
+    // workspace can't be invited here, and the message doesn't say whose.
     throw new UserManagementError(
-      existing.status === 'DISABLED'
-        ? 'That account exists but is disabled. Enable it instead of inviting again.'
-        : 'That email already has an account.',
+      existing.organizationId !== actor.organizationId
+        ? 'This email already has a Scribe account.'
+        : existing.status === 'DISABLED'
+          ? 'That account exists but is disabled. Enable it instead of inviting again.'
+          : 'That email already has an account.',
     );
   }
 
@@ -94,6 +103,7 @@ export async function inviteUser(
         email,
         role,
         status: 'INVITED',
+        organizationId: actor.organizationId,
         invitedById: actor.id,
         invitedAt: new Date(),
       },
@@ -105,6 +115,7 @@ export async function inviteUser(
       action: 'user.invited',
       entityType: 'User',
       entityId: user.id,
+      organizationId: actor.organizationId,
       metadata: { role },
     });
     const issued = await createAuthToken(tx, {
@@ -116,17 +127,36 @@ export async function inviteUser(
   });
 }
 
-/** True when `userId` is the only ACTIVE ADMIN, i.e. removing their access would orphan the instance. */
+/** True when `userId` is the only ACTIVE ADMIN of their organisation, i.e. removing their access would orphan it. */
 async function isLastActiveAdmin(db: Db, userId: string): Promise<boolean> {
   const target = await db.user.findUnique({
     where: { id: userId },
-    select: { role: true, status: true },
+    select: { role: true, status: true, organizationId: true },
   });
   if (!target || target.role !== 'ADMIN' || target.status !== 'ACTIVE') return false;
   const others = await db.user.count({
-    where: { role: 'ADMIN', status: 'ACTIVE', NOT: { id: userId } },
+    where: {
+      organizationId: target.organizationId,
+      role: 'ADMIN',
+      status: 'ACTIVE',
+      NOT: { id: userId },
+    },
   });
   return others === 0;
+}
+
+/**
+ * A teammate of the actor, or the 404 a missing one gets. Someone in another
+ * organisation is indistinguishable from nobody.
+ */
+async function assertTeammate(db: Db, actor: Actor, userId: string): Promise<void> {
+  const target = await db.user.findUnique({
+    where: { id: userId },
+    select: { organizationId: true },
+  });
+  if (!target || target.organizationId !== actor.organizationId) {
+    throw new CrossTenantAccessError('User not found.');
+  }
 }
 
 export async function updateUserRole(
@@ -138,6 +168,7 @@ export async function updateUserRole(
   authorize(actor, 'user.manage');
   z.nativeEnum(Role).parse(role);
   await db.$transaction(async (tx) => {
+    await assertTeammate(tx, actor, userId);
     const user = await tx.user.findUnique({ where: { id: userId }, select: { role: true } });
     if (!user) throw new UserManagementError('User not found.');
     if (user.role === role) return;
@@ -151,6 +182,7 @@ export async function updateUserRole(
       action: 'user.roleChanged',
       entityType: 'User',
       entityId: userId,
+      organizationId: actor.organizationId,
       metadata: { from: user.role, to: role },
     });
   });
@@ -167,6 +199,7 @@ export async function setUserStatus(
     throw new UserManagementError('You cannot disable your own account.');
   }
   await db.$transaction(async (tx) => {
+    await assertTeammate(tx, actor, userId);
     const user = await tx.user.findUnique({ where: { id: userId }, select: { status: true } });
     if (!user) throw new UserManagementError('User not found.');
     if (user.status === status) return;
@@ -180,6 +213,7 @@ export async function setUserStatus(
       action: status === 'DISABLED' ? 'user.disabled' : 'user.enabled',
       entityType: 'User',
       entityId: userId,
+      organizationId: actor.organizationId,
       metadata: { from: user.status, to: status },
     });
   });
@@ -193,6 +227,7 @@ export async function deleteInvitation(
 ): Promise<void> {
   authorize(actor, 'user.manage');
   await db.$transaction(async (tx) => {
+    await assertTeammate(tx, actor, userId);
     const user = await tx.user.findUnique({
       where: { id: userId },
       select: { status: true, email: true },
@@ -210,6 +245,7 @@ export async function deleteInvitation(
       action: 'user.invitationDeleted',
       entityType: 'User',
       entityId: userId,
+      organizationId: actor.organizationId,
     });
     await tx.user.delete({ where: { id: userId } });
   });
@@ -221,8 +257,11 @@ export async function deleteInvitation(
 export async function getUserAccess(
   db: PrismaClient,
   userId: string,
-): Promise<{ role: Role; status: UserStatus } | null> {
-  return db.user.findUnique({ where: { id: userId }, select: { role: true, status: true } });
+): Promise<{ role: Role; status: UserStatus; organizationId: string } | null> {
+  return db.user.findUnique({
+    where: { id: userId },
+    select: { role: true, status: true, organizationId: true },
+  });
 }
 
 export async function countUsers(db: PrismaClient): Promise<number> {

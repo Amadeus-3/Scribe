@@ -63,9 +63,14 @@ import { ArticleLintGateError, lintArticle, type ArticleLintReport } from '../se
 import { parseSeoReport, type SeoReport } from '../seo/seo-report';
 import type { MediaStorage } from '../media/storage';
 import {
+  CrossTenantAccessError,
   articleWhere,
   assertArticleInScope,
   assertSiteInScope,
+  resolveScope,
+  scopeFor,
+  siteWhere,
+  type ScopeNarrowing,
   type TenantScope,
 } from '../tenancy/scope';
 import { claimNextKeyword, reclaimStaleKeywords } from './pipeline-service';
@@ -433,8 +438,13 @@ async function listInternalLinkTargets(
       orderBy: [{ syncedAt: 'desc' }, { title: 'asc' }],
       take: 200,
     }),
+    // Pinned to this site (which the caller already scoped), so an id from
+    // another organisation can never be used to read its slug.
     excludeArticleId
-      ? db.article.findUnique({ where: { id: excludeArticleId }, select: { slug: true } })
+      ? db.article.findFirst({
+          where: { id: excludeArticleId, siteId: site.id },
+          select: { slug: true },
+        })
       : Promise.resolve(null),
   ]);
 
@@ -468,6 +478,7 @@ async function listInternalLinkTargets(
 async function createDraftRecords(
   db: PrismaClient,
   actor: Actor,
+  tenant: { organizationId: string; brandId: string },
   input: ResolvedDraftTarget,
   model: string,
   draft: DraftArticle,
@@ -534,6 +545,8 @@ async function createDraftRecords(
     });
 
     await recordUsage(tx, {
+      organizationId: tenant.organizationId,
+      brandId: tenant.brandId,
       articleId: created.id,
       provider: 'openrouter',
       model,
@@ -549,6 +562,8 @@ async function createDraftRecords(
       actor,
       {
         action: 'article.drafted',
+        organizationId: tenant.organizationId,
+        brandId: tenant.brandId,
         metadata: {
           siteId: input.siteId,
           keyword: input.keyword,
@@ -564,11 +579,12 @@ async function createDraftRecords(
 export async function listArticles(
   db: PrismaClient,
   actor: Actor,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<ArticleDTO[]> {
-  authorize(actor, 'article.read', scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'article.read', s);
   const articles = await db.article.findMany({
-    where: articleWhere(scope),
+    where: articleWhere(s),
     orderBy: { createdAt: 'desc' },
     include: { keyword: true },
   });
@@ -579,12 +595,11 @@ export async function listSiteArticles(
   db: PrismaClient,
   actor: Actor,
   siteId: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<ArticleDTO[]> {
-  authorize(actor, 'article.read', scope);
-  if (scope) {
-    await assertSiteInScope(db, siteId, scope);
-  }
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'article.read', s);
+  await assertSiteInScope(db, siteId, s);
   const articles = await db.article.findMany({
     where: { siteId },
     orderBy: { createdAt: 'desc' },
@@ -597,11 +612,12 @@ export async function getArticle(
   db: PrismaClient,
   actor: Actor,
   id: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<ArticleDTO | null> {
-  authorize(actor, 'article.read', scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'article.read', s);
   const article = await db.article.findFirst({
-    where: { id, ...articleWhere(scope) },
+    where: { id, ...articleWhere(s) },
     include: { keyword: true },
   });
   return article ? toArticleDTO(article) : null;
@@ -612,9 +628,11 @@ export async function listArticlePublishRecords(
   actor: Actor,
   articleId: string,
 ): Promise<PublishRecordDTO[]> {
-  authorize(actor, 'article.read');
+  const s = scopeFor(actor);
+  authorize(actor, 'article.read', s);
+  // Another organisation's article reads as one with no records.
   const records = await db.publishRecord.findMany({
-    where: { articleId },
+    where: { articleId, article: articleWhere(s) },
     orderBy: { createdAt: 'desc' },
   });
   return records.map(toPublishRecordDTO);
@@ -625,9 +643,11 @@ export async function listArticleImages(
   actor: Actor,
   articleId: string,
 ): Promise<ArticleImageDTO[]> {
-  authorize(actor, 'article.read');
+  const s = scopeFor(actor);
+  authorize(actor, 'article.read', s);
+  // Another organisation's article reads as one with no images.
   const images = await db.articleImage.findMany({
-    where: { articleId },
+    where: { articleId, article: articleWhere(s) },
     orderBy: { position: 'asc' },
   });
   return images.map(toArticleImageDTO);
@@ -648,13 +668,15 @@ export async function suggestArticleInlineImages(
     fetchFn?: Parameters<typeof suggestInlineImagesWithOpenRouter>[0]['fetchFn'];
   },
 ): Promise<ArticleImageDTO[]> {
-  authorize(actor, 'article.edit');
+  const s = scopeFor(actor);
+  authorize(actor, 'article.edit', s);
+  const scoped = await assertArticleInScope(db, id, s);
   const [article, settings] = await Promise.all([
     db.article.findUnique({
       where: { id },
       include: { keyword: true, site: { include: { styleGuide: true } }, _count: { select: { images: true } } },
     }),
-    getSettings(db),
+    getSettings(db, scoped.organizationId),
   ]);
   if (!article) {
     throw new Error('Article not found.');
@@ -666,7 +688,7 @@ export async function suggestArticleInlineImages(
     throw new Error('Add article content before suggesting images.');
   }
 
-  await assertWithinBudget(db, { articleId: id });
+  await assertWithinBudget(db, { organizationId: scoped.organizationId, articleId: id });
   const { images: suggestions, usage } = await suggestInlineImagesWithOpenRouter({
     apiKey: options.apiKey,
     model: settings.models.draft,
@@ -678,6 +700,8 @@ export async function suggestArticleInlineImages(
   });
   await db.$transaction((tx) =>
     recordUsage(tx, {
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
       articleId: id,
       provider: 'openrouter',
       model: settings.models.draft,
@@ -726,6 +750,8 @@ export async function suggestArticleInlineImages(
       action: 'article.inlineImagesSuggested',
       entityType: 'Article',
       entityId: id,
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
       metadata: { count: suggestions.length },
     });
     return tx.articleImage.findMany({ where: { articleId: id }, orderBy: { position: 'asc' } });
@@ -750,8 +776,11 @@ export async function listSiteTaxonomy(
   siteId: string,
   options: Pick<Parameters<typeof fetchStrapiCollection>[0], 'fetchFn' | 'timeoutMs'> = {},
 ): Promise<SiteTaxonomyDTO | null> {
-  authorize(actor, 'article.read');
-  const site = await db.site.findUnique({ where: { id: siteId } });
+  const s = scopeFor(actor);
+  authorize(actor, 'article.read', s);
+  // Org filter in the where: another organisation's site reads as missing
+  // (null), so its stored CMS credentials are never decrypted for this actor.
+  const site = await db.site.findFirst({ where: { id: siteId, ...siteWhere(s) } });
   if (!site || site.cmsType !== 'STRAPI' || !site.cmsCredentialsEnc) {
     return null;
   }
@@ -786,13 +815,12 @@ export async function generateArticleDraft(
   options: {
     apiKey?: string;
     fetchFn?: Parameters<typeof draftArticleWithOpenRouter>[0]['fetchFn'];
-    scope?: TenantScope;
+    scope?: ScopeNarrowing;
   },
 ): Promise<ArticleDTO> {
-  authorize(actor, 'article.create', options.scope);
-  if (options.scope) {
-    await assertSiteInScope(db, input.siteId, options.scope);
-  }
+  const s = resolveScope(actor, options.scope);
+  authorize(actor, 'article.create', s);
+  const scopedSite = await assertSiteInScope(db, input.siteId, s);
 
   // Automated path: the term comes from the claimed row verbatim, never parsed.
   const claimedKeyword = input.keywordId
@@ -815,7 +843,7 @@ export async function generateArticleDraft(
   const [site, styleGuide, settings] = await Promise.all([
     db.site.findUnique({ where: { id: input.siteId } }),
     db.styleGuide.findUnique({ where: { siteId: input.siteId } }),
-    getSettings(db),
+    getSettings(db, scopedSite.organizationId),
   ]);
 
   if (!site) {
@@ -839,7 +867,7 @@ export async function generateArticleDraft(
   const internalLinks = await listInternalLinkTargets(db, site);
 
   // Budget guard before the paid draft call (new article — monthly scope only).
-  await assertWithinBudget(db, {});
+  await assertWithinBudget(db, { organizationId: scopedSite.organizationId });
 
   const model = settings.models.draft;
   const { draft, usage } = await draftArticleWithOpenRouter({
@@ -889,6 +917,7 @@ export async function generateArticleDraft(
   const article = await createDraftRecords(
     db,
     actor,
+    { organizationId: scopedSite.organizationId, brandId: scopedSite.brandId },
     {
       siteId: input.siteId,
       keyword,
@@ -918,10 +947,12 @@ export async function autoAssignArticleTaxonomy(
     fetchFn?: Parameters<typeof classifyArticleTaxonomyWithOpenRouter>[0]['fetchFn'];
   },
 ): Promise<ArticleDTO> {
-  authorize(actor, 'article.edit');
+  const s = scopeFor(actor);
+  authorize(actor, 'article.edit', s);
+  const scoped = await assertArticleInScope(db, id, s);
   const [article, settings] = await Promise.all([
     db.article.findUnique({ where: { id }, include: { keyword: true } }),
-    getSettings(db),
+    getSettings(db, scoped.organizationId),
   ]);
   if (!article) {
     throw new Error('Article not found.');
@@ -937,7 +968,7 @@ export async function autoAssignArticleTaxonomy(
     );
   }
 
-  await assertWithinBudget(db, { articleId: id });
+  await assertWithinBudget(db, { organizationId: scoped.organizationId, articleId: id });
   const { classification, usage } = await classifyArticleTaxonomyWithOpenRouter({
     apiKey: options.apiKey,
     model: settings.models.draft,
@@ -963,6 +994,8 @@ export async function autoAssignArticleTaxonomy(
       data: { categorySlug, tagSlugs },
     });
     await recordUsage(tx, {
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
       articleId: id,
       provider: 'openrouter',
       model: settings.models.draft,
@@ -975,6 +1008,8 @@ export async function autoAssignArticleTaxonomy(
       action: 'article.taxonomyAssigned',
       entityType: 'Article',
       entityId: id,
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
       metadata: { categorySlug, tagSlugs },
     });
     return saved;
@@ -994,11 +1029,13 @@ export async function updateArticleKeyword(
   id: string,
   newKeyword: string,
 ): Promise<ArticleDTO> {
-  authorize(actor, 'article.edit');
+  const s = scopeFor(actor);
+  authorize(actor, 'article.edit', s);
   const [term] = parseKeywordSeedList(newKeyword);
   if (!term) {
     throw new Error('Keyword is required.');
   }
+  const scoped = await assertArticleInScope(db, id, s);
 
   const article = await db.article.findUnique({
     where: { id },
@@ -1049,6 +1086,8 @@ export async function updateArticleKeyword(
       action: 'article.keywordUpdated',
       entityType: 'Article',
       entityId: id,
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
       metadata: { from: article.keyword.term, to: term },
     });
     return saved;
@@ -1062,9 +1101,10 @@ export async function updateArticleDraft(
   actor: Actor,
   id: string,
   input: UpdateArticleDraftInput,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<ArticleDTO> {
-  authorize(actor, 'article.edit', scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'article.edit', s);
   if (!input.title.trim()) {
     throw new Error('Title is required.');
   }
@@ -1075,9 +1115,7 @@ export async function updateArticleDraft(
   const contentMarkdown = normalizeNewlines(input.contentMarkdown);
 
   return db.$transaction(async (tx) => {
-    if (scope) {
-      await assertArticleInScope(tx, id, scope);
-    }
+    const scoped = await assertArticleInScope(tx, id, s);
     const current = await tx.article.findUniqueOrThrow({
       where: { id },
       include: {
@@ -1137,6 +1175,8 @@ export async function updateArticleDraft(
       action: 'article.updated',
       entityType: 'Article',
       entityId: article.id,
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
       metadata: { version },
     });
 
@@ -1149,6 +1189,8 @@ export async function updateArticleDraft(
       const reopened = await transitionArticle(tx, current, 'PENDING_REVIEW', actor, {
         action: 'article.reopenedForReview',
         reason: 'edited after approval',
+        organizationId: scoped.organizationId,
+        brandId: scoped.brandId,
         metadata: { version },
       });
       return toArticleDTO(reopened);
@@ -1172,13 +1214,12 @@ export async function regenerateArticleDraft(
   options: {
     apiKey?: string;
     fetchFn?: Parameters<typeof draftArticleWithOpenRouter>[0]['fetchFn'];
-    scope?: TenantScope;
+    scope?: ScopeNarrowing;
   },
 ): Promise<ArticleDTO> {
-  authorize(actor, 'article.edit', options.scope);
-  if (options.scope) {
-    await assertArticleInScope(db, id, options.scope);
-  }
+  const s = resolveScope(actor, options.scope);
+  authorize(actor, 'article.edit', s);
+  const scoped = await assertArticleInScope(db, id, s);
   const article = await db.article.findUnique({
     where: { id },
     include: {
@@ -1204,7 +1245,7 @@ export async function regenerateArticleDraft(
   }
 
   const styleGuide = article.site.styleGuide;
-  const settings = await getSettings(db);
+  const settings = await getSettings(db, scoped.organizationId);
   const model = settings.models.draft;
   const bannedPhrases = coerceBannedPhrases(styleGuide.bannedPhrases);
   const inlineImageCount = article._count.images;
@@ -1232,7 +1273,7 @@ export async function regenerateArticleDraft(
     .filter((check) => check.status !== 'pass')
     .map((check) => check.detail);
 
-  await assertWithinBudget(db, { articleId: id });
+  await assertWithinBudget(db, { organizationId: scoped.organizationId, articleId: id });
   const { draft, usage } = await draftArticleWithOpenRouter({
     apiKey: options.apiKey,
     model,
@@ -1285,6 +1326,8 @@ export async function regenerateArticleDraft(
       actor,
       {
         action: 'article.regenerated',
+        organizationId: scoped.organizationId,
+        brandId: scoped.brandId,
         metadata: {
           version,
           hasComments: Boolean(input.comments?.trim()),
@@ -1315,6 +1358,8 @@ export async function regenerateArticleDraft(
       },
     );
     await recordUsage(tx, {
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
       articleId: id,
       provider: 'openrouter',
       model,
@@ -1338,11 +1383,11 @@ async function recordReviewDecision(
   decision: 'APPROVED' | 'CHANGES_REQUESTED' | 'REJECTED',
   status: Article['status'],
   action: string,
-  reason?: string,
-  scope?: TenantScope,
+  reason: string | undefined,
+  scope: TenantScope,
   expectedVersion?: number,
 ): Promise<{ article: ArticleDTO; reviewId: string }> {
-  const scoped = scope ? await assertArticleInScope(db, id, scope) : null;
+  const scoped = await assertArticleInScope(db, id, scope);
   const current = await db.article.findUnique({ where: { id }, select: { id: true, status: true } });
   if (!current) {
     throw new Error('Article not found.');
@@ -1363,7 +1408,8 @@ async function recordReviewDecision(
     const article = await transitionArticle(tx, current, status, actor, {
       action,
       ...(reason ? { reason } : {}),
-      ...(scoped ? { organizationId: scoped.organizationId, brandId: scoped.brandId } : {}),
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
       metadata: { reviewId: review.id },
     });
 
@@ -1388,7 +1434,7 @@ export type PublishQueueOutcome =
 
 export interface ApproveArticleOptions {
   emit?: ArticleApprovedEmitter;
-  scope?: TenantScope;
+  scope?: ScopeNarrowing;
   /** Refuse unless this is still the article's current version. */
   expectedVersion?: number;
 }
@@ -1416,13 +1462,12 @@ export async function approveArticle(
   id: string,
   options: ApproveArticleOptions = {},
 ): Promise<ApproveArticleResult> {
-  authorize(actor, 'article.approve', options.scope);
+  const s = resolveScope(actor, options.scope);
+  authorize(actor, 'article.approve', s);
   if (isSystemActor(actor) || isMcpActor(actor)) {
     throw new Error('Approval requires an authenticated human reviewer.');
   }
-  if (options.scope) {
-    await assertArticleInScope(db, id, options.scope);
-  }
+  await assertArticleInScope(db, id, s);
 
   const existing = await db.article.findUnique({
     where: { id },
@@ -1443,7 +1488,7 @@ export async function approveArticle(
     'APPROVED',
     'article.approved',
     undefined,
-    options.scope,
+    s,
     options.expectedVersion,
   );
 
@@ -1560,11 +1605,12 @@ export async function getArticlePublishStatus(
   db: PrismaClient,
   actor: Actor,
   id: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<ArticlePublishStatusDTO | null> {
-  authorize(actor, 'article.read', scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'article.read', s);
   const article = await db.article.findFirst({
-    where: { id, ...articleWhere(scope) },
+    where: { id, ...articleWhere(s) },
     select: {
       id: true,
       title: true,
@@ -1682,19 +1728,21 @@ export async function approveReviewedArticle(
 ): Promise<ApproveArticleResult> {
   // Checked before anything is written, so a caller who may not approve cannot
   // use this path to save edits either.
-  authorize(actor, 'article.approve', options.scope);
+  const s = resolveScope(actor, options.scope);
+  authorize(actor, 'article.approve', s);
   if (isSystemActor(actor) || isMcpActor(actor)) {
     throw new Error('Approval requires an authenticated human reviewer.');
   }
   const expected = ArticleReviewExpectationSchema.parse(submission);
   const { edits } = submission;
 
+  // Another organisation's article gets exactly the missing-article answer.
   const current = await db.article.findFirst({
-    where: { id, ...articleWhere(options.scope) },
+    where: { id, ...articleWhere(s) },
     include: { site: true },
   });
   if (!current) {
-    throw new ArticleApprovalBlockedError('Article not found.');
+    throw new CrossTenantAccessError('Article not found.');
   }
   if (current.status !== 'PENDING_REVIEW' && current.status !== 'CHANGES_REQUESTED') {
     throw new ArticleApprovalBlockedError(
@@ -1721,7 +1769,7 @@ export async function approveReviewedArticle(
         `Resolve ${unresolvedMarkers.length} [VERIFY] marker(s) before approving: ${unresolvedMarkers.slice(0, 3).join(', ')}.`,
       );
     }
-    const saved = await updateArticleDraft(db, actor, id, edits, options.scope);
+    const saved = await updateArticleDraft(db, actor, id, edits, s);
     signedVersion = saved.currentVersion;
   }
 
@@ -1733,15 +1781,17 @@ export async function findNextArticleToReview(
   db: PrismaClient,
   actor: Actor,
   currentId: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<string | null> {
-  authorize(actor, 'article.read', scope);
-  const current = await db.article.findUnique({
-    where: { id: currentId },
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'article.read', s);
+  // Scoped too, so another organisation's article cannot even anchor the order.
+  const current = await db.article.findFirst({
+    where: { id: currentId, ...articleWhere(s) },
     select: { createdAt: true },
   });
   const where: Prisma.ArticleWhereInput = {
-    ...articleWhere(scope),
+    ...articleWhere(s),
     status: 'PENDING_REVIEW',
     id: { not: currentId },
   };
@@ -1762,9 +1812,10 @@ export async function requestArticleChanges(
   actor: Actor,
   id: string,
   reason?: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<ArticleDTO> {
-  authorize(actor, 'article.requestChanges', scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'article.requestChanges', s);
   const { article } = await recordReviewDecision(
     db,
     actor,
@@ -1773,7 +1824,7 @@ export async function requestArticleChanges(
     'CHANGES_REQUESTED',
     'article.changesRequested',
     reason,
-    scope,
+    s,
   );
   return article;
 }
@@ -1783,9 +1834,10 @@ export async function rejectArticle(
   actor: Actor,
   id: string,
   reason?: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<ArticleDTO> {
-  authorize(actor, 'article.reject', scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'article.reject', s);
   const { article } = await recordReviewDecision(
     db,
     actor,
@@ -1794,7 +1846,7 @@ export async function rejectArticle(
     'REJECTED',
     'article.rejected',
     reason,
-    scope,
+    s,
   );
   return article;
 }
@@ -1808,10 +1860,12 @@ export async function uploadArticleImage(
     dataBase64: string;
   },
 ): Promise<ArticleDTO> {
-  authorize(actor, 'article.edit');
+  const s = scopeFor(actor);
+  authorize(actor, 'article.edit', s);
   const { mimeType, dataBase64, bytes } = decodeValidatedImage(input);
 
   const updated = await db.$transaction(async (tx) => {
+    const scoped = await assertArticleInScope(tx, id, s);
     const saved = await tx.article.update({
       where: { id },
       data: {
@@ -1824,6 +1878,8 @@ export async function uploadArticleImage(
       action: 'article.imageUploaded',
       entityType: 'Article',
       entityId: id,
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
       metadata: { mimeType, imageBytes: bytes },
     });
     return saved;
@@ -1837,11 +1893,11 @@ export async function uploadArticleImage(
  *
  * The actor is verified as a real, authenticated HUMAN here rather than by the
  * caller (Spec §10.1.1: "verify the actor at the publish step, not just the
- * UI"). `authorize()` alone cannot do that job, because SYSTEM_ACTOR carries
+ * UI"). `authorize()` alone cannot do that job, because the system actor carries
  * role ADMIN and passes it. Both the synchronous dashboard path and the
  * event-driven worker come through this one door.
  *
- * `actor` is typed HumanClaimActor so passing SYSTEM_ACTOR is a compile error
+ * `actor` is typed HumanClaimActor so passing a system actor is a compile error
  * at the call site. That is a deterrent; the runtime guard is the control.
  */
 export async function publishArticleToCms(
@@ -1862,8 +1918,11 @@ export async function publishArticleToCms(
     reviewId: options.approval?.reviewId,
   });
 
-  const article = await db.article.findUnique({
-    where: { id },
+  // The guard already refused a publisher from another organisation
+  // ('org_mismatch'); reading the article through the grant's own scope keeps
+  // that true even if the guard and this read ever drift apart.
+  const article = await db.article.findFirst({
+    where: { id, ...articleWhere(scopeFor(grant.actor)) },
     include: {
       site: true,
       heroMediaFile: true,
@@ -2010,6 +2069,8 @@ export async function publishArticleToCms(
     await transitionArticle(tx, article, 'PUBLISHING', grant.actor, {
       action: 'article.publishing',
       publishGrant: grant,
+      organizationId: grant.actor.organizationId,
+      brandId: article.site.brandId,
       metadata: { idempotencyKey },
     });
   });
@@ -2051,6 +2112,8 @@ export async function publishArticleToCms(
       return transitionArticle(tx, { id, status: 'PUBLISHING' }, 'PUBLISHED', grant.actor, {
         action: 'article.published',
         publishGrant: grant,
+        organizationId: grant.actor.organizationId,
+        brandId: article.site.brandId,
         metadata: {
           cmsType: credentials.cmsType,
           cmsPostId: result.cmsPostId,
@@ -2076,6 +2139,8 @@ export async function publishArticleToCms(
       // PUBLISHING with no way out.
       await transitionArticle(tx, { id, status: 'PUBLISHING' }, 'PUBLISH_FAILED', grant.actor, {
         action: 'article.publishFailed',
+        organizationId: grant.actor.organizationId,
+        brandId: article.site.brandId,
         metadata: { cmsType: credentials.cmsType, error: message.slice(0, 240) },
       });
     });
@@ -2092,10 +2157,12 @@ export async function generateArticleImage(
     fetchFn?: Parameters<typeof generateGeminiImage>[0]['fetchFn'];
   },
 ): Promise<ArticleDTO> {
-  authorize(actor, 'article.edit');
+  const s = scopeFor(actor);
+  authorize(actor, 'article.edit', s);
+  const scoped = await assertArticleInScope(db, id, s);
   const [article, settings] = await Promise.all([
     db.article.findUnique({ where: { id } }),
-    getSettings(db),
+    getSettings(db, scoped.organizationId),
   ]);
   if (!article) {
     throw new Error('Article not found.');
@@ -2104,7 +2171,7 @@ export async function generateArticleImage(
     throw new Error('Add an image prompt before generating an image.');
   }
 
-  await assertWithinBudget(db, { articleId: id });
+  await assertWithinBudget(db, { organizationId: scoped.organizationId, articleId: id });
   const result = await generateGeminiImage({
     apiKey: options.apiKey ?? '',
     model: settings.imageGeneration.model,
@@ -2130,6 +2197,8 @@ export async function generateArticleImage(
       },
     });
     await recordUsage(tx, {
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
       articleId: id,
       provider: 'gemini',
       model: settings.imageGeneration.model,
@@ -2142,6 +2211,8 @@ export async function generateArticleImage(
       action: 'article.imageGenerated',
       entityType: 'Article',
       entityId: id,
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
       metadata: { model: settings.imageGeneration.model, mimeType: image.mimeType },
     });
     return saved;
@@ -2159,11 +2230,19 @@ export async function uploadArticleInlineImage(
     dataBase64: string;
   },
 ): Promise<ArticleImageDTO> {
-  authorize(actor, 'article.edit');
+  const s = scopeFor(actor);
+  authorize(actor, 'article.edit', s);
   const { mimeType, dataBase64, bytes } = decodeValidatedImage(input);
 
   const updated = await db.$transaction(async (tx) => {
-    const image = await tx.articleImage.findUniqueOrThrow({ where: { id: imageId } });
+    // An image of another organisation's article is reported as missing.
+    const image = await tx.articleImage.findFirst({
+      where: { id: imageId, article: articleWhere(s) },
+      select: { articleId: true, article: { select: { site: { select: { brandId: true } } } } },
+    });
+    if (!image) {
+      throw new CrossTenantAccessError('Image not found.');
+    }
     const saved = await tx.articleImage.update({
       where: { id: imageId },
       data: { mimeType, dataBase64 },
@@ -2173,6 +2252,8 @@ export async function uploadArticleInlineImage(
       action: 'article.inlineImageUploaded',
       entityType: 'Article',
       entityId: image.articleId,
+      organizationId: s.organizationId,
+      brandId: image.article.site.brandId,
       metadata: { imageId, mimeType, imageBytes: bytes },
     });
     return saved;
@@ -2190,19 +2271,25 @@ export async function generateArticleInlineImage(
     fetchFn?: Parameters<typeof generateGeminiImage>[0]['fetchFn'];
   },
 ): Promise<ArticleImageDTO> {
-  authorize(actor, 'article.edit');
+  const s = scopeFor(actor);
+  authorize(actor, 'article.edit', s);
+  // An image of another organisation's article is reported as missing.
   const [image, settings] = await Promise.all([
-    db.articleImage.findUnique({ where: { id: imageId } }),
-    getSettings(db),
+    db.articleImage.findFirst({
+      where: { id: imageId, article: articleWhere(s) },
+      include: { article: { select: { site: { select: { brandId: true } } } } },
+    }),
+    getSettings(db, s.organizationId),
   ]);
   if (!image) {
-    throw new Error('Image not found.');
+    throw new CrossTenantAccessError('Image not found.');
   }
+  const brandId = image.article.site.brandId;
   if (!image.prompt.trim()) {
     throw new Error('This image has no prompt to generate from.');
   }
 
-  await assertWithinBudget(db, { articleId: image.articleId });
+  await assertWithinBudget(db, { organizationId: s.organizationId, articleId: image.articleId });
   const result = await generateGeminiImage({
     apiKey: options.apiKey ?? '',
     model: settings.imageGeneration.model,
@@ -2228,6 +2315,8 @@ export async function generateArticleInlineImage(
       },
     });
     await recordUsage(tx, {
+      organizationId: s.organizationId,
+      brandId,
       articleId: image.articleId,
       provider: 'gemini',
       model: settings.imageGeneration.model,
@@ -2240,6 +2329,8 @@ export async function generateArticleInlineImage(
       action: 'article.inlineImageGenerated',
       entityType: 'Article',
       entityId: image.articleId,
+      organizationId: s.organizationId,
+      brandId,
       metadata: { imageId, model: settings.imageGeneration.model, mimeType: generated.mimeType },
     });
     return saved;
@@ -2388,10 +2479,11 @@ export async function getArticleWritingBrief(
   actor: Actor,
   rawInput: unknown,
 ): Promise<ArticleWritingBriefDTO> {
-  authorize(actor, 'site.read');
-  authorize(actor, 'styleGuide.read');
-  authorize(actor, 'keyword.read');
-  authorize(actor, 'article.read');
+  const s = scopeFor(actor);
+  authorize(actor, 'site.read', s);
+  authorize(actor, 'styleGuide.read', s);
+  authorize(actor, 'keyword.read', s);
+  authorize(actor, 'article.read', s);
 
   const input = ArticleWritingBriefInputSchema.parse(rawInput);
 
@@ -2422,8 +2514,8 @@ export async function getArticleWritingBrief(
     | null = null;
 
   if (input.articleId) {
-    existingArticleRow = await db.article.findUnique({
-      where: { id: input.articleId },
+    existingArticleRow = await db.article.findFirst({
+      where: { id: input.articleId, ...articleWhere(s) },
       include: {
         keyword: {
           select: { id: true, term: true, intent: true, searchVolume: true, difficulty: true },
@@ -2448,7 +2540,7 @@ export async function getArticleWritingBrief(
       },
     });
     if (!existingArticleRow) {
-      throw new Error('Article not found.');
+      throw new CrossTenantAccessError('Article not found.');
     }
   }
 
@@ -2457,12 +2549,14 @@ export async function getArticleWritingBrief(
     throw new Error('Provide either siteId or articleId.');
   }
 
-  const site = await db.site.findUnique({
-    where: { id: targetSiteId },
+  // Every keyword, article and post below is read through this site, so
+  // scoping the site scopes the whole brief.
+  const site = await db.site.findFirst({
+    where: { id: targetSiteId, ...siteWhere(s) },
     include: { styleGuide: true },
   });
   if (!site) {
-    throw new Error('Site not found.');
+    throw new CrossTenantAccessError('Site not found.');
   }
 
   let resolvedKeyword: ArticleWritingBriefDTO['keyword'] = null;
@@ -2477,8 +2571,9 @@ export async function getArticleWritingBrief(
     };
   } else {
     if (input.claim) {
-      authorize(actor, 'article.create');
-      await reclaimStaleKeywords(db, 120);
+      authorize(actor, 'article.create', s);
+      // Only this organisation's stale claims: the MCP session acts for one tenant.
+      await reclaimStaleKeywords(db, 120, new Date(), s);
     }
 
     if (input.keywordId) {
@@ -2525,7 +2620,7 @@ export async function getArticleWritingBrief(
       }
     } else if (input.pickNextQueued) {
       if (input.claim) {
-        const claimedKw = await claimNextKeyword(db, site.id);
+        const claimedKw = await claimNextKeyword(db, site.id, s.organizationId);
         if (claimedKw) {
           const fullKw = await db.keyword.findUnique({ where: { id: claimedKw.id } });
           resolvedKeyword = {
@@ -2689,8 +2784,11 @@ export async function submitExternalArticleDraft(
   actor: Actor,
   rawInput: unknown,
 ): Promise<ExternalDraftResult> {
-  authorize(actor, 'article.create');
+  const s = scopeFor(actor);
+  authorize(actor, 'article.create', s);
   const input = SubmitExternalArticleDraftSchema.parse(rawInput);
+  // Before any read: the keyword check below is relative to this site.
+  const scopedSite = await assertSiteInScope(db, input.siteId, s);
 
   const claimedKeyword = input.keywordId
     ? await db.keyword.findUnique({ where: { id: input.keywordId } })
@@ -2876,6 +2974,8 @@ export async function submitExternalArticleDraft(
       actor,
       {
         action: 'article.draftedViaMcp',
+        organizationId: scopedSite.organizationId,
+        brandId: scopedSite.brandId,
         metadata: {
           siteId: input.siteId,
           keyword,
@@ -2906,8 +3006,10 @@ export async function updateExternalArticleDraft(
   id: string,
   rawInput: unknown,
 ): Promise<ExternalDraftResult> {
-  authorize(actor, 'article.edit');
+  const s = scopeFor(actor);
+  authorize(actor, 'article.edit', s);
   const input = UpdateExternalArticleDraftSchema.parse(rawInput);
+  const scoped = await assertArticleInScope(db, id, s);
 
   const current = await db.article.findUnique({
     where: { id },
@@ -3065,6 +3167,8 @@ export async function updateExternalArticleDraft(
       action: 'article.updatedViaMcp',
       entityType: 'Article',
       entityId: id,
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
       metadata: {
         version,
         source: 'mcp',
@@ -3077,6 +3181,8 @@ export async function updateExternalArticleDraft(
       const reopened = await transitionArticle(tx, current, 'PENDING_REVIEW', actor, {
         action: 'article.reopenedForReview',
         reason: 'updated via MCP',
+        organizationId: scoped.organizationId,
+        brandId: scoped.brandId,
         metadata: { version, source: 'mcp' },
       });
       return { ...reopened, keyword: updatedRow.keyword };
@@ -3113,13 +3219,14 @@ export async function scoreSiteDraftSeo(
   actor: Actor,
   rawInput: unknown,
 ): Promise<ScoreSiteDraftSeoResult> {
-  authorize(actor, 'site.read');
-  authorize(actor, 'styleGuide.read');
+  const s = scopeFor(actor);
+  authorize(actor, 'site.read', s);
+  authorize(actor, 'styleGuide.read', s);
   const input = ScoreSiteDraftSeoSchema.parse(rawInput);
 
   const existingArticle = input.articleId
-    ? await db.article.findUnique({
-        where: { id: input.articleId },
+    ? await db.article.findFirst({
+        where: { id: input.articleId, ...articleWhere(s) },
         include: {
           site: { include: { styleGuide: true } },
           keyword: true,
@@ -3128,19 +3235,20 @@ export async function scoreSiteDraftSeo(
       })
     : null;
   if (input.articleId && !existingArticle) {
-    throw new Error('Article not found.');
+    throw new CrossTenantAccessError('Article not found.');
   }
 
   const site =
     existingArticle?.site ??
     (input.siteId
-      ? await db.site.findUnique({
-          where: { id: input.siteId },
+      ? await db.site.findFirst({
+          where: { id: input.siteId, ...siteWhere(s) },
           include: { styleGuide: true },
         })
       : null);
   if (!site) {
-    throw new Error(input.siteId ? 'Site not found.' : 'Provide either articleId or siteId.');
+    if (input.siteId) throw new CrossTenantAccessError('Site not found.');
+    throw new Error('Provide either articleId or siteId.');
   }
 
   const keyword = input.keyword ?? existingArticle?.keyword.term;

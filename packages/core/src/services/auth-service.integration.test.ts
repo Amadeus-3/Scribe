@@ -31,7 +31,7 @@ beforeEach(async () => {
 
 async function bootstrap(): Promise<Actor> {
   const admin = await bootstrapAdmin(db, { email: 'a@test.local', password: PW });
-  return { id: admin.id, role: 'ADMIN' };
+  return { id: admin.id, role: 'ADMIN', organizationId: admin.organizationId };
 }
 
 describe('bootstrapAdmin', () => {
@@ -107,7 +107,10 @@ describe('authenticateWithPassword', () => {
     await db.user.update({ where: { id: actor.id }, data: { lastLoginAt: null } });
 
     const ok = await authenticateWithPassword(db, { email: 'A@test.local', password: PW });
-    expect(ok).toEqual({ ok: true, user: { id: actor.id, email: 'a@test.local', role: 'ADMIN' } });
+    expect(ok).toEqual({
+      ok: true,
+      user: { id: actor.id, email: 'a@test.local', role: 'ADMIN', organizationId: 'org_default' },
+    });
     const row = await db.user.findUniqueOrThrow({ where: { id: actor.id } });
     expect(row.lastLoginAt).toBeInstanceOf(Date);
 
@@ -195,7 +198,7 @@ describe('invite codes', () => {
     const actor = await bootstrap();
     const invited = await inviteUser(db, actor, { email: 'i@test.local', role: 'VIEWER' });
     await expect(
-      issueInviteCode(db, { id: invited.id, role: 'VIEWER' }, invited.id),
+      issueInviteCode(db, { id: invited.id, role: 'VIEWER', organizationId: actor.organizationId }, invited.id),
     ).rejects.toThrow(AuthorizationError);
     await expect(issueInviteCode(db, actor, actor.id)).rejects.toThrow(/pending invitation/);
   });
@@ -243,7 +246,11 @@ describe('password reset', () => {
     const invited = await inviteUser(db, actor, { email: 'i@test.local', role: 'EDITOR' });
     await redeemAuthCode(db, 'INVITE', { code: invited.code, password: PW });
     await expect(
-      issuePasswordResetCode(db, { id: invited.id, role: 'EDITOR' }, actor.id),
+      issuePasswordResetCode(
+        db,
+        { id: invited.id, role: 'EDITOR', organizationId: actor.organizationId },
+        actor.id,
+      ),
     ).rejects.toThrow(AuthorizationError);
     await setUserStatus(db, actor, invited.id, 'DISABLED');
     await expect(issuePasswordResetCode(db, actor, invited.id)).rejects.toThrow(/disabled/);
@@ -329,7 +336,7 @@ describe('authenticateWithGoogle', () => {
     const first = await google(' A@Test.local ');
     expect(first).toEqual({
       ok: true,
-      user: { id: actor.id, email: 'a@test.local', role: 'ADMIN' },
+      user: { id: actor.id, email: 'a@test.local', role: 'ADMIN', organizationId: 'org_default' },
     });
     const row = await db.user.findUniqueOrThrow({ where: { id: actor.id } });
     expect(row.googleSubject).toBe('google-sub-1');
@@ -384,7 +391,7 @@ describe('authenticateWithGoogle', () => {
 
     expect(await google('i@test.local', 'google-sub-9')).toEqual({
       ok: true,
-      user: { id: invited.id, email: 'i@test.local', role: 'EDITOR' },
+      user: { id: invited.id, email: 'i@test.local', role: 'EDITOR', organizationId: 'org_default' },
     });
     const row = await db.user.findUniqueOrThrow({ where: { id: invited.id } });
     expect(row).toMatchObject({ status: 'ACTIVE', googleSubject: 'google-sub-9' });

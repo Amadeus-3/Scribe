@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { Actor } from '../auth/authorize';
-import { getTestPrisma, truncateAll } from '../test/db';
+import { createTestUser, ensureTestOrganization, getTestPrisma, truncateAll } from '../test/db';
 import { createSite } from '../services/site-service';
 import { upsertStyleGuide } from '../services/style-guide-service';
 import { createScribeMcpServer } from './server';
@@ -115,12 +115,13 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await truncateAll(db);
+  await ensureTestOrganization(db);
   const [a, v] = await Promise.all([
-    db.user.create({ data: { email: 'admin@test.local', role: 'ADMIN' } }),
-    db.user.create({ data: { email: 'viewer@test.local', role: 'VIEWER' } }),
+    createTestUser(db, { email: 'admin@test.local', role: 'ADMIN' }).then(({ user }) => user),
+    createTestUser(db, { email: 'viewer@test.local', role: 'VIEWER' }).then(({ user }) => user),
   ]);
-  admin = { id: a.id, role: 'ADMIN' };
-  viewer = { id: v.id, role: 'VIEWER' };
+  admin = { id: a.id, role: 'ADMIN', organizationId: a.organizationId };
+  viewer = { id: v.id, role: 'VIEWER', organizationId: v.organizationId };
 });
 
 describe('Scribe MCP quality and editing tools (integration)', () => {

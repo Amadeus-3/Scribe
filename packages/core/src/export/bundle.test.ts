@@ -2,11 +2,12 @@ import sharp from 'sharp';
 import type { PrismaClient } from '@prisma/client';
 import { describe, expect, it, vi } from 'vitest';
 import { MemoryMediaStorage } from '../media/storage';
+import { CrossTenantAccessError } from '../tenancy/scope';
 import { applyDraftWatermark } from './watermark';
 import { buildAssetExportBundle, buildPostingPlanCsv } from './bundle';
 import { listZipEntryPaths } from './zip';
 
-const editorActor = { id: 'usr_ed', email: 'ed@example.com', role: 'EDITOR' as const };
+const editorActor = { id: 'usr_ed', role: 'EDITOR' as const, organizationId: 'org_1' };
 
 describe('export/bundle & watermark', () => {
   it('applyDraftWatermark returns a valid PNG buffer matching input dimensions', async () => {
@@ -81,7 +82,13 @@ describe('export/bundle & watermark', () => {
         findFirst: vi.fn().mockResolvedValueOnce({
           id: 'rev_1',
           createdAt: new Date('2026-12-13T10:00:00Z'),
-          reviewer: { id: 'usr_ed', email: 'ed@example.com', role: 'EDITOR', status: 'ACTIVE' },
+          reviewer: {
+            id: 'usr_ed',
+            email: 'ed@example.com',
+            role: 'EDITOR',
+            status: 'ACTIVE',
+            organizationId: 'org_1',
+          },
         }),
       },
       mediaFile: {
@@ -117,6 +124,27 @@ describe('export/bundle & watermark', () => {
     const cleanResult = await buildAssetExportBundle(mockDb, storage, editorActor, 'ast_1');
     expect(cleanResult.isClean).toBe(true);
     expect(cleanResult.filename).toBe('saas-pricing.zip');
+  });
+
+  it('exports nothing of another organisation’s asset', async () => {
+    const auditCreate = vi.fn();
+    const mockDb = {
+      mediaAsset: {
+        findUnique: vi
+          .fn()
+          .mockResolvedValue({ id: 'ast_1', brandId: 'brd_1', brand: { organizationId: 'org_2' } }),
+      },
+      auditLog: { create: auditCreate },
+    } as unknown as PrismaClient;
+    await expect(
+      buildAssetExportBundle(mockDb, new MemoryMediaStorage(), editorActor, 'ast_1'),
+    ).rejects.toBeInstanceOf(CrossTenantAccessError);
+    await expect(
+      buildAssetExportBundle(mockDb, new MemoryMediaStorage(), editorActor, 'ast_1', {
+        scope: { organizationId: 'org_2' },
+      }),
+    ).rejects.toBeInstanceOf(CrossTenantAccessError);
+    expect(auditCreate).not.toHaveBeenCalled();
   });
 
   it('lists the posting plan in date order, with undated pieces last', () => {

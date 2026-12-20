@@ -2,7 +2,14 @@ import type { BrandKit, BrandKitSuggestion, BrandKitVersion, Prisma, PrismaClien
 import { authorize, type Actor } from '../auth/authorize';
 import { auditActorFields } from '../auth/system-actor';
 import { recordAudit } from '../audit/audit-log';
-import { assertBrandInScope, type TenantScope } from '../tenancy/scope';
+import {
+  CrossTenantAccessError,
+  assertBrandInScope,
+  brandWhere,
+  resolveScope,
+  type ScopeNarrowing,
+  type TenantScope,
+} from '../tenancy/scope';
 import { deriveBrandPalette } from './palette';
 import {
   BrandContextSchema,
@@ -74,10 +81,11 @@ export async function getBrandKit(
   db: PrismaClient,
   actor: Actor,
   brandId: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<BrandKitDTO | null> {
-  authorize(actor, 'brandKit.read', { ...scope, brandId });
-  await assertBrandInScope(db, brandId, scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'brandKit.read', { ...s, brandId });
+  await assertBrandInScope(db, brandId, s);
   const row = await db.brandKit.findUnique({ where: { brandId } });
   return row ? toBrandKitDTO(row) : null;
 }
@@ -86,7 +94,7 @@ export async function getOrDefaultBrandKitSnapshot(
   db: PrismaClient,
   actor: Actor,
   brandId: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<BrandKitSnapshot> {
   const kit = await getBrandKit(db, actor, brandId, scope);
   return kit ? kit.snapshot : defaultBrandKitSnapshot();
@@ -96,10 +104,11 @@ export async function listBrandKitVersions(
   db: PrismaClient,
   actor: Actor,
   brandId: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<Array<{ id: string; version: number; createdById: string | null; createdAt: Date }>> {
-  authorize(actor, 'brandKit.read', { ...scope, brandId });
-  await assertBrandInScope(db, brandId, scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'brandKit.read', { ...s, brandId });
+  await assertBrandInScope(db, brandId, s);
   return db.brandKitVersion.findMany({
     where: { brandId },
     select: { id: true, version: true, createdById: true, createdAt: true },
@@ -112,10 +121,11 @@ export async function getBrandKitVersion(
   actor: Actor,
   brandId: string,
   version: number,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<{ version: number; snapshot: BrandKitSnapshot; createdAt: Date } | null> {
-  authorize(actor, 'brandKit.read', { ...scope, brandId });
-  await assertBrandInScope(db, brandId, scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'brandKit.read', { ...s, brandId });
+  await assertBrandInScope(db, brandId, s);
   const row: BrandKitVersion | null = await db.brandKitVersion.findUnique({
     where: { brandId_version: { brandId, version } },
   });
@@ -132,13 +142,14 @@ export async function saveBrandKit(
   actor: Actor,
   brandId: string,
   rawInput: unknown,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<BrandKitDTO> {
-  authorize(actor, 'brandKit.update', { ...scope, brandId });
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'brandKit.update', { ...s, brandId });
   const input = BrandKitSaveInputSchema.parse(rawInput);
 
   return db.$transaction(async (tx) => {
-    const brand = await assertBrandInScope(tx, brandId, scope);
+    const brand = await assertBrandInScope(tx, brandId, s);
     authorize(actor, 'brandKit.update', {
       organizationId: brand.organizationId,
       brandId,
@@ -229,10 +240,11 @@ export async function createBrandKitSuggestion(
   actor: Actor,
   brandId: string,
   rawPayload: unknown,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<BrandKitSuggestionDTO> {
-  authorize(actor, 'brandKit.update', { ...scope, brandId });
-  const brand = await assertBrandInScope(db, brandId, scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'brandKit.update', { ...s, brandId });
+  const brand = await assertBrandInScope(db, brandId, s);
   const payload = BrandKitSuggestionPayloadSchema.parse(rawPayload);
 
   return db.$transaction(async (tx) => {
@@ -260,16 +272,33 @@ export async function listBrandKitSuggestions(
   db: PrismaClient,
   actor: Actor,
   brandId: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<BrandKitSuggestionDTO[]> {
-  authorize(actor, 'brandKit.read', { ...scope, brandId });
-  await assertBrandInScope(db, brandId, scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'brandKit.read', { ...s, brandId });
+  await assertBrandInScope(db, brandId, s);
   const rows = await db.brandKitSuggestion.findMany({
     where: { brandId },
     orderBy: { createdAt: 'desc' },
     take: 20,
   });
   return rows.map(toSuggestionDTO);
+}
+
+/**
+ * A suggestion of a brand inside the scope. One of another organisation is
+ * reported exactly like a missing one, so suggestion ids cannot be probed.
+ */
+async function findSuggestionInScope(
+  db: PrismaClient,
+  suggestionId: string,
+  scope: TenantScope,
+): Promise<BrandKitSuggestion> {
+  const row = await db.brandKitSuggestion.findFirst({
+    where: { id: suggestionId, brand: brandWhere(scope) },
+  });
+  if (!row) throw new CrossTenantAccessError('Suggestion not found.');
+  return row;
 }
 
 /**
@@ -281,21 +310,19 @@ export async function applyBrandKitSuggestion(
   actor: Actor,
   suggestionId: string,
   options: { useExtractedColors?: boolean } = {},
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<BrandKitDTO> {
-  authorize(actor, 'brandKit.update', scope);
-  const row = await db.brandKitSuggestion.findUnique({ where: { id: suggestionId } });
-  if (!row) {
-    throw new Error('Suggestion not found.');
-  }
-  const brand = await assertBrandInScope(db, row.brandId, scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'brandKit.update', s);
+  const row = await findSuggestionInScope(db, suggestionId, s);
+  const brand = await assertBrandInScope(db, row.brandId, s);
   authorize(actor, 'brandKit.update', {
     organizationId: brand.organizationId,
     brandId: row.brandId,
   });
 
   const payload = BrandKitSuggestionPayloadSchema.parse(row.payload);
-  const current = await getBrandKit(db, actor, row.brandId, scope);
+  const current = await getBrandKit(db, actor, row.brandId, s);
   const base = current?.snapshot ?? defaultBrandKitSnapshot();
 
   const mergedColors =
@@ -324,7 +351,7 @@ export async function applyBrandKitSuggestion(
       handles: { ...base.handles, ...payload.handles },
       templateDefaults: base.templateDefaults,
     },
-    scope,
+    s,
   );
 
   await db.$transaction(async (tx) => {
@@ -350,14 +377,12 @@ export async function dismissBrandKitSuggestion(
   db: PrismaClient,
   actor: Actor,
   suggestionId: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<void> {
-  authorize(actor, 'brandKit.update', scope);
-  const row = await db.brandKitSuggestion.findUnique({ where: { id: suggestionId } });
-  if (!row) {
-    throw new Error('Suggestion not found.');
-  }
-  const brand = await assertBrandInScope(db, row.brandId, scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'brandKit.update', s);
+  const row = await findSuggestionInScope(db, suggestionId, s);
+  const brand = await assertBrandInScope(db, row.brandId, s);
   await db.$transaction(async (tx) => {
     await tx.brandKitSuggestion.update({
       where: { id: suggestionId },

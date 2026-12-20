@@ -3,7 +3,7 @@ import type { PrismaClient } from '@prisma/client';
 import type { Actor } from '../auth/authorize';
 import { extractBrandFromPublicSite, runBrandExtraction } from './brand-extract';
 
-const admin: Actor = { id: 'u_admin', role: 'ADMIN' };
+const admin: Actor = { id: 'u_admin', role: 'ADMIN', organizationId: 'org_default' };
 
 describe('brand-extract', () => {
   it('extracts logos, colors, Google Fonts, handles, and LLM context pack with sourceUrls', async () => {

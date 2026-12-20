@@ -3,7 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { Actor } from '../auth/authorize';
 import { asMcpActor } from '../auth/mcp-actor';
-import { getTestPrisma, truncateAll } from '../test/db';
+import { createTestUser, ensureTestOrganization, getTestPrisma, truncateAll } from '../test/db';
 import { createSite } from '../services/site-service';
 import { upsertStyleGuide } from '../services/style-guide-service';
 import { ArticleApprovalBlockedError, approveArticle, rejectArticle } from '../services/article-service';
@@ -72,14 +72,15 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await truncateAll(db);
+  await ensureTestOrganization(db);
   const [a, e, v] = await Promise.all([
-    db.user.create({ data: { email: 'admin@test.local', role: 'ADMIN' } }),
-    db.user.create({ data: { email: 'editor@test.local', role: 'EDITOR' } }),
-    db.user.create({ data: { email: 'viewer@test.local', role: 'VIEWER' } }),
+    createTestUser(db, { email: 'admin@test.local', role: 'ADMIN' }).then(({ user }) => user),
+    createTestUser(db, { email: 'editor@test.local', role: 'EDITOR' }).then(({ user }) => user),
+    createTestUser(db, { email: 'viewer@test.local', role: 'VIEWER' }).then(({ user }) => user),
   ]);
-  admin = { id: a.id, role: 'ADMIN' };
-  editor = { id: e.id, role: 'EDITOR' };
-  viewer = { id: v.id, role: 'VIEWER' };
+  admin = { id: a.id, role: 'ADMIN', organizationId: a.organizationId };
+  editor = { id: e.id, role: 'EDITOR', organizationId: e.organizationId };
+  viewer = { id: v.id, role: 'VIEWER', organizationId: v.organizationId };
 });
 
 describe('Scribe MCP server (integration)', () => {

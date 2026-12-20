@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { AuthorizationError, type Actor } from '../auth/authorize';
-import { getTestPrisma, truncateAll } from '../test/db';
+import { createTestUser, getTestPrisma, truncateAll } from '../test/db';
 import {
   authenticateMcpToken,
   createMcpToken,
@@ -28,10 +28,10 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await truncateAll(db);
-  const a = await db.user.create({ data: { email: 'admin@test.local', role: 'ADMIN' } });
-  const e = await db.user.create({ data: { email: 'editor@test.local', role: 'EDITOR' } });
-  admin = { id: a.id, role: 'ADMIN' };
-  editor = { id: e.id, role: 'EDITOR' };
+  const a = (await createTestUser(db, { email: 'admin@test.local', role: 'ADMIN' })).user;
+  const e = (await createTestUser(db, { email: 'editor@test.local', role: 'EDITOR' })).user;
+  admin = { id: a.id, role: 'ADMIN', organizationId: a.organizationId };
+  editor = { id: e.id, role: 'EDITOR', organizationId: e.organizationId };
 });
 
 describe('MCP bearer token lifecycle', () => {
@@ -72,9 +72,10 @@ describe('MCP bearer token lifecycle', () => {
       { name: 'Short-lived', expiresInDays: 1 },
       now,
     );
-    expect(
-      await authenticateMcpToken(db, expToken, new Date('2026-06-03T00:00:00Z')),
-    ).toEqual({ ok: false, reason: 'expired' });
+    expect(await authenticateMcpToken(db, expToken, new Date('2026-06-03T00:00:00Z'))).toEqual({
+      ok: false,
+      reason: 'expired',
+    });
 
     const { token: disabledUserToken } = await createMcpToken(db, editor, { name: 'StillValid' });
     await db.user.update({ where: { id: editor.id }, data: { status: 'DISABLED' } });
@@ -97,6 +98,31 @@ describe('MCP bearer token lifecycle', () => {
     const { record: editorToken } = await createMcpToken(db, editor, { name: 'Editor Key' });
     await revokeMcpToken(db, admin, editorToken.id);
     expect(await listUserMcpTokens(db, editor)).toHaveLength(0);
+  });
+
+  it("carries the token owner's organisation, and an ADMIN cannot revoke another organisation's token", async () => {
+    const outsider = await createTestUser(db, {
+      email: 'owner@agency-b.test',
+      role: 'ADMIN',
+      organizationId: 'org_b',
+    });
+    const { token, record } = await createMcpToken(db, outsider.actor, { name: 'B laptop' });
+
+    // The tenant comes from the live user row, so every MCP tool call runs in B.
+    const auth = await authenticateMcpToken(db, token);
+    expect(auth).toMatchObject({
+      ok: true,
+      actor: { id: outsider.user.id, organizationId: 'org_b' },
+    });
+    const audit = await db.auditLog.findFirstOrThrow({
+      where: { action: 'mcp.token.created', entityId: record.id },
+    });
+    expect(audit.organizationId).toBe('org_b');
+
+    // Organisation A's admin gets the not-found answer and the token keeps working.
+    await expect(revokeMcpToken(db, admin, record.id)).rejects.toThrow('MCP token not found.');
+    expect(await authenticateMcpToken(db, token)).toMatchObject({ ok: true });
+    expect(await listUserMcpTokens(db, outsider.actor)).toHaveLength(1);
   });
 });
 

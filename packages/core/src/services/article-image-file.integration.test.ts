@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { getTestPrisma, truncateAll } from '../test/db';
+import { createTestUser, getTestPrisma, truncateAll } from '../test/db';
 import type { Actor } from '../auth/authorize';
 import { uploadArticleImage, uploadArticleInlineImage } from './article-service';
 import { articleImageVersion, getArticleImageFile } from './article-image-file';
@@ -28,10 +28,10 @@ beforeAll(() => db.$connect());
 afterAll(() => db.$disconnect());
 beforeEach(async () => {
   await truncateAll(db);
-  const a = await db.user.create({ data: { email: 'admin@test.local', role: 'ADMIN' } });
-  const v = await db.user.create({ data: { email: 'viewer@test.local', role: 'VIEWER' } });
-  admin = { id: a.id, role: 'ADMIN' };
-  viewer = { id: v.id, role: 'VIEWER' };
+  const a = (await createTestUser(db, { email: 'admin@test.local', role: 'ADMIN' })).user;
+  const v = (await createTestUser(db, { email: 'viewer@test.local', role: 'VIEWER' })).user;
+  admin = { id: a.id, role: 'ADMIN', organizationId: a.organizationId };
+  viewer = { id: v.id, role: 'VIEWER', organizationId: v.organizationId };
   siteId = (await createSite(db, admin, { name: 'Blog', baseUrl: 'https://blog.example.com' })).id;
 });
 

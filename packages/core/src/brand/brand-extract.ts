@@ -1,6 +1,7 @@
 import type { PrismaClient } from '@prisma/client';
 import { z } from 'zod';
 import type { Actor } from '../auth/authorize';
+import type { ScopeNarrowing } from '../tenancy/scope';
 import {
   assertPublicHttpUrl,
   extractReadableTextFromHtml,
@@ -285,7 +286,7 @@ export async function runBrandExtraction(
   db: PrismaClient,
   actor: Actor,
   brandId: string,
-  options: Parameters<typeof extractBrandFromPublicSite>[0] & { scope?: { organizationId?: string; brandId?: string } },
+  options: Parameters<typeof extractBrandFromPublicSite>[0] & { scope?: ScopeNarrowing },
 ) {
   const payload = await extractBrandFromPublicSite(options);
   return createBrandKitSuggestion(db, actor, brandId, payload, options.scope);
