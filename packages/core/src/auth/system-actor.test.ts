@@ -1,11 +1,18 @@
 import { describe, it, expect } from 'vitest';
-import { SYSTEM_ACTOR, isSystemActor, auditActorFields } from './system-actor';
+import { systemActorFor, isSystemActor, auditActorFields } from './system-actor';
 import { authorize } from './authorize';
 
-describe('SYSTEM_ACTOR', () => {
+const SYSTEM_ACTOR = systemActorFor('org_1');
+
+describe('systemActorFor', () => {
   it('is recognised as the system sentinel', () => {
     expect(isSystemActor(SYSTEM_ACTOR)).toBe(true);
-    expect(isSystemActor({ id: 'usr_1', role: 'ADMIN' })).toBe(false);
+    expect(isSystemActor({ id: 'usr_1', role: 'ADMIN', organizationId: 'org_1' })).toBe(false);
+  });
+
+  it('acts inside exactly the organisation it was made for', () => {
+    expect(SYSTEM_ACTOR.organizationId).toBe('org_1');
+    expect(() => authorize(SYSTEM_ACTOR, 'article.read', { organizationId: 'org_2' })).toThrow();
   });
 
   // Documents the trap the publish guard exists to close: authorize() cannot
@@ -23,14 +30,14 @@ describe('auditActorFields', () => {
   });
 
   it('attributes human work to the user id', () => {
-    expect(auditActorFields({ id: 'usr_1', role: 'EDITOR' })).toEqual({
+    expect(auditActorFields({ id: 'usr_1', role: 'EDITOR', organizationId: 'org_1' })).toEqual({
       actorId: 'usr_1',
       actorType: 'human',
     });
   });
 
   it('treats any actor carrying the sentinel id as system, whatever its role', () => {
-    expect(auditActorFields({ id: 'system', role: 'VIEWER' })).toEqual({
+    expect(auditActorFields({ id: 'system', role: 'VIEWER', organizationId: 'org_1' })).toEqual({
       actorId: null,
       actorType: 'system',
     });

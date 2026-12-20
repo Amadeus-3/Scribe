@@ -1,5 +1,6 @@
 import type { PrismaClient } from '@prisma/client';
 import { authorize, type Actor } from '../auth/authorize';
+import { scopeFor } from '../tenancy/scope';
 import { EmailConfigError, resolveEmailConfig } from './email-config';
 import { sendEmailWith, type TransportFactory } from './mailer';
 
@@ -14,10 +15,16 @@ export async function sendTestEmail(
   appBaseUrl: string,
   createTransport?: TransportFactory,
 ): Promise<{ to: string; source: 'stored' | 'env' }> {
-  authorize(actor, 'settings.update');
-  const user = await db.user.findUnique({ where: { id: actor.id }, select: { email: true } });
+  const scope = scopeFor(actor);
+  authorize(actor, 'settings.update', scope);
+  // Only the acting admin's own address, and only as a member of the
+  // organisation whose email settings are being tested.
+  const user = await db.user.findFirst({
+    where: { id: actor.id, organizationId: scope.organizationId },
+    select: { email: true },
+  });
   if (!user?.email) throw new EmailConfigError('Your account has no email address to send to.');
-  const resolved = await resolveEmailConfig(db);
+  const resolved = await resolveEmailConfig(db, scope.organizationId);
   if (!resolved) {
     throw new EmailConfigError(
       'Save an SMTP URL and From address first (or set EMAIL_SERVER / EMAIL_FROM).',

@@ -7,6 +7,7 @@ import {
   listAutopilotSitesBlockedOnStyleGuide,
   loadSiteThroughput,
   rollingWindowStart,
+  type Actor,
   type PacingDecision,
 } from '@scribe/core';
 import { Card, Badge, buttonClass } from '@/components/ui';
@@ -37,21 +38,18 @@ function formatShortWhen(date: Date | null): string {
   return date.toISOString().slice(11, 16) + ' UTC';
 }
 
-export async function AutopilotPanel({
-  canRun,
-  organizationId,
-}: {
-  canRun: boolean;
-  organizationId?: string;
-}) {
-  const settings = await getSettings(prisma, organizationId);
-  const [sites, blocked] = await Promise.all([
-    listAutopilotSites(prisma),
-    listAutopilotSitesBlockedOnStyleGuide(prisma),
+export async function AutopilotPanel({ canRun, actor }: { canRun: boolean; actor: Actor }) {
+  // Settings, sites and pacing are all the signed-in organisation's own.
+  const { organizationId } = actor;
+  const [settings, sites, blocked] = await Promise.all([
+    getSettings(prisma, organizationId),
+    listAutopilotSites(prisma, organizationId),
+    listAutopilotSitesBlockedOnStyleGuide(prisma, organizationId),
   ]);
 
   const throughput = await loadSiteThroughput(
     prisma,
+    organizationId,
     sites.map((site) => site.id),
     rollingWindowStart(new Date()),
   );
@@ -77,10 +75,11 @@ export async function AutopilotPanel({
     return { site, target, stats, decision };
   });
 
-  const earliestEligible = rows
-    .map((r) => r.decision.detail.nextEligibleAt)
-    .filter((d): d is Date => d instanceof Date)
-    .sort((a, b) => a.getTime() - b.getTime())[0] ?? null;
+  const earliestEligible =
+    rows
+      .map((r) => r.decision.detail.nextEligibleAt)
+      .filter((d): d is Date => d instanceof Date)
+      .sort((a, b) => a.getTime() - b.getTime())[0] ?? null;
 
   const isRunning = settings.autopilot_enabled && rows.length > 0;
 
@@ -95,9 +94,7 @@ export async function AutopilotPanel({
         >
           <span
             aria-hidden="true"
-            className={`size-[7px] rounded-full ${
-              isRunning ? 'bg-accent' : 'border border-muted'
-            }`}
+            className={`size-[7px] rounded-full ${isRunning ? 'bg-accent' : 'border border-muted'}`}
           />
           <span>{settings.autopilot_enabled ? (rows.length > 0 ? 'running' : 'idle') : 'off'}</span>
         </span>
@@ -159,10 +156,7 @@ export async function AutopilotPanel({
         ) : (
           <ul className="grid gap-2 border-t border-border pt-3">
             {rows.map(({ site, target, stats, decision }) => (
-              <li
-                key={site.id}
-                className="rounded-[4px] border border-border bg-bg px-3 py-2.5"
-              >
+              <li key={site.id} className="rounded-[4px] border border-border bg-bg px-3 py-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate text-[13px] font-semibold text-fg">{site.name}</span>
                   <Badge tone={decision.slots === 1 ? 'default' : 'muted'}>

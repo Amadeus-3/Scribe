@@ -11,6 +11,7 @@ import {
   PIPELINE_EVENTS,
 } from '@scribe/core';
 import { inngest } from '../inngest/client';
+import { eventTenant } from './tenant';
 
 /**
  * Publish an article a human approved (Spec §10.1.1).
@@ -21,6 +22,10 @@ import { inngest } from '../inngest/client';
  * a real human with publish rights, and matches the payload's `reviewId`
  * against a Review row that only an authenticated session could have written.
  * A cron cannot satisfy any of that.
+ *
+ * The organisation is the article's, read from the database: the human check
+ * also denies an approver from any other organisation (`org_mismatch`), and a
+ * payload whose `siteId` is not the article's is refused before any of it.
  *
  * Per-article concurrency of 1 means a double-clicked Approve is serialized
  * rather than raced; the deterministic idempotency key then makes the second
@@ -42,13 +47,13 @@ export const publishOnApproval = inngest.createFunction(
     const data = ArticleApprovedDataSchema.parse(event.data);
 
     return step.run('publish', async () => {
+      // Throws NonRetriableError on a payload that does not match the article.
+      // A missing article is left to publishArticleToCms, which denies it.
+      await eventTenant(prisma, { kind: 'article', id: data.articleId }, { siteId: data.siteId });
       try {
-        const article = await publishArticleToCms(
-          prisma,
-          { id: data.actorId },
-          data.articleId,
-          { approval: { origin: 'approval_event', reviewId: data.reviewId } },
-        );
+        const article = await publishArticleToCms(prisma, { id: data.actorId }, data.articleId, {
+          approval: { origin: 'approval_event', reviewId: data.reviewId },
+        });
         return { articleId: article.id, status: article.status };
       } catch (e) {
         // A security denial, an illegal state, or a malformed payload is

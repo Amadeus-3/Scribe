@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
-import { getTestPrisma, truncateAll } from '../test/db';
+import { createTestUser, getTestPrisma, truncateAll } from '../test/db';
 import { AuthorizationError, type Actor } from '../auth/authorize';
 import { BudgetExceededError } from '../cost/usage';
 import {
@@ -60,12 +60,12 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await truncateAll(db);
-  const a = await db.user.create({ data: { email: 'admin@test.local', role: 'ADMIN' } });
-  const e = await db.user.create({ data: { email: 'editor@test.local', role: 'EDITOR' } });
-  const v = await db.user.create({ data: { email: 'viewer@test.local', role: 'VIEWER' } });
-  admin = { id: a.id, role: 'ADMIN' };
-  editor = { id: e.id, role: 'EDITOR' };
-  viewer = { id: v.id, role: 'VIEWER' };
+  const a = (await createTestUser(db, { email: 'admin@test.local', role: 'ADMIN' })).user;
+  const e = (await createTestUser(db, { email: 'editor@test.local', role: 'EDITOR' })).user;
+  const v = (await createTestUser(db, { email: 'viewer@test.local', role: 'VIEWER' })).user;
+  admin = { id: a.id, role: 'ADMIN', organizationId: a.organizationId };
+  editor = { id: e.id, role: 'EDITOR', organizationId: e.organizationId };
+  viewer = { id: v.id, role: 'VIEWER', organizationId: v.organizationId };
 });
 
 const siteInput = { name: 'My Blog', baseUrl: 'https://blog.example.com' };
@@ -462,15 +462,21 @@ describe('article draft generation', () => {
     const publishFetch = async (url: string, init?: { method?: string; body?: unknown }) => {
       calls.push({ url, method: init?.method, body: init?.body });
       if (url.includes('/api/categories')) {
-        return jsonOk({ data: [{ id: 1, documentId: 'cat_doc', name: 'How to guides', slug: 'how-to-guides' }] });
+        return jsonOk({
+          data: [{ id: 1, documentId: 'cat_doc', name: 'How to guides', slug: 'how-to-guides' }],
+        });
       }
       if (url.includes('/api/tags')) {
-        return jsonOk({ data: [{ id: 1, documentId: 'tag_doc', name: 'investing', slug: 'investing' }] });
+        return jsonOk({
+          data: [{ id: 1, documentId: 'tag_doc', name: 'investing', slug: 'investing' }],
+        });
       }
       if (url.includes('/api/upload')) {
         return jsonOk([{ id: 99, url: 'https://cdn.example.com/inline.png' }]);
       }
-      return jsonOk({ data: { id: 7, documentId: 'art_doc', slug: 'how-to-build-an-emergency-fund' } });
+      return jsonOk({
+        data: { id: 7, documentId: 'art_doc', slug: 'how-to-build-an-emergency-fund' },
+      });
     };
 
     const published = await publishArticleToCms(db, admin, article.id, { fetchFn: publishFetch });
@@ -514,7 +520,9 @@ describe('article draft generation', () => {
     });
     const fetchFn = async (url: string) => {
       if (url.includes('/api/categories')) {
-        return jsonOk({ data: [{ id: 1, documentId: 'c1', name: 'How to guides', slug: 'how-to-guides' }] });
+        return jsonOk({
+          data: [{ id: 1, documentId: 'c1', name: 'How to guides', slug: 'how-to-guides' }],
+        });
       }
       if (url.includes('/api/tags')) {
         return jsonOk({
@@ -582,10 +590,14 @@ describe('article draft generation', () => {
     // Draft phase: the model assigns nothing, simulating a pre-feature article.
     const draftFetch = async (url: string) => {
       if (url.includes('/api/categories')) {
-        return jsonOk({ data: [{ id: 1, documentId: 'c1', name: 'How to guides', slug: 'how-to-guides' }] });
+        return jsonOk({
+          data: [{ id: 1, documentId: 'c1', name: 'How to guides', slug: 'how-to-guides' }],
+        });
       }
       if (url.includes('/api/tags')) {
-        return jsonOk({ data: [{ id: 1, documentId: 't1', name: 'Investing', slug: 'investing' }] });
+        return jsonOk({
+          data: [{ id: 1, documentId: 't1', name: 'Investing', slug: 'investing' }],
+        });
       }
       return jsonOk({
         choices: [
@@ -617,14 +629,25 @@ describe('article draft generation', () => {
     // Classify phase: the model picks a real category + a real tag + a made-up tag (dropped).
     const assignFetch = async (url: string) => {
       if (url.includes('/api/categories')) {
-        return jsonOk({ data: [{ id: 1, documentId: 'c1', name: 'How to guides', slug: 'how-to-guides' }] });
+        return jsonOk({
+          data: [{ id: 1, documentId: 'c1', name: 'How to guides', slug: 'how-to-guides' }],
+        });
       }
       if (url.includes('/api/tags')) {
-        return jsonOk({ data: [{ id: 1, documentId: 't1', name: 'Investing', slug: 'investing' }] });
+        return jsonOk({
+          data: [{ id: 1, documentId: 't1', name: 'Investing', slug: 'investing' }],
+        });
       }
       return jsonOk({
         choices: [
-          { message: { content: JSON.stringify({ categorySlug: 'how-to-guides', tagSlugs: ['investing', 'made-up'] }) } },
+          {
+            message: {
+              content: JSON.stringify({
+                categorySlug: 'how-to-guides',
+                tagSlugs: ['investing', 'made-up'],
+              }),
+            },
+          },
         ],
       });
     };
@@ -968,7 +991,9 @@ describe('article draft generation', () => {
     // Second publish → updates the existing entry in place (PUT), no new create.
     const republished = await publishArticleToCms(db, admin, article.id, { fetchFn: publishFetch });
     expect(republished.status).toBe('PUBLISHED');
-    expect(calls.some((c) => c.url.includes('/api/articles/doc_1') && c.method === 'PUT')).toBe(true);
+    expect(calls.some((c) => c.url.includes('/api/articles/doc_1') && c.method === 'PUT')).toBe(
+      true,
+    );
     expect(calls.some((c) => /\/api\/articles\?/.test(c.url) && c.method === 'POST')).toBe(false);
 
     const records = await listArticlePublishRecords(db, admin, article.id);
@@ -1193,7 +1218,13 @@ describe('keyword discovery (Phase 6)', () => {
 
     const result = await runSiteDiscovery(db, admin, site.id, {
       sources: [mockSource],
-      fetchFn: async () => ({ ok: true, status: 200, statusText: 'OK', json: async () => ({}), text: async () => '' }),
+      fetchFn: async () => ({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        json: async () => ({}),
+        text: async () => '',
+      }),
     });
 
     expect(result.created).toBe(1);
@@ -1254,6 +1285,9 @@ describe('usage + budget (cost accounting, Spec §7.4 / §10.7)', () => {
       where: { articleId: article.id, purpose: 'draft' },
     });
     expect(usage).not.toBeNull();
+    // Spend lands on the site's organisation and brand, which the budget reads.
+    expect(usage?.organizationId).toBe(admin.organizationId);
+    expect(usage?.brandId).toBe(site.brandId);
     expect(usage?.provider).toBe('openrouter');
     expect(usage?.inputTokens).toBe(100_000);
     expect(usage?.outputTokens).toBe(20_000);
@@ -1277,6 +1311,8 @@ describe('usage + budget (cost accounting, Spec §7.4 / §10.7)', () => {
     await updateSetting(db, admin, 'monthly_budget_usd', 0.01);
     await db.usageRecord.create({
       data: {
+        // The budget is per organisation, so the spend must be this org's.
+        organizationId: admin.organizationId,
         provider: 'openrouter',
         model: 'm',
         purpose: 'draft',

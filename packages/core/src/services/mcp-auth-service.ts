@@ -3,11 +3,7 @@ import type { McpToken, Prisma, PrismaClient } from '@prisma/client';
 import { z } from 'zod';
 import { AuthorizationError, type Actor } from '../auth/authorize';
 import { asMcpActor } from '../auth/mcp-actor';
-import {
-  constantTimeEquals,
-  generateTokenSecret,
-  hashTokenSecret,
-} from '../auth/auth-token';
+import { constantTimeEquals, generateTokenSecret, hashTokenSecret } from '../auth/auth-token';
 import { auditActorFields } from '../auth/system-actor';
 import { recordAudit } from '../audit/audit-log';
 
@@ -53,13 +49,7 @@ export type McpTokenAuthResult =
     }
   | {
       ok: false;
-      reason:
-        | 'missing'
-        | 'malformed'
-        | 'not_found'
-        | 'revoked'
-        | 'expired'
-        | 'user_disabled';
+      reason: 'missing' | 'malformed' | 'not_found' | 'revoked' | 'expired' | 'user_disabled';
     };
 
 export const CreateMcpTokenInputSchema = z.object({
@@ -184,6 +174,7 @@ export async function createMcpToken(
       action: 'mcp.token.created',
       entityType: 'McpToken',
       entityId: created.id,
+      organizationId: actor.organizationId,
       metadata: {
         name: created.name,
         prefix,
@@ -205,15 +196,20 @@ export async function listUserMcpTokens(db: PrismaClient, actor: Actor): Promise
   return rows.map(toMcpTokenDTO);
 }
 
-/** Revoke an MCP token. Allowed for the token owner or an ADMIN. */
+/** Revoke an MCP token. Allowed for the token owner or an ADMIN of the owner's organisation. */
 export async function revokeMcpToken(
   db: PrismaClient,
   actor: Actor,
   tokenId: string,
   now: Date = new Date(),
 ): Promise<void> {
-  const existing = await db.mcpToken.findUnique({ where: { id: tokenId } });
-  if (!existing) {
+  const existing = await db.mcpToken.findUnique({
+    where: { id: tokenId },
+    include: { user: { select: { organizationId: true } } },
+  });
+  // A token of another organisation's user reads as missing: an ADMIN's reach
+  // stops at their own organisation, and its ids must not be probeable.
+  if (!existing || existing.user.organizationId !== actor.organizationId) {
     throw new McpAuthError('MCP token not found.');
   }
   if (existing.userId !== actor.id && actor.role !== 'ADMIN') {
@@ -233,6 +229,7 @@ export async function revokeMcpToken(
       action: 'mcp.token.revoked',
       entityType: 'McpToken',
       entityId: tokenId,
+      organizationId: existing.user.organizationId,
       metadata: {
         name: existing.name,
         targetUserId: existing.userId,
@@ -262,7 +259,7 @@ export async function authenticateMcpToken(
   const record = await db.mcpToken.findUnique({
     where: { tokenHash },
     include: {
-      user: { select: { id: true, email: true, role: true, status: true } },
+      user: { select: { id: true, email: true, role: true, status: true, organizationId: true } },
     },
   });
 
@@ -290,7 +287,12 @@ export async function authenticateMcpToken(
 
   return {
     ok: true,
-    actor: asMcpActor({ id: record.user.id, role: record.user.role }, record.id),
+    // The organisation comes from the live user row, never from the client, so
+    // every tool call runs inside the token owner's own tenant.
+    actor: asMcpActor(
+      { id: record.user.id, role: record.user.role, organizationId: record.user.organizationId },
+      record.id,
+    ),
     userEmail: record.user.email,
     tokenId: record.id,
   };
@@ -413,6 +415,7 @@ export async function createOAuthAuthorizationCode(
       action: 'mcp.oauth.authorized',
       entityType: 'OAuthClient',
       entityId: client.clientId,
+      organizationId: actor.organizationId,
       metadata: {
         clientName: client.clientName,
         scope,
@@ -478,7 +481,7 @@ export async function exchangeOAuthAuthorizationCode(
     where: { codeHash },
     include: {
       client: { select: { clientId: true, clientName: true } },
-      user: { select: { id: true, role: true, status: true } },
+      user: { select: { id: true, role: true, status: true, organizationId: true } },
     },
   });
 
@@ -509,7 +512,11 @@ export async function exchangeOAuthAuthorizationCode(
   const { rawToken, tokenHash, prefix } = makeRawMcpToken();
   const expiresAt = new Date(now.getTime() + OAUTH_TOKEN_TTL_SECONDS * 1000);
   const tokenName = `${authCode.client.clientName} (OAuth)`.slice(0, 80);
-  const actor: Actor = { id: authCode.user.id, role: authCode.user.role };
+  const actor: Actor = {
+    id: authCode.user.id,
+    role: authCode.user.role,
+    organizationId: authCode.user.organizationId,
+  };
 
   await db.$transaction(async (tx) => {
     const consumed = await tx.oAuthAuthCode.updateMany({
@@ -536,6 +543,7 @@ export async function exchangeOAuthAuthorizationCode(
       action: 'mcp.token.issuedViaOAuth',
       entityType: 'McpToken',
       entityId: created.id,
+      organizationId: actor.organizationId,
       metadata: {
         clientId: authCode.client.clientId,
         clientName: authCode.client.clientName,

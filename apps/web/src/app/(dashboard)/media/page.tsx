@@ -1,4 +1,4 @@
-import { can, listBrandMediaFiles, prisma, type MediaFileDTO } from '@scribe/core';
+import { can, listBrandMediaFiles, prisma, scopeFor, type MediaFileDTO } from '@scribe/core';
 import { requireActor } from '@/lib/session';
 import { getActiveBrandContext } from '@/lib/brand-context';
 import { Badge, Card, EmptyState, Field, PageHeader, inputClass } from '@/components/ui';
@@ -13,18 +13,7 @@ export default async function MediaLibraryPage() {
     ? await listBrandMediaFiles(prisma, actor, activeBrand.id, {}, scope)
     : (
         await Promise.all(
-          brands.map((b) =>
-            listBrandMediaFiles(
-              prisma,
-              actor,
-              b.id,
-              {},
-              {
-                organizationId: b.organizationId,
-                brandId: b.id,
-              },
-            ),
-          ),
+          brands.map((b) => listBrandMediaFiles(prisma, actor, b.id, {}, scopeFor(actor, b.id))),
         )
       ).flat();
   // Finished files live on their asset's page, and voice tracks are only parts of

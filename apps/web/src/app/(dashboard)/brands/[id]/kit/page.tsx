@@ -7,6 +7,7 @@ import {
   listBrandKitSuggestions,
   listBrandKitVersions,
   prisma,
+  scopeFor,
 } from '@scribe/core';
 import type { TemplateBrandKit } from '@scribe/templates';
 import { requireActor } from '@/lib/session';
@@ -29,29 +30,16 @@ import {
   saveBrandKitAction,
 } from '@/server/actions';
 
-export default async function BrandKitPage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
+export default async function BrandKitPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const actor = await requireActor();
   const brand = await getBrand(prisma, actor, id);
   if (!brand) notFound();
 
   const [snapshot, versions, suggestions] = await Promise.all([
-    getOrDefaultBrandKitSnapshot(prisma, actor, brand.id, {
-      organizationId: brand.organizationId,
-      brandId: brand.id,
-    }),
-    listBrandKitVersions(prisma, actor, brand.id, {
-      organizationId: brand.organizationId,
-      brandId: brand.id,
-    }),
-    listBrandKitSuggestions(prisma, actor, brand.id, {
-      organizationId: brand.organizationId,
-      brandId: brand.id,
-    }),
+    getOrDefaultBrandKitSnapshot(prisma, actor, brand.id, scopeFor(actor, brand.id)),
+    listBrandKitVersions(prisma, actor, brand.id, scopeFor(actor, brand.id)),
+    listBrandKitSuggestions(prisma, actor, brand.id, scopeFor(actor, brand.id)),
   ]);
 
   const canEdit = can(actor.role, 'brandKit.update');
@@ -385,9 +373,7 @@ export default async function BrandKitPage({
               </div>
             </ActionForm>
           ) : (
-            <p className="text-sm text-muted">
-              Only Editors and Admins can modify the Brand Kit.
-            </p>
+            <p className="text-sm text-muted">Only Editors and Admins can modify the Brand Kit.</p>
           )}
         </Card>
 
@@ -487,7 +473,10 @@ export default async function BrandKitPage({
               <ul className="mt-3 space-y-1 text-xs text-muted">
                 {snapshot.palette.adjustments.map((adj, idx) => (
                   <li key={`${adj.role}-${idx}`}>
-                    <strong>{adj.scheme}.{adj.role}:</strong> {adj.originalHex} → {adj.adjustedHex} ({adj.reason})
+                    <strong>
+                      {adj.scheme}.{adj.role}:
+                    </strong>{' '}
+                    {adj.originalHex} → {adj.adjustedHex} ({adj.reason})
                   </li>
                 ))}
               </ul>
@@ -507,7 +496,10 @@ export default async function BrandKitPage({
             ) : (
               <ul className="space-y-1.5 text-xs">
                 {versions.map((v) => (
-                  <li key={v.id} className="flex items-center justify-between border-b border-border/60 py-1.5 last:border-0">
+                  <li
+                    key={v.id}
+                    className="flex items-center justify-between border-b border-border/60 py-1.5 last:border-0"
+                  >
                     <span className="font-medium text-fg">v{v.version}</span>
                     <span className="text-muted">{v.createdAt.toISOString().slice(0, 10)}</span>
                   </li>

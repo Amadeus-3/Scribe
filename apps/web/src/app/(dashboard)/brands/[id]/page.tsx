@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { can, getBrand, listSites, prisma } from '@scribe/core';
+import { can, getBrand, listSites, prisma, scopeFor } from '@scribe/core';
 import { requireActor } from '@/lib/session';
 import {
   Badge,
@@ -16,20 +16,13 @@ import { ActionForm } from '@/components/action-form';
 import { InlineActionForm } from '@/components/inline-action-form';
 import { setBrandStatusAction, updateBrandAction } from '@/server/actions';
 
-export default async function BrandDetailPage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
+export default async function BrandDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const actor = await requireActor();
   const brand = await getBrand(prisma, actor, id);
   if (!brand) notFound();
 
-  const sites = await listSites(prisma, actor, {
-    organizationId: brand.organizationId,
-    brandId: brand.id,
-  });
+  const sites = await listSites(prisma, actor, scopeFor(actor, brand.id));
   const canEdit = can(actor.role, 'brand.update');
   const canArchive = can(actor.role, 'brand.archive');
 
@@ -41,7 +34,10 @@ export default async function BrandDetailPage({
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <StatusBadge status={brand.status} />
-            <Link href={`/brands/${brand.id}/kit`} className={buttonClass({ variant: 'primary', size: 'sm' })}>
+            <Link
+              href={`/brands/${brand.id}/kit`}
+              className={buttonClass({ variant: 'primary', size: 'sm' })}
+            >
               Brand Kit & Preview
             </Link>
             <Link href="/brands" className={buttonClass({ variant: 'secondary', size: 'sm' })}>
@@ -52,11 +48,20 @@ export default async function BrandDetailPage({
       />
 
       <div className="grid gap-4 lg:grid-cols-[1fr_380px]">
-        <Card title="Brand settings" description="Identity metadata and language defaults for this brand.">
+        <Card
+          title="Brand settings"
+          description="Identity metadata and language defaults for this brand."
+        >
           {canEdit ? (
             <ActionForm action={updateBrandAction.bind(null, brand.id)} submitLabel="Save brand">
               <Field label="Name" name="name">
-                <input id="name" name="name" required defaultValue={brand.name} className={inputClass} />
+                <input
+                  id="name"
+                  name="name"
+                  required
+                  defaultValue={brand.name}
+                  className={inputClass}
+                />
               </Field>
               <Field label="Primary website URL" name="primaryUrl">
                 <input
@@ -69,9 +74,19 @@ export default async function BrandDetailPage({
                 />
               </Field>
               <Field label="Slug" name="slug">
-                <input id="slug" name="slug" required defaultValue={brand.slug} className={inputClass} />
+                <input
+                  id="slug"
+                  name="slug"
+                  required
+                  defaultValue={brand.slug}
+                  className={inputClass}
+                />
               </Field>
-              <Field label="Languages" name="languages" hint="Comma-separated BCP-47 codes, e.g. en, ar">
+              <Field
+                label="Languages"
+                name="languages"
+                hint="Comma-separated BCP-47 codes, e.g. en, ar"
+              >
                 <input
                   id="languages"
                   name="languages"
@@ -80,7 +95,12 @@ export default async function BrandDetailPage({
                 />
               </Field>
               <Field label="Timezone" name="timezone">
-                <input id="timezone" name="timezone" defaultValue={brand.timezone} className={inputClass} />
+                <input
+                  id="timezone"
+                  name="timezone"
+                  defaultValue={brand.timezone}
+                  className={inputClass}
+                />
               </Field>
             </ActionForm>
           ) : (
@@ -150,7 +170,10 @@ export default async function BrandDetailPage({
           ) : (
             <ul className="divide-y divide-border">
               {sites.map((site) => (
-                <li key={site.id} className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                <li
+                  key={site.id}
+                  className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"
+                >
                   <div className="min-w-0">
                     <Link
                       href={`/sites/${site.id}`}

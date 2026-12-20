@@ -3,7 +3,7 @@ import type { PrismaClient } from '@prisma/client';
 import type { Actor } from '../auth/authorize';
 import { extractBrandFromPublicSite, runBrandExtraction } from './brand-extract';
 
-const admin: Actor = { id: 'u_admin', role: 'ADMIN' };
+const admin: Actor = { id: 'u_admin', role: 'ADMIN', organizationId: 'org_default' };
 
 describe('brand-extract', () => {
   it('extracts logos, colors, Google Fonts, handles, and LLM context pack with sourceUrls', async () => {
@@ -38,27 +38,28 @@ describe('brand-extract', () => {
       text: async () => html,
     }));
 
-    const llmFetchFn = vi.fn<typeof fetch>(async () =>
-      new Response(
-        JSON.stringify({
-          choices: [
-            {
-              message: {
-                content: JSON.stringify({
-                  tone: 'Confident and concise',
-                  audience: 'Design teams',
-                  summary: 'Acme Studio builds automated design tools.',
-                  differentiators: ['Zero manual formatting'],
-                  proofPoints: [
-                    { claim: '10,000+ teams onboarded', sourceUrl: 'https://brand.example.com/' },
-                  ],
-                }),
+    const llmFetchFn = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    tone: 'Confident and concise',
+                    audience: 'Design teams',
+                    summary: 'Acme Studio builds automated design tools.',
+                    differentiators: ['Zero manual formatting'],
+                    proofPoints: [
+                      { claim: '10,000+ teams onboarded', sourceUrl: 'https://brand.example.com/' },
+                    ],
+                  }),
+                },
               },
-            },
-          ],
-        }),
-        { status: 200 },
-      ),
+            ],
+          }),
+          { status: 200 },
+        ),
     );
 
     const payload = await extractBrandFromPublicSite({
@@ -83,13 +84,15 @@ describe('brand-extract', () => {
 
   it('writes ONLY BrandKitSuggestion and never mutates BrandKit directly', async () => {
     const kitUpsert = vi.fn();
-    const suggestionCreate = vi.fn().mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
-      id: 'sug_1',
-      brandId: 'brand_1',
-      status: 'pending',
-      payload: data.payload,
-      createdAt: new Date(),
-    }));
+    const suggestionCreate = vi
+      .fn()
+      .mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+        id: 'sug_1',
+        brandId: 'brand_1',
+        status: 'pending',
+        payload: data.payload,
+        createdAt: new Date(),
+      }));
     const tx = {
       brandKitSuggestion: { create: suggestionCreate },
       auditLog: { create: vi.fn().mockResolvedValue({}) },

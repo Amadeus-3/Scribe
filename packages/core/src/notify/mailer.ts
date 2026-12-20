@@ -74,13 +74,14 @@ export async function sendEmailWith(
   }
 }
 
-/** Returns false when email is not configured, rather than throwing. */
+/** Sends on behalf of one organisation. Returns false when email is not configured, rather than throwing. */
 export async function sendEmail(
   db: PrismaClient,
+  organizationId: string,
   email: OutboundEmail,
   createTransport: TransportFactory = defaultFactory,
 ): Promise<boolean> {
-  const resolved = await resolveEmailConfig(db);
+  const resolved = await resolveEmailConfig(db, organizationId);
   if (!resolved) {
     logger.warn(
       { subject: email.subject },

@@ -8,9 +8,11 @@ import {
   bootstrapAdmin,
   redeemAuthCode,
   requestPasswordReset,
-  resolveEmailConfig,
-  sendEmailWith,
+  findUserIdByEmail,
+  getUserAccess,
+  sendEmail,
   passwordResetEmail,
+  EMAIL_PROVIDER,
 } from '@scribe/core';
 import { signIn, signOut } from '@/auth';
 import { absoluteUrl, appHost, safeRedirectPath } from '@/lib/app-url';
@@ -139,15 +141,28 @@ const FORGOT_MESSAGE =
   'If that address has an account, a reset link is on its way. It is valid for one hour.';
 
 /**
- * Same reply whether or not the address exists. Without SMTP there is nothing
- * to send, and saying so reveals nothing, so the page can point at the admin.
+ * Whether this instance can email anyone at all: the platform sender from the
+ * environment, or SMTP saved by any organisation. Deliberately not decided per
+ * address: which organisation an address belongs to (and whether that one has
+ * email) must not change the reply.
+ */
+async function instanceCanEmail(): Promise<boolean> {
+  const env = getEnv();
+  if (env.EMAIL_SERVER && env.EMAIL_FROM) return true;
+  const stored = await prisma.providerCredential.count({ where: { provider: EMAIL_PROVIDER } });
+  return stored > 0;
+}
+
+/**
+ * Same reply whether or not the address exists. Without any email delivery on
+ * the instance there is nothing to send, and saying so reveals nothing, so the
+ * page can point at the admin.
  */
 export async function forgotPasswordAction(
   _prev: FormState,
   formData: FormData,
 ): Promise<FormState> {
-  const resolved = await resolveEmailConfig(prisma);
-  if (!resolved) {
+  if (!(await instanceCanEmail())) {
     return {
       ok: true,
       message:
@@ -156,10 +171,17 @@ export async function forgotPasswordAction(
   }
   try {
     await requestPasswordReset(prisma, str(formData.get('email')), async (to, issued) => {
-      const host = appHost();
-      await sendEmailWith(resolved.config, {
+      // Nobody is signed in here, so the sender is the one of the organisation
+      // the address belongs to (its own SMTP, else the platform's).
+      const userId = await findUserIdByEmail(prisma, to);
+      const access = userId ? await getUserAccess(prisma, userId) : null;
+      if (!access) return;
+      await sendEmail(prisma, access.organizationId, {
         to: [to],
-        ...passwordResetEmail({ resetUrl: absoluteUrl(`/reset?code=${issued.code}`), host }),
+        ...passwordResetEmail({
+          resetUrl: absoluteUrl(`/reset?code=${issued.code}`),
+          host: appHost(),
+        }),
       });
     });
   } catch (e) {

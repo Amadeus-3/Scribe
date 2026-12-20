@@ -3,6 +3,7 @@ import { cookies } from 'next/headers';
 import {
   listBrands,
   prisma,
+  scopeFor,
   type Actor,
   type BrandDTO,
   type TenantScope,
@@ -14,16 +15,24 @@ export interface ActiveBrandContext {
   brands: BrandDTO[];
   activeBrand: BrandDTO | null;
   activeBrandId: string | null;
-  scope: TenantScope | undefined;
+  /**
+   * Always the actor's organisation, narrowed to the active brand when one is
+   * picked. "All brands" is the whole organisation, never an unscoped query.
+   */
+  scope: TenantScope;
 }
 
 const loadBrandContext = cache(
-  async (actorId: string, role: Actor['role']): Promise<ActiveBrandContext> => {
-    const [brands, cookieStore] = await Promise.all([
-      listBrands(prisma, { id: actorId, role }),
-      cookies(),
-    ]);
+  async (
+    actorId: string,
+    role: Actor['role'],
+    organizationId: string,
+  ): Promise<ActiveBrandContext> => {
+    const actor: Actor = { id: actorId, role, organizationId };
+    const [brands, cookieStore] = await Promise.all([listBrands(prisma, actor), cookies()]);
     const cookieBrandId = cookieStore.get(BRAND_COOKIE_NAME)?.value?.trim() || null;
+    // `brands` only holds the actor's organisation, so a cookie naming another
+    // organisation's brand finds nothing here and falls back to "All brands".
     const activeBrand = cookieBrandId
       ? (brands.find((brand) => brand.id === cookieBrandId) ?? null)
       : null;
@@ -32,9 +41,7 @@ const loadBrandContext = cache(
       brands,
       activeBrand,
       activeBrandId: activeBrand?.id ?? null,
-      scope: activeBrand
-        ? { organizationId: activeBrand.organizationId, brandId: activeBrand.id }
-        : undefined,
+      scope: scopeFor(actor, activeBrand?.id),
     };
   },
 );
@@ -44,5 +51,5 @@ const loadBrandContext = cache(
  * cookie against the brands the signed-in user may read (memoized per request).
  */
 export async function getActiveBrandContext(actor: Actor): Promise<ActiveBrandContext> {
-  return loadBrandContext(actor.id, actor.role);
+  return loadBrandContext(actor.id, actor.role, actor.organizationId);
 }

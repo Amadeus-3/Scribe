@@ -93,6 +93,10 @@ model User {
   name           String?
   role           Role            @default(VIEWER)
   status         UserStatus      @default(ACTIVE)
+  // The one workspace this person belongs to (v1: one organisation per user).
+  // Every actor carries it, and every tenant query is scoped by it.
+  organizationId String
+  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   // Who invited this user (a User.id). Plain string, not a relation, so an
   // inviter can never be blocked from deletion by their invitees.
   invitedById    String?
@@ -114,6 +118,8 @@ model User {
   auditLogs      AuditLog[]
   mcpTokens      McpToken[]
   oauthAuthCodes OAuthAuthCode[]
+
+  @@index([organizationId])
 }
 
 /// Why a token is being handed out. INVITE lets an invitee set their first
@@ -204,6 +210,7 @@ model Organization {
   name                String
   slug                String               @unique
   plan                String               @default("self_hosted")
+  users               User[]
   brands              Brand[]
   mediaFiles          MediaFile[]
   settings            Setting[]

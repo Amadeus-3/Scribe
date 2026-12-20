@@ -7,10 +7,12 @@ import { CrossTenantAccessError } from '../tenancy/scope';
 import { buildRepurposeBriefFromArticle } from './brief-generator';
 import {
   evaluateCampaignAutopilotPacing,
+  fanOutCampaignAssets,
   getCampaign,
+  saveCampaignBrief,
 } from './campaign-service';
 
-const editorActor = { id: 'usr_ed', email: 'ed@example.com', role: 'EDITOR' as const };
+const editorActor = { id: 'usr_ed', role: 'EDITOR' as const, organizationId: 'org_1' };
 
 describe('campaign/service, facts traceability, pacing & budgets', () => {
   it('builds a valid CampaignBrief from a published article including BrandKit proof points', () => {
@@ -64,6 +66,42 @@ describe('campaign/service, facts traceability, pacing & budgets', () => {
     expect(CrossTenantAccessError).toBeDefined();
   });
 
+  it('hides and refuses to change another organisation’s campaign', async () => {
+    const update = vi.fn();
+    const mockDb = {
+      campaign: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: 'cmp_1',
+          brandId: 'brd_1',
+          brand: { organizationId: 'org_2' },
+        }),
+        update,
+      },
+      $transaction: vi.fn(),
+    } as unknown as PrismaClient;
+
+    expect(await getCampaign(mockDb, editorActor, 'cmp_1')).toBeNull();
+    const adminActor = { ...editorActor, role: 'ADMIN' as const };
+    await expect(
+      saveCampaignBrief(mockDb, adminActor, 'cmp_1', {
+        topic: 'x',
+        angle: 'x',
+        audience: 'x',
+        coreMessage: 'x',
+        keyPoints: ['x', 'y', 'z'],
+        cta: { text: 'x' },
+        facts: [],
+      }),
+    ).rejects.toBeInstanceOf(CrossTenantAccessError);
+    await expect(fanOutCampaignAssets(mockDb, adminActor, 'cmp_1')).rejects.toBeInstanceOf(
+      CrossTenantAccessError,
+    );
+    await expect(
+      getCampaign(mockDb, editorActor, 'cmp_1', { organizationId: 'org_2' }),
+    ).rejects.toBeInstanceOf(CrossTenantAccessError);
+    expect(update).not.toHaveBeenCalled();
+  });
+
   it('respects autopilot backlog caps when evaluating campaign pacing', async () => {
     const mockDb = {
       setting: {
@@ -78,6 +116,7 @@ describe('campaign/service, facts traceability, pacing & budgets', () => {
       },
       mediaAsset: { count: vi.fn().mockResolvedValue(3) },
       keyword: { count: vi.fn().mockResolvedValue(5) },
+      brand: { findUnique: vi.fn().mockResolvedValue({ id: 'brd_1', organizationId: 'org_1' }) },
     } as unknown as PrismaClient;
 
     const decision = await evaluateCampaignAutopilotPacing(
@@ -88,6 +127,15 @@ describe('campaign/service, facts traceability, pacing & budgets', () => {
     );
     expect(decision.slots).toBe(0);
     expect(decision.reason).toBe('unreviewed_backlog_full');
+    // Every count stays inside the organisation, not just the brand id.
+    expect(mockDb.mediaAsset.count).toHaveBeenCalledWith({
+      where: expect.objectContaining({ brand: { organizationId: 'org_1' }, brandId: 'brd_1' }),
+    });
+
+    // A brand of another organisation is not paced with this one's settings.
+    await expect(
+      evaluateCampaignAutopilotPacing(mockDb, 'brd_1', 'org_2', new Date('2026-12-13T12:00:00Z')),
+    ).rejects.toBeInstanceOf(CrossTenantAccessError);
   });
 
   it('blocks spend above per_campaign_cost_ceiling_usd and per_asset_cost_ceiling_usd', async () => {
@@ -114,11 +162,11 @@ describe('campaign/service, facts traceability, pacing & budgets', () => {
     } as unknown as PrismaClient;
 
     await expect(
-      assertWithinBudget(mockDb, { campaignId: 'cmp_1' }),
+      assertWithinBudget(mockDb, { organizationId: 'org_1', campaignId: 'cmp_1' }),
     ).rejects.toThrow(BudgetExceededError);
 
     await expect(
-      assertWithinBudget(mockDb, { assetId: 'ast_1' }),
+      assertWithinBudget(mockDb, { organizationId: 'org_1', assetId: 'ast_1' }),
     ).rejects.toThrow(BudgetExceededError);
   });
 });

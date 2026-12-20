@@ -4,15 +4,12 @@ import type { Actor } from '../auth/authorize';
 import type { BrandKitSnapshot } from '../brand/schemas';
 import type { MediaStorage } from '../media/storage';
 import { uploadMediaFile, type MediaFileDTO } from '../media/media-service';
-import type { TenantScope } from '../tenancy/scope';
+import type { ScopeNarrowing } from '../tenancy/scope';
 
 const FIXED_NEGATIVE_INSTRUCTIONS =
   'no text, no letters, no words, no typography, no logos, no watermarks, clean photography or illustration only';
 
-export function buildImagePoolPrompt(
-  conceptPrompt: string,
-  brandKit: BrandKitSnapshot,
-): string {
+export function buildImagePoolPrompt(conceptPrompt: string, brandKit: BrandKitSnapshot): string {
   const styleSuffix = brandKit.visualStyle.promptSuffix.trim();
   const donts = brandKit.visualStyle.dontList.join(', ');
   return [
@@ -64,7 +61,7 @@ export async function generateCampaignImagePool(
     brandKit: BrandKitSnapshot;
     concepts: string[];
     generateImage: ImageGeneratorFn;
-    scope?: TenantScope;
+    scope?: ScopeNarrowing;
   },
 ): Promise<CampaignImagePoolEntry[]> {
   const pool: CampaignImagePoolEntry[] = [];

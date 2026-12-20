@@ -9,8 +9,12 @@ import {
   BrandUpdateSchema,
   slugifyBrandName,
 } from '../domain/brand';
-import { DEFAULT_ORGANIZATION_ID, ensureDefaultOrganization } from '../tenancy/organization';
-import { assertBrandInScope, brandWhere, type TenantScope } from '../tenancy/scope';
+import {
+  assertBrandInScope,
+  brandWhere,
+  resolveScope,
+  type ScopeNarrowing,
+} from '../tenancy/scope';
 
 export interface BrandDTO {
   id: string;
@@ -67,11 +71,12 @@ async function resolveUniqueBrandSlug(
 export async function listBrands(
   db: PrismaClient,
   actor: Actor,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<BrandDTO[]> {
-  authorize(actor, 'brand.read', scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'brand.read', s);
   const rows = await db.brand.findMany({
-    where: brandWhere(scope),
+    where: brandWhere(s),
     include: { _count: { select: { sites: true } } },
     orderBy: [{ status: 'asc' }, { name: 'asc' }],
   });
@@ -82,11 +87,14 @@ export async function getBrand(
   db: PrismaClient,
   actor: Actor,
   id: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<BrandDTO | null> {
-  authorize(actor, 'brand.read', { ...scope, brandId: id });
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'brand.read', { ...s, brandId: id });
   const row = await db.brand.findFirst({
-    where: { id, ...brandWhere(scope) },
+    // AND, not a spread: brandWhere() sets `id` itself when narrowed to a brand,
+    // and a spread would let that narrowing replace the requested id.
+    where: { AND: [{ id }, brandWhere(s)] },
     include: { _count: { select: { sites: true } } },
   });
   return row ? toBrandDTO(row) : null;
@@ -96,21 +104,17 @@ export async function createBrand(
   db: PrismaClient,
   actor: Actor,
   rawInput: unknown,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<BrandDTO> {
-  const organizationId = scope?.organizationId ?? actor.organizationId ?? DEFAULT_ORGANIZATION_ID;
+  // A new brand always lands in the actor's own organisation (which exists:
+  // every user row references it). A narrowing can only refuse, never redirect.
+  const { organizationId } = resolveScope(actor, scope);
   authorize(actor, 'brand.create', { organizationId });
   const data = BrandInputSchema.parse(rawInput);
 
   return db.$transaction(async (tx) => {
-    if (organizationId === DEFAULT_ORGANIZATION_ID) {
-      await ensureDefaultOrganization(tx);
-    }
-
     const baseSlug = data.slug ?? slugifyBrandName(data.name);
-    const slug = data.slug
-      ? data.slug
-      : await resolveUniqueBrandSlug(tx, organizationId, baseSlug);
+    const slug = data.slug ? data.slug : await resolveUniqueBrandSlug(tx, organizationId, baseSlug);
 
     const created = await tx.brand.create({
       data: {
@@ -147,12 +151,15 @@ export async function updateBrand(
   actor: Actor,
   id: string,
   rawInput: unknown,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<BrandDTO> {
-  const data = BrandUpdateSchema.parse(rawInput);
+  const s = resolveScope(actor, scope);
   return db.$transaction(async (tx) => {
-    const scoped = await assertBrandInScope(tx, id, scope);
+    const scoped = await assertBrandInScope(tx, id, s);
     authorize(actor, 'brand.update', { organizationId: scoped.organizationId, brandId: id });
+    // Parsed only once the brand is known to be ours, so a foreign id gets the
+    // same 404 whatever the input looks like.
+    const data = BrandUpdateSchema.parse(rawInput);
 
     const slug = data.slug
       ? await resolveUniqueBrandSlug(tx, scoped.organizationId, data.slug, id)
@@ -193,13 +200,14 @@ export async function setBrandStatus(
   actor: Actor,
   id: string,
   rawStatus: BrandStatus,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<BrandDTO> {
+  const s = resolveScope(actor, scope);
   const status = BrandStatusSchema.parse(rawStatus);
   const actionName = status === 'ARCHIVED' ? 'brand.archive' : 'brand.update';
 
   return db.$transaction(async (tx) => {
-    const scoped = await assertBrandInScope(tx, id, scope);
+    const scoped = await assertBrandInScope(tx, id, s);
     authorize(actor, actionName, { organizationId: scoped.organizationId, brandId: id });
 
     const updated = await tx.brand.update({

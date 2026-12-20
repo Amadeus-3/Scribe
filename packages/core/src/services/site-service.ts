@@ -12,13 +12,13 @@ import {
   type CmsCredentials,
   type SiteCredentialsSummary,
 } from '../domain/site';
-import { DEFAULT_ORGANIZATION_ID, ensureDefaultOrganization } from '../tenancy/organization';
 import {
   CrossTenantAccessError,
   assertBrandInScope,
   assertSiteInScope,
+  resolveScope,
   siteWhere,
-  type TenantScope,
+  type ScopeNarrowing,
 } from '../tenancy/scope';
 
 /**
@@ -126,9 +126,6 @@ async function createAutoBrandForSite(
   name: string,
   baseUrl: string,
 ): Promise<{ id: string; organizationId: string }> {
-  if (organizationId === DEFAULT_ORGANIZATION_ID) {
-    await ensureDefaultOrganization(tx);
-  }
   const baseSlug = slugifyBrandName(name);
   let slug = baseSlug;
   for (let suffix = 2; suffix < 100; suffix += 1) {
@@ -154,11 +151,12 @@ async function createAutoBrandForSite(
 export async function listSites(
   db: PrismaClient,
   actor: Actor,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<SiteDTO[]> {
-  authorize(actor, 'site.read', scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'site.read', s);
   const sites = await db.site.findMany({
-    where: siteWhere(scope),
+    where: siteWhere(s),
     orderBy: { createdAt: 'desc' },
   });
   return sites.map(toSiteDTO);
@@ -168,10 +166,11 @@ export async function getSite(
   db: PrismaClient,
   actor: Actor,
   id: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<SiteDTO | null> {
-  authorize(actor, 'site.read', scope);
-  const site = await db.site.findFirst({ where: { id, ...siteWhere(scope) } });
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'site.read', s);
+  const site = await db.site.findFirst({ where: { id, ...siteWhere(s) } });
   return site ? toSiteDTO(site) : null;
 }
 
@@ -179,24 +178,22 @@ export async function createSite(
   db: PrismaClient,
   actor: Actor,
   input: unknown,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<SiteDTO> {
-  authorize(actor, 'site.create', scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'site.create', s);
   const data = SiteInputSchema.parse(input);
-  if (data.brandId && scope?.brandId && data.brandId !== scope.brandId) {
+  if (data.brandId && s.brandId && data.brandId !== s.brandId) {
     throw new CrossTenantAccessError('Brand not found.');
   }
-  const requestedBrandId = data.brandId ?? scope?.brandId;
+  const requestedBrandId = data.brandId ?? s.brandId;
 
   return db.$transaction(async (tx) => {
+    // A named brand must be one of the actor's; otherwise the auto-created brand
+    // goes into the actor's own organisation.
     const brand = requestedBrandId
-      ? await assertBrandInScope(tx, requestedBrandId, scope)
-      : await createAutoBrandForSite(
-          tx,
-          scope?.organizationId ?? actor.organizationId ?? DEFAULT_ORGANIZATION_ID,
-          data.name,
-          data.baseUrl,
-        );
+      ? await assertBrandInScope(tx, requestedBrandId, s)
+      : await createAutoBrandForSite(tx, s.organizationId, data.name, data.baseUrl);
 
     authorize(actor, 'site.create', {
       organizationId: brand.organizationId,
@@ -236,16 +233,19 @@ export async function updateSite(
   actor: Actor,
   id: string,
   input: unknown,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<SiteDTO> {
-  authorize(actor, 'site.update', scope);
-  const data = SiteInputSchema.parse(input);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'site.update', s);
   return db.$transaction(async (tx) => {
-    const scoped = await assertSiteInScope(tx, id, scope);
+    const scoped = await assertSiteInScope(tx, id, s);
     authorize(actor, 'site.update', {
       organizationId: scoped.organizationId,
       brandId: scoped.brandId,
     });
+    // Parsed only once the site is known to be ours, so a foreign id gets the
+    // same 404 whatever the input looks like.
+    const data = SiteInputSchema.parse(input);
     const current = await tx.site.findUniqueOrThrow({ where: { id } });
     const cmsTypeChanged = current.cmsType !== data.cmsType;
     const site = await tx.site.update({
@@ -281,11 +281,12 @@ export async function deleteSite(
   db: PrismaClient,
   actor: Actor,
   id: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<SiteDTO> {
-  authorize(actor, 'site.delete', scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'site.delete', s);
   return db.$transaction(async (tx) => {
-    const scoped = await assertSiteInScope(tx, id, scope);
+    const scoped = await assertSiteInScope(tx, id, s);
     authorize(actor, 'site.delete', {
       organizationId: scoped.organizationId,
       brandId: scoped.brandId,
@@ -310,11 +311,12 @@ export async function setSiteStatus(
   actor: Actor,
   id: string,
   status: SiteStatus,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<SiteDTO> {
-  authorize(actor, 'site.update', scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'site.update', s);
   return db.$transaction(async (tx) => {
-    const scoped = await assertSiteInScope(tx, id, scope);
+    const scoped = await assertSiteInScope(tx, id, s);
     authorize(actor, 'site.update', {
       organizationId: scoped.organizationId,
       brandId: scoped.brandId,
@@ -343,15 +345,16 @@ export async function setSiteCredentials(
   actor: Actor,
   id: string,
   credentials: unknown,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<void> {
-  authorize(actor, 'site.credentials.manage', scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'site.credentials.manage', s);
   const base = credentials && typeof credentials === 'object' ? credentials : {};
   const parsed = CmsCredentialsSchema.parse(
     'cmsType' in base ? base : { cmsType: 'WORDPRESS', ...base },
   );
   await db.$transaction(async (tx) => {
-    const scoped = await assertSiteInScope(tx, id, scope);
+    const scoped = await assertSiteInScope(tx, id, s);
     authorize(actor, 'site.credentials.manage', {
       organizationId: scoped.organizationId,
       brandId: scoped.brandId,
@@ -394,10 +397,11 @@ export async function getSiteCredentials(
   db: PrismaClient,
   actor: Actor,
   id: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<CmsCredentials | null> {
-  authorize(actor, 'site.credentials.manage', scope);
-  const scoped = await assertSiteInScope(db, id, scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'site.credentials.manage', s);
+  const scoped = await assertSiteInScope(db, id, s);
   authorize(actor, 'site.credentials.manage', {
     organizationId: scoped.organizationId,
     brandId: scoped.brandId,
@@ -415,10 +419,11 @@ export async function getSiteCredentialsSummary(
   db: PrismaClient,
   actor: Actor,
   id: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<SiteCredentialsSummary> {
-  authorize(actor, 'site.credentials.manage', scope);
-  const scoped = await assertSiteInScope(db, id, scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'site.credentials.manage', s);
+  const scoped = await assertSiteInScope(db, id, s);
   authorize(actor, 'site.credentials.manage', {
     organizationId: scoped.organizationId,
     brandId: scoped.brandId,

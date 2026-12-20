@@ -11,7 +11,13 @@ import {
   type RenderedMimeType,
 } from '../media/media-service';
 import type { MediaStorage } from '../media/storage';
-import type { TenantScope } from '../tenancy/scope';
+import {
+  CrossTenantAccessError,
+  assertAssetInScope,
+  resolveScope,
+  type ScopeNarrowing,
+  type TenantScope,
+} from '../tenancy/scope';
 
 export interface RenderContext {
   asset: AssetDetailDTO;
@@ -61,24 +67,30 @@ function collectImageIds(spec: AssetDetailDTO['spec']): string[] {
   return [...new Set(ids)];
 }
 
-/** Everything needed to draw one exact version of an asset, or null if it moved on. */
+/**
+ * Everything needed to draw one exact version of an asset, or null if it moved
+ * on (or is outside the actor's organisation, which looks the same). Pictures
+ * and logos are read from the asset's own brand only.
+ */
 export async function loadRenderContext(
   db: PrismaClient,
   storage: MediaStorage,
   actor: Actor,
-  args: { assetId: string; version: number; scope: TenantScope },
+  args: { assetId: string; version: number; scope?: ScopeNarrowing },
 ): Promise<RenderContext | null> {
-  const asset = await getAsset(db, actor, args.assetId, args.scope);
+  const s = resolveScope(actor, args.scope);
+  const asset = await getAsset(db, actor, args.assetId, s);
   if (!asset || asset.currentVersion !== args.version || asset.status !== 'RENDERING') return null;
+  const tenant: TenantScope = { organizationId: s.organizationId, brandId: asset.brandId };
 
   const [brand, brandKit] = await Promise.all([
     db.brand.findUniqueOrThrow({ where: { id: asset.brandId }, select: { name: true } }),
-    getOrDefaultBrandKitSnapshot(db, actor, asset.brandId, args.scope),
+    getOrDefaultBrandKitSnapshot(db, actor, asset.brandId, tenant),
   ]);
 
   const images: Record<string, string> = {};
   for (const id of collectImageIds(asset.spec)) {
-    images[id] = await loadImageDataUri(db, storage, actor, id, args.scope, false);
+    images[id] = await loadImageDataUri(db, storage, actor, id, tenant, false);
   }
   const { logos } = brandKit;
   const dark = 'colorScheme' in asset.spec && asset.spec.colorScheme !== 'light';
@@ -93,9 +105,7 @@ export async function loadRenderContext(
     brandName: brand.name,
     brandKit,
     images,
-    logoDataUri: logoId
-      ? await loadImageDataUri(db, storage, actor, logoId, args.scope, true)
-      : null,
+    logoDataUri: logoId ? await loadImageDataUri(db, storage, actor, logoId, tenant, true) : null,
   };
 }
 
@@ -110,7 +120,11 @@ export interface RenderedOutputInput {
   durationMs?: number;
 }
 
-/** Store rendered files and attach them to the version they were drawn from. */
+/**
+ * Store rendered files and attach them to the version they were drawn from.
+ * The files go to the asset's own brand as recorded in the database; a
+ * `brandId` that disagrees with it is refused like a missing asset.
+ */
 export async function saveRenderedOutputs(
   db: PrismaClient,
   storage: MediaStorage,
@@ -120,9 +134,13 @@ export async function saveRenderedOutputs(
     brandId: string;
     version: number;
     outputs: readonly RenderedOutputInput[];
-    scope: TenantScope;
+    scope?: ScopeNarrowing;
   },
 ): Promise<void> {
+  const scoped = await assertAssetInScope(db, args.assetId, resolveScope(actor, args.scope));
+  if (scoped.brandId !== args.brandId) throw new CrossTenantAccessError('Asset not found.');
+  const tenant: TenantScope = { organizationId: scoped.organizationId, brandId: scoped.brandId };
+
   const rows: Array<{ role: string; index: number; mediaFileId: string; renderHash: string }> = [];
   for (const output of args.outputs) {
     const file = await storeRenderedMediaFile(
@@ -130,7 +148,7 @@ export async function saveRenderedOutputs(
       storage,
       actor,
       {
-        brandId: args.brandId,
+        brandId: scoped.brandId,
         bytes: output.bytes,
         mimeType: output.mimeType,
         width: output.width ?? null,
@@ -138,7 +156,7 @@ export async function saveRenderedOutputs(
         durationMs: output.durationMs ?? null,
         provenance: { provider: 'renderer', assetId: args.assetId, version: args.version },
       },
-      args.scope,
+      tenant,
     );
     rows.push({
       role: output.role,
@@ -147,5 +165,5 @@ export async function saveRenderedOutputs(
       renderHash: output.renderHash,
     });
   }
-  await recordAssetOutputs(db, args.assetId, args.version, rows);
+  await recordAssetOutputs(db, args.assetId, args.version, rows, tenant);
 }

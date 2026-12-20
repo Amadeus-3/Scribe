@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { McpAuthError, prisma, validateOAuthAuthorizeRequest } from '@scribe/core';
-import { auth } from '@/auth';
+import { getActor } from '@/lib/session';
 import { AuthShell } from '@/components/auth-shell';
 import { CrossMark } from '@/components/brand';
 import { OAuthConsentForm } from '@/components/oauth-consent-form';
@@ -29,9 +29,10 @@ export default async function OAuthAuthorizePage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const rawParams = await searchParams;
-  const session = await auth();
+  // A session without an organisation counts as signed out (see getActor).
+  const actor = await getActor();
 
-  if (!session?.user?.id) {
+  if (!actor) {
     const qs = serializeQuery(rawParams);
     const returnTo = qs ? `/oauth/authorize?${qs}` : '/oauth/authorize';
     redirect(`/login?callbackUrl=${encodeURIComponent(returnTo)}`);
@@ -77,8 +78,8 @@ export default async function OAuthAuthorizePage({
     );
   }
 
-  const user = await prisma.user.findUnique({
-    where: { id: session.user.id },
+  const user = await prisma.user.findFirst({
+    where: { id: actor.id, organizationId: actor.organizationId },
     select: { email: true, role: true, status: true },
   });
 

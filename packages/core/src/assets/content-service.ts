@@ -18,7 +18,16 @@ import { getSettings, type Settings } from '../domain/settings';
 import { uploadMediaFile } from '../media/media-service';
 import type { MediaStorage } from '../media/storage';
 import { logger } from '../observability/logger';
-import { assertAssetInScope, assertCampaignInScope, type TenantScope } from '../tenancy/scope';
+import {
+  articleWhere,
+  assertAssetInScope,
+  assertCampaignInScope,
+  campaignWhere,
+  mediaFileWhere,
+  resolveScope,
+  type ScopeNarrowing,
+  type TenantScope,
+} from '../tenancy/scope';
 import { transitionAsset } from './asset-transitions';
 import { buildImagePoolPrompt } from './image-pool';
 import { generateAssetSpecWithLlm, type GenerateAssetSpecInput } from './spec-generator';
@@ -52,9 +61,10 @@ export async function ensureCampaignBrief(
   actor: Actor,
   campaignId: string,
   providers: ContentProviders,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<{ written: boolean }> {
-  const scoped = await assertCampaignInScope(db, campaignId, scope);
+  const s = resolveScope(actor, scope);
+  const scoped = await assertCampaignInScope(db, campaignId, s);
   authorize(actor, 'campaign.update', {
     organizationId: scoped.organizationId,
     brandId: scoped.brandId,
@@ -67,14 +77,12 @@ export async function ensureCampaignBrief(
 
   const [settings, brandKit] = await Promise.all([
     getSettings(db, scoped.organizationId),
-    getOrDefaultBrandKitSnapshot(db, actor, campaign.brandId, scope),
+    getOrDefaultBrandKitSnapshot(db, actor, campaign.brandId, s),
   ]);
   const model = settings.models.brief;
-  const spendScope = {
-    organizationId: scoped.organizationId,
-    brandId: campaign.brandId,
-    campaignId: campaign.id,
-  };
+  // The monthly budget is the organisation's; the brand only labels the spend.
+  const budgetScope = { organizationId: scoped.organizationId, campaignId: campaign.id };
+  const spendScope = { ...budgetScope, brandId: campaign.brandId };
 
   const brief = await generateCampaignBriefWithLlm({
     topic: campaign.title,
@@ -85,7 +93,7 @@ export async function ensureCampaignBrief(
     openRouterApiKey: providers.openRouterApiKey,
     model,
     fetchFn: providers.textFetchFn,
-    beforeCall: () => assertWithinBudget(db, spendScope),
+    beforeCall: () => assertWithinBudget(db, budgetScope),
     onUsage: (usage) =>
       recordUsage(db, {
         ...spendScope,
@@ -142,9 +150,10 @@ export async function generateAssetContent(
   actor: Actor,
   assetId: string,
   providers: ContentProviders,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<GenerateAssetContentResult> {
-  const scoped = await assertAssetInScope(db, assetId, scope);
+  const s = resolveScope(actor, scope);
+  const scoped = await assertAssetInScope(db, assetId, s);
   const resource = { organizationId: scoped.organizationId, brandId: scoped.brandId };
   authorize(actor, 'asset.edit', resource);
 
@@ -162,9 +171,9 @@ export async function generateAssetContent(
   const [brand, settings, brandKit, context, images, feedback] = await Promise.all([
     db.brand.findUniqueOrThrow({ where: { id: asset.brandId } }),
     getSettings(db, scoped.organizationId),
-    getOrDefaultBrandKitSnapshot(db, actor, asset.brandId, scope),
-    loadCampaignContext(db, asset),
-    listPoolImages(db, asset.brandId),
+    getOrDefaultBrandKitSnapshot(db, actor, asset.brandId, s),
+    loadCampaignContext(db, asset, resource),
+    listPoolImages(db, resource),
     db.assetReview.findFirst({
       where: { assetId, decision: { in: ['CHANGES_REQUESTED', 'REJECTED'] } },
       orderBy: { createdAt: 'desc' },
@@ -174,6 +183,11 @@ export async function generateAssetContent(
   const model = settings.models.draft;
   const spendScope = {
     ...resource,
+    campaignId: asset.campaignId,
+    assetId: asset.id,
+  };
+  const budgetScope = {
+    organizationId: resource.organizationId,
     campaignId: asset.campaignId,
     assetId: asset.id,
   };
@@ -203,7 +217,7 @@ export async function generateAssetContent(
     openRouterApiKey: providers.openRouterApiKey,
     model,
     fetchFn: providers.textFetchFn,
-    beforeCall: () => assertWithinBudget(db, spendScope),
+    beforeCall: () => assertWithinBudget(db, budgetScope),
     onUsage: (usage) =>
       recordUsage(db, {
         ...spendScope,
@@ -228,7 +242,7 @@ export async function generateAssetContent(
         settings,
         spendScope,
         providers: { ...providers, geminiApiKey: providers.geminiApiKey },
-        scope,
+        scope: resource,
       });
       spec = withImage(spec, asset.kind, mediaFileId);
       imageGenerated = true;
@@ -298,9 +312,9 @@ export async function markAssetFailed(
   actor: Actor,
   assetId: string,
   message: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<void> {
-  const scoped = await assertAssetInScope(db, assetId, scope);
+  const scoped = await assertAssetInScope(db, assetId, resolveScope(actor, scope));
   const asset = await db.mediaAsset.findUniqueOrThrow({ where: { id: assetId } });
   const to =
     asset.status === 'GENERATING'
@@ -332,13 +346,19 @@ function describeBrief(brief: CampaignBrief): string {
   ].join('\n');
 }
 
+/**
+ * The campaign brief and source article feed the model, so both are read
+ * inside the asset's own tenant: nothing from another organisation can end up
+ * in its prompt.
+ */
 async function loadCampaignContext(
   db: PrismaClient,
   asset: { id: string; campaignId: string | null },
+  scope: TenantScope,
 ): Promise<{ brief: CampaignBrief | null; focus?: string; referenceText?: string }> {
   if (!asset.campaignId) return { brief: null };
-  const campaign = await db.campaign.findUniqueOrThrow({
-    where: { id: asset.campaignId },
+  const campaign = await db.campaign.findFirstOrThrow({
+    where: { id: asset.campaignId, ...campaignWhere(scope) },
     select: {
       brief: true,
       sourceArticleId: true,
@@ -355,8 +375,8 @@ async function loadCampaignContext(
       : undefined;
 
   const article = campaign.sourceArticleId
-    ? await db.article.findUnique({
-        where: { id: campaign.sourceArticleId },
+    ? await db.article.findFirst({
+        where: { id: campaign.sourceArticleId, ...articleWhere(scope) },
         select: { contentMarkdown: true },
       })
     : null;
@@ -367,11 +387,11 @@ async function loadCampaignContext(
 /** Pictures an asset may use: the client's own uploads and earlier generated ones. */
 async function listPoolImages(
   db: PrismaClient,
-  brandId: string,
+  scope: TenantScope & { brandId: string },
 ): Promise<Array<{ id: string; description: string }>> {
   const rows = await db.mediaFile.findMany({
     where: {
-      brandId,
+      ...mediaFileWhere(scope),
       mimeType: { in: ['image/png', 'image/jpeg', 'image/webp'] },
       // Undescribed files are left out: the model would be choosing blind.
       description: { not: null },
@@ -408,14 +428,18 @@ async function generatePoolImage(
       assetId: string;
     };
     providers: ContentProviders & { geminiApiKey: string };
-    scope?: TenantScope;
+    scope: TenantScope;
   },
 ): Promise<string> {
   const { settings, spendScope } = args;
   const model = settings.imageGeneration.model;
   const prompt = `${buildImagePoolPrompt(args.prompt, args.brandKit)}. Composition for a ${args.aspectRatio} frame.`;
 
-  await assertWithinBudget(db, spendScope);
+  await assertWithinBudget(db, {
+    organizationId: spendScope.organizationId,
+    campaignId: spendScope.campaignId,
+    assetId: spendScope.assetId,
+  });
   const result = await generateGeminiImage({
     apiKey: args.providers.geminiApiKey,
     model,

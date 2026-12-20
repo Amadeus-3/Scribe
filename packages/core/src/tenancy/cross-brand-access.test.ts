@@ -25,7 +25,7 @@ import {
 import { getStyleGuide, upsertStyleGuide } from '../services/style-guide-service';
 import { listSitePosts, syncSitePosts } from '../services/site-post-service';
 
-const admin: Actor = { id: 'u_admin', role: 'ADMIN' };
+const admin: Actor = { id: 'u_admin', role: 'ADMIN', organizationId: 'org_default' };
 const scopeBrandA = { organizationId: 'org_default', brandId: 'brand_a' };
 
 function makeCrossBrandDb() {
@@ -79,7 +79,9 @@ function makeCrossBrandDb() {
 describe('cross-brand isolation across services', () => {
   it('blocks cross-org and cross-brand access on Brand service with null/404', async () => {
     const db = makeCrossBrandDb();
-    await expect(getBrand(db, admin, 'brand_b', { organizationId: 'org_default' })).resolves.toBeNull();
+    await expect(
+      getBrand(db, admin, 'brand_b', { organizationId: 'org_default' }),
+    ).resolves.toBeNull();
     await expect(
       updateBrand(
         db,
@@ -137,9 +139,9 @@ describe('cross-brand isolation across services', () => {
         scopeBrandA,
       ),
     ).rejects.toMatchObject({ statusCode: 404 });
-    await expect(
-      approveArticle(db, admin, 'art_b', { scope: scopeBrandA }),
-    ).rejects.toMatchObject({ statusCode: 404 });
+    await expect(approveArticle(db, admin, 'art_b', { scope: scopeBrandA })).rejects.toMatchObject({
+      statusCode: 404,
+    });
   });
 
   it('blocks cross-brand access on Keyword, StyleGuide, and SitePost services with 404', async () => {
@@ -167,8 +169,8 @@ describe('cross-brand isolation across services', () => {
     await expect(listSitePosts(db, admin, 'site_b', scopeBrandA)).rejects.toMatchObject({
       statusCode: 404,
     });
-    await expect(
-      syncSitePosts(db, admin, 'site_b', { scope: scopeBrandA }),
-    ).rejects.toMatchObject({ statusCode: 404 });
+    await expect(syncSitePosts(db, admin, 'site_b', { scope: scopeBrandA })).rejects.toMatchObject({
+      statusCode: 404,
+    });
   });
 });

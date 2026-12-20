@@ -1,13 +1,28 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { recordAudit } from '../audit/audit-log';
 import { auditActorFields } from '../auth/system-actor';
+import { monthToDateSpendUsd } from '../cost/usage';
+import { getSettings } from '../domain/settings';
 import { parseSeoReport } from '../seo/seo-report';
+import { decidePacing, rollingWindowStart, type PacingDecision } from '../pipeline/pacing';
 import type { DigestArticle } from '../notify/review-digest';
 import type { Actor } from '../auth/authorize';
+import {
+  CrossTenantAccessError,
+  assertKeywordInScope,
+  scopeFor,
+  siteWhere,
+} from '../tenancy/scope';
 
 /**
- * Database side of the autopilot: which sites are eligible, how much they have
- * produced, and the atomic keyword claim.
+ * Database side of the autopilot and the other background jobs: which sites
+ * are eligible, how much they have produced, the atomic keyword claim, and
+ * which organisation an event's entity belongs to.
+ *
+ * Every function that reads or changes tenant data takes the organisation it
+ * works for and filters by it. Background work has no session to take the
+ * organisation from, so crons loop over organisations and event handlers read
+ * it from the entity they process (`resolveEventTenant`).
  *
  * The pacing DECISION is pure and lives in pipeline/pacing.ts; this module only
  * supplies its inputs and executes its outcome.
@@ -16,7 +31,7 @@ import type { Actor } from '../auth/authorize';
 export interface AutopilotSite {
   id: string;
   name: string;
-  /** Per-site override; null inherits the global setting. */
+  /** Per-site override; null inherits the organisation's setting. */
   articlesPerWeek: number | null;
 }
 
@@ -30,9 +45,19 @@ export interface AutopilotSite {
  * draft. The dashboard surfaces the missing style guide so the silence is
  * explained rather than mysterious.
  */
-export async function listAutopilotSites(db: PrismaClient): Promise<AutopilotSite[]> {
+const AUTOPILOT_SITE_WHERE = {
+  status: 'ACTIVE',
+  autopilotEnabled: true,
+  styleGuide: { isNot: null },
+} satisfies Prisma.SiteWhereInput;
+
+/** One organisation's sites the autopilot may draft for. */
+export async function listAutopilotSites(
+  db: PrismaClient,
+  organizationId: string,
+): Promise<AutopilotSite[]> {
   const sites = await db.site.findMany({
-    where: { status: 'ACTIVE', autopilotEnabled: true, styleGuide: { isNot: null } },
+    where: { ...siteWhere({ organizationId }), ...AUTOPILOT_SITE_WHERE },
     select: { id: true, name: true, autopilotArticlesPerWeek: true },
     orderBy: { createdAt: 'asc' },
   });
@@ -43,14 +68,64 @@ export async function listAutopilotSites(db: PrismaClient): Promise<AutopilotSit
   }));
 }
 
-/** Autopilot-enabled sites blocked purely by a missing style guide. */
+/** One organisation's autopilot-enabled sites blocked purely by a missing style guide. */
 export async function listAutopilotSitesBlockedOnStyleGuide(
   db: PrismaClient,
+  organizationId: string,
 ): Promise<Array<{ id: string; name: string }>> {
   return db.site.findMany({
-    where: { status: 'ACTIVE', autopilotEnabled: true, styleGuide: { is: null } },
+    where: {
+      ...siteWhere({ organizationId }),
+      status: 'ACTIVE',
+      autopilotEnabled: true,
+      styleGuide: { is: null },
+    },
     select: { id: true, name: true },
   });
+}
+
+/**
+ * Organisations the autopilot tick should evaluate.
+ *
+ * The cron evaluates every organisation that has an eligible site. A manual
+ * request ("Run autopilot now") is narrowed to the organisation of the site it
+ * names, else of the user who asked. Both are read from the database and only
+ * ever NARROW the run: the payload's `actorId` is an unverified claim, so the
+ * most a forged request can do is run one organisation's normal, paced tick
+ * early. A request whose site and user belong to different organisations is
+ * refused outright, because nothing legitimate sends one.
+ */
+export async function listAutopilotOrganizations(
+  db: PrismaClient,
+  request: { siteId?: string; actorId?: string | null } | null = null,
+): Promise<string[]> {
+  let organizationId: string | undefined;
+  if (request?.siteId) {
+    const tenant = await resolveEventTenant(db, { kind: 'site', id: request.siteId });
+    if (!tenant) return [];
+    organizationId = tenant.organizationId;
+  }
+  if (request?.actorId) {
+    const user = await db.user.findUnique({
+      where: { id: request.actorId },
+      select: { organizationId: true },
+    });
+    if (!user) return [];
+    if (organizationId && user.organizationId !== organizationId) {
+      throw new EventTenantMismatchError('site', request.siteId ?? '');
+    }
+    organizationId = user.organizationId;
+  }
+
+  const organizations = await db.organization.findMany({
+    where: {
+      ...(organizationId ? { id: organizationId } : {}),
+      brands: { some: { sites: { some: AUTOPILOT_SITE_WHERE } } },
+    },
+    select: { id: true },
+    orderBy: { createdAt: 'asc' },
+  });
+  return organizations.map((org) => org.id);
 }
 
 export interface SiteThroughput {
@@ -62,10 +137,13 @@ export interface SiteThroughput {
 }
 
 /**
- * Load pacing inputs for many sites in a fixed number of queries.
+ * Load pacing inputs for many sites of one organisation in a fixed number of
+ * queries.
  *
- * Four grouped queries rather than four per site: the tick runs every 15
- * minutes and is mostly a no-op, so it must stay cheap when idle.
+ * Grouped queries rather than four per site: the tick runs every 15 minutes
+ * and is mostly a no-op, so it must stay cheap when idle. Site ids outside the
+ * organisation are dropped rather than reported as zeroes, so a caller can
+ * never pace (and then claim for) another organisation's site.
  *
  * `lastArticleAt` is deliberately a SEPARATE, unwindowed query — the newest
  * article can predate the rolling window, and spacing must still measure from
@@ -73,13 +151,21 @@ export interface SiteThroughput {
  */
 export async function loadSiteThroughput(
   db: PrismaClient,
+  organizationId: string,
   siteIds: string[],
   windowStart: Date,
 ): Promise<Map<string, SiteThroughput>> {
   const result = new Map<string, SiteThroughput>();
   if (siteIds.length === 0) return result;
 
-  for (const siteId of siteIds) {
+  const owned = await db.site.findMany({
+    where: { ...siteWhere({ organizationId }), id: { in: siteIds } },
+    select: { id: true },
+  });
+  const ownedIds = owned.map((site) => site.id);
+  if (ownedIds.length === 0) return result;
+
+  for (const siteId of ownedIds) {
     result.set(siteId, {
       siteId,
       articlesInWindow: 0,
@@ -92,24 +178,24 @@ export async function loadSiteThroughput(
   const [inWindow, newest, unreviewed, queued] = await Promise.all([
     db.article.groupBy({
       by: ['siteId'],
-      where: { siteId: { in: siteIds }, createdAt: { gte: windowStart } },
+      where: { siteId: { in: ownedIds }, createdAt: { gte: windowStart } },
       _count: { _all: true },
     }),
     db.article.groupBy({
       by: ['siteId'],
-      where: { siteId: { in: siteIds } },
+      where: { siteId: { in: ownedIds } },
       _max: { createdAt: true },
     }),
     // Both statuses are unreviewed human work. Capping only PENDING_REVIEW
     // would let an ignored changes-requested pile grow without ever throttling.
     db.article.groupBy({
       by: ['siteId'],
-      where: { siteId: { in: siteIds }, status: { in: ['PENDING_REVIEW', 'CHANGES_REQUESTED'] } },
+      where: { siteId: { in: ownedIds }, status: { in: ['PENDING_REVIEW', 'CHANGES_REQUESTED'] } },
       _count: { _all: true },
     }),
     db.keyword.groupBy({
       by: ['siteId'],
-      where: { siteId: { in: siteIds }, status: 'QUEUED', article: { is: null } },
+      where: { siteId: { in: ownedIds }, status: 'QUEUED', article: { is: null } },
       _count: { _all: true },
     }),
   ]);
@@ -134,6 +220,111 @@ export async function loadSiteThroughput(
   return result;
 }
 
+export interface AutopilotSitePlan {
+  siteId: string;
+  name: string;
+  slots: PacingDecision['slots'];
+  reason: PacingDecision['reason'];
+  /** The site's keyword buffer is below the low-water mark: ask discovery to top it up. */
+  requestDiscovery: boolean;
+}
+
+/** What one tick should do for one organisation. JSON-safe, so it can be a step result. */
+export interface AutopilotOrganizationPlan {
+  organizationId: string;
+  /** Why nothing runs for this organisation on this tick, or null when its sites were paced. */
+  skipped: 'autopilot_enabled is false' | 'budget_reserve_reached' | 'no eligible sites' | null;
+  reclaimed: number;
+  budget: { spent: number; stopAt: number } | null;
+  sites: AutopilotSitePlan[];
+}
+
+/**
+ * Plan one organisation's share of an autopilot tick: its settings, its stale
+ * claims, its budget, its sites. Nothing here claims or drafts; the worker acts
+ * on the plan.
+ *
+ * Everything is the organisation's own, which is what keeps one tenant from
+ * affecting another: an organisation over its budget pauses only itself.
+ */
+export async function planAutopilotTick(
+  db: PrismaClient,
+  organizationId: string,
+  options: { now?: Date; siteId?: string } = {},
+): Promise<AutopilotOrganizationPlan> {
+  const now = options.now ?? new Date();
+  const settings = await getSettings(db, organizationId);
+  const plan: AutopilotOrganizationPlan = {
+    organizationId,
+    skipped: null,
+    reclaimed: 0,
+    budget: null,
+    sites: [],
+  };
+  if (!settings.autopilot_enabled) {
+    return { ...plan, skipped: 'autopilot_enabled is false' };
+  }
+
+  // Return claims orphaned by a crashed worker before deciding anything, or
+  // their keywords would be invisible to the queue count below.
+  plan.reclaimed = await reclaimStaleKeywords(db, settings.autopilot_stale_claim_minutes, now, {
+    organizationId,
+  });
+
+  // Stop BEFORE claiming rather than after paying. assertWithinBudget is a
+  // soft pre-check, so without a reserve the autopilot would consume the last
+  // dollar and leave the human no headroom to fix or regenerate a draft.
+  if (settings.monthly_budget_usd > 0) {
+    const spent = await monthToDateSpendUsd(db, now, { organizationId });
+    const stopAt = settings.monthly_budget_usd * (1 - settings.autopilot_budget_reserve_pct / 100);
+    plan.budget = { spent, stopAt };
+    if (spent >= stopAt) {
+      return { ...plan, skipped: 'budget_reserve_reached' };
+    }
+  }
+
+  const all = await listAutopilotSites(db, organizationId);
+  const sites = options.siteId ? all.filter((site) => site.id === options.siteId) : all;
+  if (sites.length === 0) {
+    return { ...plan, skipped: 'no eligible sites' };
+  }
+
+  const throughput = await loadSiteThroughput(
+    db,
+    organizationId,
+    sites.map((site) => site.id),
+    rollingWindowStart(now),
+  );
+
+  for (const site of sites) {
+    const stats = throughput.get(site.id);
+    if (!stats) continue;
+    const decision = decidePacing(
+      {
+        articlesPerWeek: site.articlesPerWeek ?? settings.autopilot_articles_per_week,
+        maxUnreviewed: settings.autopilot_max_unreviewed,
+        minSpacingMinutes: settings.autopilot_min_spacing_minutes,
+        runWindow: settings.autopilot_run_window,
+      },
+      {
+        now,
+        articlesInWindow: stats.articlesInWindow,
+        lastArticleAt: stats.lastArticleAt,
+        unreviewed: stats.unreviewed,
+        queuedKeywords: stats.queuedKeywords,
+      },
+    );
+    plan.sites.push({
+      siteId: site.id,
+      name: site.name,
+      slots: decision.slots,
+      reason: decision.reason,
+      requestDiscovery: stats.queuedKeywords < settings.autopilot_keyword_buffer_low_water,
+    });
+  }
+  return plan;
+}
+
 export interface ClaimedKeyword {
   id: string;
   term: string;
@@ -142,7 +333,8 @@ export interface ClaimedKeyword {
 }
 
 /**
- * Atomically move ONE eligible QUEUED keyword to IN_PROGRESS and return it.
+ * Atomically move ONE eligible QUEUED keyword of one site to IN_PROGRESS and
+ * return it.
  *
  * This is the only thing that truly prevents the same keyword being drafted
  * twice; everything else (Inngest idempotency, the Article.keywordId unique
@@ -152,11 +344,13 @@ export interface ClaimedKeyword {
  * `FOR UPDATE SKIP LOCKED` makes concurrent ticks select DIFFERENT rows instead
  * of racing for the same one, and Prisma's `updateMany` cannot express
  * RETURNING over a locked subselect. The NOT EXISTS guard means a keyword that
- * somehow already produced an article is never handed out again.
+ * somehow already produced an article is never handed out again. The EXISTS
+ * guard means a site id from another organisation claims nothing.
  */
 export async function claimNextKeyword(
   db: PrismaClient,
   siteId: string,
+  organizationId: string,
 ): Promise<ClaimedKeyword | null> {
   const rows = await db.$queryRaw<ClaimedKeyword[]>(Prisma.sql`
     UPDATE "Keyword" k
@@ -167,6 +361,13 @@ export async function claimNextKeyword(
          FROM "Keyword" c
         WHERE c."siteId" = ${siteId}
           AND c.status = 'QUEUED'::"KeywordStatus"
+          AND EXISTS (
+            SELECT 1
+              FROM "Site" s
+              JOIN "Brand" b ON b.id = s."brandId"
+             WHERE s.id = c."siteId"
+               AND b."organizationId" = ${organizationId}
+          )
           AND NOT EXISTS (SELECT 1 FROM "Article" a WHERE a."keywordId" = c.id)
         ORDER BY c.priority DESC,
                  c."discoveryScore" DESC NULLS LAST,
@@ -184,13 +385,20 @@ export async function claimNextKeyword(
  *
  * Compare-and-set like the autopilot's claim, so a click and a tick can never
  * both start the same article. SKIPPED is allowed: asking again is the retry.
+ * The organisation filter makes a keyword id from another tenant claim nothing.
  */
 export async function claimKeyword(
   db: PrismaClient,
   keywordId: string,
+  organizationId: string,
 ): Promise<ClaimedKeyword | null> {
   const claimed = await db.keyword.updateMany({
-    where: { id: keywordId, status: { in: ['QUEUED', 'SKIPPED'] }, article: { is: null } },
+    where: {
+      id: keywordId,
+      site: siteWhere({ organizationId }),
+      status: { in: ['QUEUED', 'SKIPPED'] },
+      article: { is: null },
+    },
     data: { status: 'IN_PROGRESS', claimedAt: new Date() },
   });
   if (claimed.count !== 1) return null;
@@ -201,7 +409,7 @@ export async function claimKeyword(
 }
 
 /**
- * Release a claim.
+ * Release a claim on one organisation's keyword.
  *
  * The `status: 'IN_PROGRESS'` predicate is load-bearing, not defensive noise.
  * On a successful draft `createDraftRecords` has already set the keyword to
@@ -214,9 +422,10 @@ export async function releaseKeyword(
   db: PrismaClient,
   keywordId: string,
   to: 'QUEUED' | 'SKIPPED',
+  organizationId: string,
 ): Promise<boolean> {
   const result = await db.keyword.updateMany({
-    where: { id: keywordId, status: 'IN_PROGRESS' },
+    where: { id: keywordId, site: siteWhere({ organizationId }), status: 'IN_PROGRESS' },
     data: { status: to, claimedAt: null },
   });
   return result.count === 1;
@@ -224,6 +433,12 @@ export async function releaseKeyword(
 
 /**
  * Return claims orphaned by a crashed worker to the queue.
+ *
+ * With `scope`, only that organisation's claims (the tick, which uses the
+ * organisation's own stale threshold). Without it this is PLATFORM-WIDE
+ * maintenance: it touches every tenant's keywords, but only ever moves a stale
+ * IN_PROGRESS claim back to QUEUED and clears its timestamp, which is exactly
+ * what that tenant's own tick would do.
  *
  * Keyword has no `updatedAt`, which is why `claimedAt` exists: without a
  * timestamp set at claim time, an interrupted run would leave a keyword in
@@ -233,24 +448,39 @@ export async function reclaimStaleKeywords(
   db: PrismaClient,
   staleAfterMinutes: number,
   now: Date = new Date(),
+  scope?: { organizationId: string },
 ): Promise<number> {
   const cutoff = new Date(now.getTime() - staleAfterMinutes * 60_000);
   const result = await db.keyword.updateMany({
-    where: { status: 'IN_PROGRESS', claimedAt: { lt: cutoff } },
+    where: {
+      status: 'IN_PROGRESS',
+      claimedAt: { lt: cutoff },
+      ...(scope ? { site: siteWhere(scope) } : {}),
+    },
     data: { status: 'QUEUED', claimedAt: null },
   });
   return result.count;
 }
 
-/** Put a SKIPPED keyword back in the queue (dashboard "Requeue" action). */
+/**
+ * Put a SKIPPED keyword back in the queue (dashboard "Requeue" action). Only a
+ * keyword of the actor's organisation; any other id behaves as missing.
+ */
 export async function requeueKeyword(
   db: PrismaClient,
   actor: Actor,
   keywordId: string,
 ): Promise<boolean> {
+  let tenant: { brandId: string; organizationId: string };
+  try {
+    tenant = await assertKeywordInScope(db, keywordId, scopeFor(actor));
+  } catch (e) {
+    if (e instanceof CrossTenantAccessError) return false;
+    throw e;
+  }
   return db.$transaction(async (tx) => {
     const result = await tx.keyword.updateMany({
-      where: { id: keywordId, status: 'SKIPPED' },
+      where: { id: keywordId, site: siteWhere(scopeFor(actor)), status: 'SKIPPED' },
       data: { status: 'QUEUED', claimedAt: null },
     });
     if (result.count !== 1) return false;
@@ -259,15 +489,35 @@ export async function requeueKeyword(
       action: 'keyword.requeued',
       entityType: 'Keyword',
       entityId: keywordId,
+      organizationId: tenant.organizationId,
+      brandId: tenant.brandId,
     });
     return true;
   });
 }
 
-/** Articles awaiting review that nobody has been told about yet. */
-export async function listUnnotifiedForReview(db: PrismaClient): Promise<DigestArticle[]> {
+const AWAITING_DIGEST_WHERE = {
+  status: 'PENDING_REVIEW',
+  reviewNotifiedAt: null,
+} satisfies Prisma.ArticleWhereInput;
+
+/** Organisations with review work nobody has been told about yet (the digest's loop). */
+export async function listOrganizationsAwaitingReview(db: PrismaClient): Promise<string[]> {
+  const organizations = await db.organization.findMany({
+    where: { brands: { some: { sites: { some: { articles: { some: AWAITING_DIGEST_WHERE } } } } } },
+    select: { id: true },
+    orderBy: { createdAt: 'asc' },
+  });
+  return organizations.map((org) => org.id);
+}
+
+/** One organisation's articles awaiting review that nobody has been told about yet. */
+export async function listUnnotifiedForReview(
+  db: PrismaClient,
+  organizationId: string,
+): Promise<DigestArticle[]> {
   const articles = await db.article.findMany({
-    where: { status: 'PENDING_REVIEW', reviewNotifiedAt: null },
+    where: { ...AWAITING_DIGEST_WHERE, site: siteWhere({ organizationId }) },
     include: { site: { select: { name: true } } },
     orderBy: { createdAt: 'asc' },
     take: 50,
@@ -282,41 +532,174 @@ export async function listUnnotifiedForReview(db: PrismaClient): Promise<DigestA
   }));
 }
 
-/** Mark digest articles as notified, AFTER a successful send. */
-export async function markReviewNotified(db: PrismaClient, articleIds: string[]): Promise<number> {
+/** Mark one organisation's digest articles as notified, AFTER a successful send. */
+export async function markReviewNotified(
+  db: PrismaClient,
+  organizationId: string,
+  articleIds: string[],
+): Promise<number> {
   if (articleIds.length === 0) return 0;
   const result = await db.article.updateMany({
-    where: { id: { in: articleIds } },
+    where: { id: { in: articleIds }, site: siteWhere({ organizationId }) },
     data: { reviewNotifiedAt: new Date() },
   });
   return result.count;
 }
 
-/** Digest recipients: the configured list, else every ADMIN/EDITOR. */
+/**
+ * Digest recipients for one organisation: its configured list, else its own
+ * active ADMIN/EDITOR users. Never anyone from another organisation, since the
+ * digest names that organisation's articles.
+ */
 export async function resolveDigestRecipients(
   db: PrismaClient,
+  organizationId: string,
   configured: string[],
 ): Promise<string[]> {
   if (configured.length > 0) return configured;
   const users = await db.user.findMany({
-    where: { role: { in: ['ADMIN', 'EDITOR'] }, status: 'ACTIVE' },
+    where: { organizationId, role: { in: ['ADMIN', 'EDITOR'] }, status: 'ACTIVE' },
     select: { email: true },
+    orderBy: { createdAt: 'asc' },
   });
   return users.map((user) => user.email).filter((email): email is string => Boolean(email));
 }
 
-/** Audit that the autopilot gave up on a keyword, so the silence is explained. */
+/**
+ * Audit that the autopilot gave up on a keyword, so the silence is explained.
+ * The row lands in the keyword's organisation, which must be the actor's.
+ */
 export async function recordKeywordSkipped(
   db: PrismaClient,
   actor: Actor,
   keywordId: string,
   error: string,
 ): Promise<void> {
+  const tenant = await assertKeywordInScope(db, keywordId, scopeFor(actor));
   await recordAudit(db, {
     ...auditActorFields(actor),
     action: 'keyword.autopilotFailed',
     entityType: 'Keyword',
     entityId: keywordId,
+    organizationId: tenant.organizationId,
+    brandId: tenant.brandId,
     metadata: { error: error.slice(0, 240) },
   });
+}
+
+/** The entity an event is about. Its organisation is read from it, never from the payload. */
+export type EventEntity =
+  | { kind: 'site'; id: string }
+  | { kind: 'keyword'; id: string }
+  | { kind: 'article'; id: string }
+  | { kind: 'brand'; id: string }
+  | { kind: 'campaign'; id: string }
+  | { kind: 'asset'; id: string };
+
+export interface EventTenant {
+  organizationId: string;
+  brandId: string;
+  /** Set for site, keyword and article entities. */
+  siteId: string | null;
+}
+
+/** Tenant fields an event payload carries. Claims to check, never inputs to trust. */
+export type EventTenantClaim = Partial<EventTenant>;
+
+/**
+ * An event names one tenant and its entity belongs to another. Nothing
+ * legitimate sends one: the dashboard copies these fields from the entity. It
+ * is either a bug or a forged event, and the step must stop rather than act in
+ * either tenant. Deliberately vague about the real tenant: this message can end
+ * up in run logs.
+ */
+export class EventTenantMismatchError extends Error {
+  constructor(kind: EventEntity['kind'], id: string) {
+    super(`Event does not match the organisation of ${kind} ${id}; refusing to act on it.`);
+    this.name = 'EventTenantMismatchError';
+  }
+}
+
+async function loadEventTenant(db: PrismaClient, entity: EventEntity): Promise<EventTenant | null> {
+  const brandOrg = { select: { organizationId: true } } as const;
+  switch (entity.kind) {
+    case 'site': {
+      const row = await db.site.findUnique({
+        where: { id: entity.id },
+        select: { id: true, brandId: true, brand: brandOrg },
+      });
+      return row
+        ? { organizationId: row.brand.organizationId, brandId: row.brandId, siteId: row.id }
+        : null;
+    }
+    case 'keyword':
+    case 'article': {
+      const select = {
+        siteId: true,
+        site: { select: { brandId: true, brand: brandOrg } },
+      } as const;
+      const row =
+        entity.kind === 'keyword'
+          ? await db.keyword.findUnique({ where: { id: entity.id }, select })
+          : await db.article.findUnique({ where: { id: entity.id }, select });
+      return row
+        ? {
+            organizationId: row.site.brand.organizationId,
+            brandId: row.site.brandId,
+            siteId: row.siteId,
+          }
+        : null;
+    }
+    case 'brand': {
+      const row = await db.brand.findUnique({
+        where: { id: entity.id },
+        select: { id: true, organizationId: true },
+      });
+      return row ? { organizationId: row.organizationId, brandId: row.id, siteId: null } : null;
+    }
+    case 'campaign': {
+      const row = await db.campaign.findUnique({
+        where: { id: entity.id },
+        select: { brandId: true, brand: brandOrg },
+      });
+      return row
+        ? { organizationId: row.brand.organizationId, brandId: row.brandId, siteId: null }
+        : null;
+    }
+    case 'asset': {
+      const row = await db.mediaAsset.findUnique({
+        where: { id: entity.id },
+        select: { brandId: true, brand: brandOrg },
+      });
+      return row
+        ? { organizationId: row.brand.organizationId, brandId: row.brandId, siteId: null }
+        : null;
+    }
+  }
+}
+
+/**
+ * The organisation (and brand, and site) an event's entity belongs to, read
+ * from the database. Background steps act as `systemActorFor(organizationId)`
+ * of the result, which makes API keys, settings and budget that tenant's.
+ *
+ * Any tenant field the payload carries is compared, and a difference throws
+ * `EventTenantMismatchError`. Returns null when the entity no longer exists
+ * (deleted while the event was queued), which callers treat as nothing to do.
+ */
+export async function resolveEventTenant(
+  db: PrismaClient,
+  entity: EventEntity,
+  claimed: EventTenantClaim = {},
+): Promise<EventTenant | null> {
+  const tenant = await loadEventTenant(db, entity);
+  if (!tenant) return null;
+  const mismatch =
+    (claimed.organizationId !== undefined && claimed.organizationId !== tenant.organizationId) ||
+    (claimed.brandId !== undefined && claimed.brandId !== tenant.brandId) ||
+    (claimed.siteId !== undefined && claimed.siteId !== tenant.siteId);
+  if (mismatch) {
+    throw new EventTenantMismatchError(entity.kind, entity.id);
+  }
+  return tenant;
 }

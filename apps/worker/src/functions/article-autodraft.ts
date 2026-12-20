@@ -4,7 +4,7 @@ import {
   getSettings,
   logger,
   BudgetExceededError,
-  SYSTEM_ACTOR,
+  systemActorFor,
   autoAssignArticleTaxonomy,
   generateArticleDraft,
   generateArticleImage,
@@ -18,6 +18,7 @@ import {
   PIPELINE_EVENTS,
 } from '@scribe/core';
 import { inngest } from '../inngest/client';
+import { eventTenant, eventTenantForFailure } from './tenant';
 
 /**
  * Draft one claimed keyword into a complete, review-ready article.
@@ -64,10 +65,18 @@ export const articleAutodraft = inngest.createFunction(
       // a structurally undraftable keyword and loop forever, 96 times a day.
       const inner = KeywordClaimedDataSchema.safeParse(event.data.event?.data);
       if (!inner.success) return;
-      await releaseKeyword(prisma, inner.data.keywordId, 'SKIPPED');
+      // Act only in the keyword's own organisation, and not at all for a
+      // payload whose site is not the keyword's.
+      const tenant = await eventTenantForFailure(
+        prisma,
+        { kind: 'keyword', id: inner.data.keywordId },
+        { siteId: inner.data.siteId },
+      );
+      if (!tenant) return;
+      await releaseKeyword(prisma, inner.data.keywordId, 'SKIPPED', tenant.organizationId);
       await recordKeywordSkipped(
         prisma,
-        SYSTEM_ACTOR,
+        systemActorFor(tenant.organizationId),
         inner.data.keywordId,
         event.data.error?.message ?? 'autodraft failed',
       );
@@ -76,15 +85,30 @@ export const articleAutodraft = inngest.createFunction(
   { event: PIPELINE_EVENTS.keywordClaimed },
   async ({ event, step }) => {
     const data = KeywordClaimedDataSchema.parse(event.data);
-    const settings = await step.run('load-settings', () => getSettings(prisma));
+    // The organisation is the keyword's, read from the database. Acting as its
+    // system actor makes the API keys, settings and budget below that
+    // organisation's.
+    const tenant = await step.run('resolve-tenant', async () => {
+      const found = await eventTenant(
+        prisma,
+        { kind: 'keyword', id: data.keywordId },
+        { siteId: data.siteId },
+      );
+      if (!found) throw new NonRetriableError('Keyword not found.');
+      return found;
+    });
+    const actor = systemActorFor(tenant.organizationId);
+    const settings = await step.run('load-settings', () =>
+      getSettings(prisma, tenant.organizationId),
+    );
 
     // FATAL: without a draft there is nothing to review.
     const drafted = await step.run('draft', async () => {
-      const apiKey = await getOpenRouterApiKey(prisma, SYSTEM_ACTOR).catch(() => undefined);
+      const apiKey = await getOpenRouterApiKey(prisma, actor).catch(() => undefined);
       try {
         const article = await generateArticleDraft(
           prisma,
-          SYSTEM_ACTOR,
+          actor,
           { siteId: data.siteId, keyword: data.term, keywordId: data.keywordId },
           { apiKey: apiKey ?? undefined },
         );
@@ -138,8 +162,8 @@ export const articleAutodraft = inngest.createFunction(
     if (settings.autopilot_assign_taxonomy) {
       taxonomy = await step.run('taxonomy', () =>
         bestEffort('taxonomy', async () => {
-          const apiKey = await getOpenRouterApiKey(prisma, SYSTEM_ACTOR).catch(() => undefined);
-          await autoAssignArticleTaxonomy(prisma, SYSTEM_ACTOR, articleId, {
+          const apiKey = await getOpenRouterApiKey(prisma, actor).catch(() => undefined);
+          await autoAssignArticleTaxonomy(prisma, actor, articleId, {
             apiKey: apiKey ?? undefined,
           });
         }),
@@ -149,10 +173,10 @@ export const articleAutodraft = inngest.createFunction(
     if (settings.autopilot_generate_hero_image) {
       heroImage = await step.run('hero-image', () =>
         bestEffort('hero-image', async () => {
-          const apiKey = await getGeminiApiKeyForImageGeneration(prisma, SYSTEM_ACTOR).catch(
+          const apiKey = await getGeminiApiKeyForImageGeneration(prisma, actor).catch(
             () => undefined,
           );
-          await generateArticleImage(prisma, SYSTEM_ACTOR, articleId, {
+          await generateArticleImage(prisma, actor, articleId, {
             apiKey: apiKey ?? undefined,
           });
         }),
@@ -164,8 +188,8 @@ export const articleAutodraft = inngest.createFunction(
         bestEffort('suggest-inline-images', async () => {
           const existing = await prisma.articleImage.count({ where: { articleId } });
           if (existing > 0) return;
-          const apiKey = await getOpenRouterApiKey(prisma, SYSTEM_ACTOR).catch(() => undefined);
-          await suggestArticleInlineImages(prisma, SYSTEM_ACTOR, articleId, {
+          const apiKey = await getOpenRouterApiKey(prisma, actor).catch(() => undefined);
+          await suggestArticleInlineImages(prisma, actor, articleId, {
             apiKey: apiKey ?? undefined,
           });
         }),
@@ -187,10 +211,10 @@ export const articleAutodraft = inngest.createFunction(
       for (const imageId of pending) {
         const outcome = await step.run(`inline-image-${imageId}`, () =>
           bestEffort(`inline-image-${imageId}`, async () => {
-            const apiKey = await getGeminiApiKeyForImageGeneration(prisma, SYSTEM_ACTOR).catch(
+            const apiKey = await getGeminiApiKeyForImageGeneration(prisma, actor).catch(
               () => undefined,
             );
-            await generateArticleInlineImage(prisma, SYSTEM_ACTOR, imageId, {
+            await generateArticleInlineImage(prisma, actor, imageId, {
               apiKey: apiKey ?? undefined,
             });
           }),

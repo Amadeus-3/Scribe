@@ -16,6 +16,7 @@ import {
   verifyPassword,
 } from '../auth/password';
 import type { Db } from '../db/types';
+import { ensureDefaultOrganization } from '../tenancy/organization';
 
 /**
  * Email + password authentication (Spec §10.2: no open sign-up).
@@ -48,6 +49,8 @@ export interface AuthenticatedUser {
   id: string;
   email: string;
   role: Role;
+  /** The one workspace this person acts in; every session carries it. */
+  organizationId: string;
 }
 
 const EmailSchema = z.string().trim().toLowerCase().email('Enter a valid email address.');
@@ -100,22 +103,25 @@ export async function bootstrapAdmin(
       throw new AuthFlowError('This instance already has an administrator. Sign in instead.');
     }
     const now = new Date();
+    const organization = await ensureDefaultOrganization(tx);
     const user = await tx.user.create({
       data: {
         email: data.email,
         name: data.name,
+        organizationId: organization.id,
         role: 'ADMIN',
         status: 'ACTIVE',
         passwordHash,
         emailVerified: now,
         lastLoginAt: now,
       },
-      select: { id: true, email: true, role: true },
+      select: { id: true, email: true, role: true, organizationId: true },
     });
     await recordAudit(tx, {
       actorId: user.id,
       actorType: 'human',
       action: 'user.bootstrapped',
+      organizationId: user.organizationId,
       entityType: 'User',
       entityId: user.id,
       metadata: { setupTokenRequired: Boolean(options.requiredSetupToken) },
@@ -159,7 +165,14 @@ export async function authenticateWithPassword(
 
   const user = await db.user.findUnique({
     where: { email: parsed.data.email },
-    select: { id: true, email: true, role: true, status: true, passwordHash: true },
+    select: {
+      id: true,
+      email: true,
+      role: true,
+      status: true,
+      passwordHash: true,
+      organizationId: true,
+    },
   });
   const matches = await verifyPassword(
     parsed.data.password,
@@ -171,7 +184,10 @@ export async function authenticateWithPassword(
   if (!matches) return { ok: false, reason: 'bad_password' };
 
   await db.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
-  return { ok: true, user: { id: user.id, email: user.email, role: user.role } };
+  return {
+    ok: true,
+    user: { id: user.id, email: user.email, role: user.role, organizationId: user.organizationId },
+  };
 }
 
 // ── Google sign-in ────────────────────────────────────────────────────────────
@@ -219,6 +235,7 @@ export async function authenticateWithGoogle(
         status: true,
         googleSubject: true,
         emailVerified: true,
+        organizationId: true,
       },
     });
     if (!user) return { ok: false, reason: 'unknown_email' } as const;
@@ -269,7 +286,15 @@ export async function authenticateWithGoogle(
         entityId: user.id,
       });
     }
-    return { ok: true, user: { id: user.id, email: user.email, role: user.role } } as const;
+    return {
+      ok: true,
+      user: {
+        id: user.id,
+        email: user.email,
+        role: user.role,
+        organizationId: user.organizationId,
+      },
+    } as const;
   });
 }
 
@@ -327,9 +352,12 @@ export async function issueInviteCode(
   return db.$transaction(async (tx) => {
     const user = await tx.user.findUnique({
       where: { id: userId },
-      select: { email: true, role: true, status: true },
+      select: { email: true, role: true, status: true, organizationId: true },
     });
-    if (!user) throw new AuthFlowError('User not found.');
+    // Someone in another organisation is reported exactly like nobody.
+    if (!user || user.organizationId !== actor.organizationId) {
+      throw new AuthFlowError('User not found.');
+    }
     if (user.status !== 'INVITED') {
       throw new AuthFlowError(
         'Only a pending invitation can get a new invite code. Use a password reset link for an existing account.',
@@ -360,9 +388,12 @@ export async function issuePasswordResetCode(
   return db.$transaction(async (tx) => {
     const user = await tx.user.findUnique({
       where: { id: userId },
-      select: { email: true, status: true },
+      select: { email: true, status: true, organizationId: true },
     });
-    if (!user) throw new AuthFlowError('User not found.');
+    // The operator command (actor null) may reset anyone; an admin only their own team.
+    if (!user || (actor && user.organizationId !== actor.organizationId)) {
+      throw new AuthFlowError('User not found.');
+    }
     if (user.status === 'DISABLED') {
       throw new AuthFlowError('That account is disabled. Enable it first.');
     }
@@ -452,7 +483,14 @@ export async function redeemAuthCode(
     });
     const user = await tx.user.findUniqueOrThrow({
       where: { id: token.userId },
-      select: { id: true, email: true, role: true, status: true, emailVerified: true },
+      select: {
+        id: true,
+        email: true,
+        role: true,
+        status: true,
+        emailVerified: true,
+        organizationId: true,
+      },
     });
     if (user.status === 'DISABLED') throw new AuthFlowError('That account is disabled.');
     await tx.user.update({
@@ -472,7 +510,7 @@ export async function redeemAuthCode(
       entityId: user.id,
       metadata: { via: purpose === 'INVITE' ? 'invite_code' : 'reset_code' },
     });
-    return { id: user.id, email: user.email, role: user.role };
+    return { id: user.id, email: user.email, role: user.role, organizationId: user.organizationId };
   });
 }
 

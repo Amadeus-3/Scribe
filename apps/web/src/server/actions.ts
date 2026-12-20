@@ -29,6 +29,9 @@ import {
   saveCampaignBrief,
   getCampaign,
   assertCampaignInScope,
+  assertSiteInScope,
+  campaignWhere,
+  scopeFor,
   repurposeArticleIntoCampaign,
   defaultTemplateForKind,
   createSite,
@@ -424,6 +427,8 @@ export async function runAutopilotNowAction(
     const actor = await requireActor();
     authorize(actor, 'article.create');
     const siteId = str(formData.get('siteId'));
+    // The tick trusts the site id it is handed, so prove it is this tenant's first.
+    if (siteId) await assertSiteInScope(prisma, siteId, scopeFor(actor));
     await emitTickRequested({ actorId: actor.id, ...(siteId ? { siteId } : {}) });
     return { ok: true, message: 'Autopilot run requested.' };
   } catch (e) {
@@ -518,7 +523,7 @@ export async function suggestStyleGuideAction(
     const apiKey = await getOpenRouterApiKey(prisma, actor);
     const context = await collectPublicSiteContext({ baseUrl: site.baseUrl });
 
-    await assertWithinBudget(prisma, {});
+    await assertWithinBudget(prisma, { organizationId: actor.organizationId });
     const { suggestion, usage } = await suggestStyleGuideWithOpenRouter({
       apiKey,
       model: settings.models.brief,
@@ -528,6 +533,8 @@ export async function suggestStyleGuideAction(
       notes,
     });
     await recordUsage(prisma, {
+      organizationId: actor.organizationId,
+      brandId: site.brandId,
       provider: 'openrouter',
       model: settings.models.brief,
       purpose: 'style_guide',
@@ -1187,8 +1194,10 @@ function hoursLeft(expiresAt: Date): string {
 /** Create the invitation; email the join link when SMTP exists, always show it. */
 export async function inviteUserAction(_prev: FormState, formData: FormData): Promise<FormState> {
   let invited: Awaited<ReturnType<typeof inviteUser>>;
+  let organizationId: string;
   try {
     const actor = await requireActor();
+    organizationId = actor.organizationId;
     invited = await inviteUser(prisma, actor, {
       email: str(formData.get('email')),
       role: str(formData.get('role')),
@@ -1199,8 +1208,9 @@ export async function inviteUserAction(_prev: FormState, formData: FormData): Pr
   }
   const joinUrl = absoluteUrl(`/join?code=${invited.code}`);
   const validity = hoursLeft(invited.expiresAt);
-  // Delivery is best-effort: the row and the code exist either way.
-  const resolved = await resolveEmailConfig(prisma);
+  // Delivery is best-effort: the row and the code exist either way. The
+  // inviting organisation's own mail settings send it.
+  const resolved = await resolveEmailConfig(prisma, organizationId);
   if (resolved) {
     try {
       await sendEmailWith(resolved.config, {
@@ -1659,7 +1669,7 @@ export async function extractBrandFromSiteAction(
     const suggestion = await runBrandExtraction(prisma, actor, brandId, {
       baseUrl,
       openRouterApiKey,
-      scope: { organizationId: brand.organizationId, brandId },
+      scope: scopeFor(actor, brandId),
     });
     revalidatePath(`/brands/${brandId}/kit`);
     return {
@@ -1750,7 +1760,7 @@ export async function onboardBrandAction(_prev: FormState, formData: FormData): 
         await runBrandExtraction(prisma, actor, brand.id, {
           baseUrl: brand.primaryUrl,
           openRouterApiKey,
-          scope: { organizationId: brand.organizationId, brandId: brand.id },
+          scope: scopeFor(actor, brand.id),
         });
       } catch (extractErr) {
         logger.warn(
@@ -1786,7 +1796,7 @@ export async function uploadMediaAssetFileAction(
   try {
     const actor = await requireActor();
     const { scope } = await getActiveBrandContext(actor);
-    const brandId = optStr(formData.get('brandId')) ?? scope?.brandId;
+    const brandId = optStr(formData.get('brandId')) ?? scope.brandId;
     if (!brandId) {
       return { ok: false, error: 'Select an active brand first.' };
     }
@@ -1835,6 +1845,9 @@ export async function deleteMediaAssetFileAction(
       actor,
       mediaFileId,
       {
+        // Deliberately not narrowed to the organisation: deleteMediaFile only
+        // calls this after proving the file is in the actor's scope, and any
+        // rendered output still pointing at the file must block the delete.
         checkExtraReferences: async (fid) =>
           (await prisma.assetOutput.count({ where: { mediaFileId: fid } })) > 0,
       },
@@ -1854,7 +1867,7 @@ export async function createQuickAssetAction(
   try {
     const actor = await requireActor();
     const { scope } = await getActiveBrandContext(actor);
-    const brandId = optStr(formData.get('brandId')) ?? scope?.brandId;
+    const brandId = optStr(formData.get('brandId')) ?? scope.brandId;
     if (!brandId) {
       return { ok: false, error: 'Create or select a brand first.' };
     }
@@ -1969,10 +1982,10 @@ export async function approveAssetAction(
       optStr(formData.get('reason')),
       scope,
     );
-    const brand = await getBrand(prisma, actor, asset.brandId);
     try {
       await emitAssetApproved({
-        organizationId: brand?.organizationId ?? scope?.organizationId ?? 'org_default',
+        // approveAsset only reaches assets in the actor's organisation.
+        organizationId: actor.organizationId,
         brandId: asset.brandId,
         assetId: asset.id,
         actorId: actor.id,
@@ -2046,7 +2059,7 @@ export async function createCampaignAction(
   try {
     const actor = await requireActor();
     const { scope } = await getActiveBrandContext(actor);
-    const brandId = optStr(formData.get('brandId')) ?? scope?.brandId;
+    const brandId = optStr(formData.get('brandId')) ?? scope.brandId;
     if (!brandId) {
       return { ok: false, error: 'Create or select a brand first.' };
     }
@@ -2160,7 +2173,11 @@ export async function fanOutCampaignAssetsAction(
     const tenant = { organizationId: target.organizationId, brandId: target.brandId };
     authorize(actor, 'campaign.update', tenant);
     // The old error is about the previous run; a new one is written if this fails too.
-    await prisma.campaign.update({ where: { id: campaignId }, data: { lastError: null } });
+    // Filtered by scope as well as id, so the write cannot reach another tenant.
+    await prisma.campaign.updateMany({
+      where: { ...campaignWhere(scope), id: campaignId },
+      data: { lastError: null },
+    });
     await requestCampaignWork({ ...tenant, campaignId, actorId: actor.id });
     revalidatePath(`/campaigns/${campaignId}`);
     revalidatePath('/assets');

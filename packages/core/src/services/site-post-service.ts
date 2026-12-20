@@ -9,7 +9,7 @@ import {
   type SyncedSitePost,
 } from '../cms/site-posts-sync';
 import { getSiteCredentials } from './site-service';
-import { assertSiteInScope, type TenantScope } from '../tenancy/scope';
+import { assertSiteInScope, resolveScope, type ScopeNarrowing } from '../tenancy/scope';
 
 export interface SitePostDTO {
   id: string;
@@ -39,12 +39,11 @@ export async function listSitePosts(
   db: PrismaClient,
   actor: Actor,
   siteId: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<SitePostDTO[]> {
-  authorize(actor, 'site.read', scope);
-  if (scope) {
-    await assertSiteInScope(db, siteId, scope);
-  }
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'site.read', s);
+  await assertSiteInScope(db, siteId, s);
   const rows = await db.sitePost.findMany({
     where: { siteId },
     orderBy: [{ syncedAt: 'desc' }, { title: 'asc' }],
@@ -66,17 +65,20 @@ export async function syncSitePosts(
     fetchFn?: SyncFetchLike;
     resolveHost?: (hostname: string) => Promise<Array<{ address: string; family: number }>>;
     now?: Date;
-    scope?: TenantScope;
+    scope?: ScopeNarrowing;
   } = {},
 ): Promise<{
   source: 'strapi' | 'sitemap';
   syncedCount: number;
   posts: SitePostDTO[];
 }> {
-  authorize(actor, 'site.update', options.scope);
-  if (options.scope) {
-    await assertSiteInScope(db, siteId, options.scope);
-  }
+  const s = resolveScope(actor, options.scope);
+  authorize(actor, 'site.update', s);
+  const scoped = await assertSiteInScope(db, siteId, s);
+  authorize(actor, 'site.update', {
+    organizationId: scoped.organizationId,
+    brandId: scoped.brandId,
+  });
 
   const site = await db.site.findUnique({ where: { id: siteId } });
   if (!site) {
@@ -92,7 +94,7 @@ export async function syncSitePosts(
   let fetched: SyncedSitePost[];
 
   if (useStrapi) {
-    const credentials = await getSiteCredentials(db, actor, siteId, options.scope);
+    const credentials = await getSiteCredentials(db, actor, siteId, s);
     if (!credentials || credentials.cmsType !== 'STRAPI') {
       throw new Error('Add Strapi credentials to this site before syncing from Strapi.');
     }
@@ -152,6 +154,8 @@ export async function syncSitePosts(
       action: 'site.posts.synced',
       entityType: 'Site',
       entityId: siteId,
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
       metadata: { source, count: fetched.length } as Prisma.InputJsonValue,
     });
 

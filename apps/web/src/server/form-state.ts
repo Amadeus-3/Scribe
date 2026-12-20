@@ -3,6 +3,7 @@ import {
   AuthorizationError,
   AuthFlowError,
   BudgetExceededError,
+  CrossTenantAccessError,
   EmailConfigError,
   EmailSendError,
   McpAuthError,
@@ -26,6 +27,11 @@ export function toState(action: string, e: unknown): FormState {
   if (e instanceof AuthorizationError) {
     logger.warn({ action, errorType: 'AuthorizationError' }, 'server action denied');
     return { ok: false, error: 'You are not permitted to perform this action.' };
+  }
+  if (e instanceof CrossTenantAccessError) {
+    // Already worded as "not found": another tenant's record reads as missing.
+    logger.warn({ action, errorType: 'CrossTenantAccessError' }, 'server action out of scope');
+    return { ok: false, error: e.message };
   }
   if (
     e instanceof UserFacingError ||

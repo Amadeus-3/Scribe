@@ -22,6 +22,7 @@ export function asMcpActor(actor: Actor, mcpTokenId = 'mcp'): McpActor {
   return {
     id: actor.id,
     role: actor.role,
+    organizationId: actor.organizationId,
     via: 'mcp',
     mcpTokenId,
   };

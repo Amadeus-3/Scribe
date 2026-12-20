@@ -3,7 +3,7 @@ import {
   BudgetExceededError,
   CampaignRequestedDataSchema,
   PIPELINE_EVENTS,
-  SYSTEM_ACTOR,
+  systemActorFor,
   ensureCampaignBrief,
   fanOutCampaignAssets,
   getOpenRouterApiKey,
@@ -11,6 +11,7 @@ import {
   prisma,
 } from '@scribe/core';
 import { inngest } from '../inngest/client';
+import { eventTenant, eventTenantForFailure, tenantScope } from './tenant';
 
 export const CAMPAIGN_BRIEF_CONFIG = {
   id: 'campaign-brief',
@@ -22,6 +23,9 @@ export const CAMPAIGN_BRIEF_CONFIG = {
  * Start a campaign: write its brief if nobody has, create the planned assets,
  * and ask for each one to be written. Safe to run twice: the brief is only
  * written when missing and only missing assets are created.
+ *
+ * Runs as the system actor of the campaign's organisation, read from the
+ * database; a payload naming another organisation or brand stops the run.
  */
 export const campaignBriefFn = inngest.createFunction(
   {
@@ -29,26 +33,45 @@ export const campaignBriefFn = inngest.createFunction(
     onFailure: async ({ event, error }) => {
       const inner = CampaignRequestedDataSchema.safeParse(event.data.event?.data);
       if (!inner.success) return;
-      await markCampaignFailed(prisma, SYSTEM_ACTOR, inner.data.campaignId, error.message, {
-        organizationId: inner.data.organizationId,
-        brandId: inner.data.brandId,
-      });
+      const tenant = await eventTenantForFailure(
+        prisma,
+        { kind: 'campaign', id: inner.data.campaignId },
+        { organizationId: inner.data.organizationId, brandId: inner.data.brandId },
+      );
+      if (!tenant) return;
+      await markCampaignFailed(
+        prisma,
+        systemActorFor(tenant.organizationId),
+        inner.data.campaignId,
+        error.message,
+        tenantScope(tenant),
+      );
     },
   },
   { event: PIPELINE_EVENTS.campaignRequested },
   async ({ event, step }) => {
     const payload = CampaignRequestedDataSchema.parse(event.data);
-    const scope = { organizationId: payload.organizationId, brandId: payload.brandId };
+    const tenant = await step.run('resolve-tenant', async () => {
+      const found = await eventTenant(
+        prisma,
+        { kind: 'campaign', id: payload.campaignId },
+        { organizationId: payload.organizationId, brandId: payload.brandId },
+      );
+      if (!found) throw new NonRetriableError('Campaign not found.');
+      return found;
+    });
+    const actor = systemActorFor(tenant.organizationId);
+    const scope = tenantScope(tenant);
 
     await step.run('write-brief', async () => {
-      const openRouterApiKey = await getOpenRouterApiKey(prisma, SYSTEM_ACTOR);
+      const openRouterApiKey = await getOpenRouterApiKey(prisma, actor);
       if (!openRouterApiKey) {
         throw new NonRetriableError('Save an OpenRouter API key in Settings first.');
       }
       try {
         return await ensureCampaignBrief(
           prisma,
-          SYSTEM_ACTOR,
+          actor,
           payload.campaignId,
           { openRouterApiKey },
           scope,
@@ -61,14 +84,14 @@ export const campaignBriefFn = inngest.createFunction(
     });
 
     const fanOut = await step.run('create-assets', () =>
-      fanOutCampaignAssets(prisma, SYSTEM_ACTOR, payload.campaignId, scope),
+      fanOutCampaignAssets(prisma, actor, payload.campaignId, scope),
     );
 
     // Every queued asset, not only the new ones: if an earlier run created them
     // and then died, this is what picks them up again.
     const queued = await step.run('list-queued-assets', async () => {
       const rows = await prisma.mediaAsset.findMany({
-        where: { campaignId: payload.campaignId, brandId: payload.brandId, status: 'QUEUED' },
+        where: { campaignId: payload.campaignId, brandId: scope.brandId, status: 'QUEUED' },
         select: { id: true },
       });
       return rows.map((row) => row.id);

@@ -1,7 +1,8 @@
 import { Buffer } from 'node:buffer';
 import {
   AssetRenderRequestedDataSchema,
-  SYSTEM_ACTOR,
+  resolveEventTenant,
+  systemActorFor,
   buildReelTimeline,
   computeRenderHash,
   formatSrt,
@@ -18,6 +19,7 @@ import {
   type RenderedFile,
   type RenderedOutputInput,
   type Renderer,
+  type SystemActor,
 } from '@scribe/core';
 import { buildReelFrames, buildStillFrames } from './frames';
 import { loadBrandFontCss } from './fonts';
@@ -32,6 +34,12 @@ export interface RenderDeps {
 }
 
 type RenderedOutputFile = AssetRenderedData['files'][number];
+
+/** Who the render runs as and where: always the asset's organisation, read from the database. */
+interface RenderTenant {
+  actor: SystemActor;
+  scope: { organizationId: string; brandId: string };
+}
 
 function toOutput(file: RenderedFile): RenderedOutputInput {
   if (file.mimeType !== 'image/png' && file.mimeType !== 'application/pdf') {
@@ -71,17 +79,16 @@ async function renderReelAsset(
   fontCss: string,
   payload: AssetRenderRequestedData,
   deps: RenderDeps,
+  { actor, scope }: RenderTenant,
 ): Promise<{ outputs: RenderedOutputInput[]; files: RenderedOutputFile[] }> {
   const { asset } = context;
   const spec = asset.spec as ReelSpec;
-  const scope = { organizationId: payload.organizationId, brandId: payload.brandId };
   const tracks = new Map((payload.voiceover ?? []).map((track) => [track.sceneIndex, track]));
   const audios = await Promise.all(
     spec.scenes.map(async (_, index) => {
       const mediaFileId = tracks.get(index)?.mediaFileId;
       if (!mediaFileId) return null;
-      return (await getMediaFileBytes(deps.db, deps.storage, SYSTEM_ACTOR, mediaFileId, scope))
-        .body;
+      return (await getMediaFileBytes(deps.db, deps.storage, actor, mediaFileId, scope)).body;
     }),
   );
 
@@ -185,8 +192,13 @@ async function renderReelAsset(
 
 /**
  * Draw one exact version of an asset and store the files. Returns null when the
- * asset has moved on since the request, so a stale job never overwrites newer
- * work.
+ * asset is gone or has moved on since the request, so a stale job never
+ * overwrites newer work.
+ *
+ * The organisation and brand are the asset's, read from the database, and the
+ * render runs as that organisation's system actor. A payload naming another
+ * organisation or brand throws `EventTenantMismatchError` before anything is
+ * drawn or stored.
  */
 export async function renderAsset(
   rawData: unknown,
@@ -194,9 +206,16 @@ export async function renderAsset(
 ): Promise<AssetRenderedData | null> {
   const payload = AssetRenderRequestedDataSchema.parse(rawData);
   const startedAt = Date.now();
-  const scope = { organizationId: payload.organizationId, brandId: payload.brandId };
+  const tenant = await resolveEventTenant(
+    deps.db,
+    { kind: 'asset', id: payload.assetId },
+    { organizationId: payload.organizationId, brandId: payload.brandId },
+  );
+  if (!tenant) return null;
+  const scope = { organizationId: tenant.organizationId, brandId: tenant.brandId };
+  const actor = systemActorFor(tenant.organizationId);
 
-  const context = await loadRenderContext(deps.db, deps.storage, SYSTEM_ACTOR, {
+  const context = await loadRenderContext(deps.db, deps.storage, actor, {
     assetId: payload.assetId,
     version: payload.version,
     scope,
@@ -209,12 +228,12 @@ export async function renderAsset(
   );
   const { outputs, files } =
     context.asset.kind === 'REEL'
-      ? await renderReelAsset(context, fontCss, payload, deps)
+      ? await renderReelAsset(context, fontCss, payload, deps, { actor, scope })
       : await renderStillAsset(context, fontCss, deps.renderer);
 
-  await saveRenderedOutputs(deps.db, deps.storage, SYSTEM_ACTOR, {
+  await saveRenderedOutputs(deps.db, deps.storage, actor, {
     assetId: payload.assetId,
-    brandId: payload.brandId,
+    brandId: scope.brandId,
     version: payload.version,
     outputs,
     scope,

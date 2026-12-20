@@ -1,6 +1,7 @@
 import type { PrismaClient } from '@prisma/client';
 import { z } from 'zod';
 import type { Actor } from '../auth/authorize';
+import type { ScopeNarrowing } from '../tenancy/scope';
 import {
   assertPublicHttpUrl,
   extractReadableTextFromHtml,
@@ -8,13 +9,19 @@ import {
 } from '../site-context/public-site-context';
 import { createBrandKitSuggestion } from './brand-kit-service';
 import { HexColorSchema } from './palette';
-import {
-  BrandKitSuggestionPayloadSchema,
-  type BrandKitSuggestionPayload,
-} from './schemas';
+import { BrandKitSuggestionPayloadSchema, type BrandKitSuggestionPayload } from './schemas';
 
 const OPENROUTER_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions';
-const EXTRACTION_PATHS = ['/', '/about', '/about-us', '/products', '/services', '/pricing', '/faq', '/contact'];
+const EXTRACTION_PATHS = [
+  '/',
+  '/about',
+  '/about-us',
+  '/products',
+  '/services',
+  '/pricing',
+  '/faq',
+  '/contact',
+];
 
 type FetchFn = NonNullable<Parameters<typeof fetchPublicUrl>[0]['fetchFn']>;
 type ResolveHostFn = Parameters<typeof assertPublicHttpUrl>[1];
@@ -24,11 +31,11 @@ const LlmBrandExtractionSchema = z.object({
   audience: z.string().max(400).optional(),
   summary: z.string().max(800).optional(),
   differentiators: z.array(z.string()).default([]),
-  proofPoints: z
-    .array(z.object({ claim: z.string(), sourceUrl: z.string().url() }))
-    .default([]),
+  proofPoints: z.array(z.object({ claim: z.string(), sourceUrl: z.string().url() })).default([]),
   offerings: z
-    .array(z.object({ name: z.string(), description: z.string(), url: z.string().url().optional() }))
+    .array(
+      z.object({ name: z.string(), description: z.string(), url: z.string().url().optional() }),
+    )
     .default([]),
   terminologyPreferred: z.array(z.string()).default([]),
   restrictedClaims: z.array(z.string()).default([]),
@@ -69,8 +76,7 @@ export function extractLogoCandidatesFromHtml(
 
   for (const match of html.matchAll(/<meta\b([^>]+)>/gi)) {
     const attrs = match[1] ?? '';
-    const prop =
-      attrs.match(/(?:property|name)\s*=\s*["']([^"']+)["']/i)?.[1]?.toLowerCase() ?? '';
+    const prop = attrs.match(/(?:property|name)\s*=\s*["']([^"']+)["']/i)?.[1]?.toLowerCase() ?? '';
     const content = attrs.match(/content\s*=\s*["']([^"']+)["']/i)?.[1];
     if (prop === 'og:image') add(content, 'og:image', 55);
   }
@@ -90,11 +96,15 @@ export function extractLogoCandidatesFromHtml(
 
 export function extractColorsFromHtml(html: string): string[] {
   const found = new Set<string>();
-  for (const match of html.matchAll(/<meta\b[^>]*name\s*=\s*["']theme-color["'][^>]*content\s*=\s*["']([^"']+)["']/gi)) {
+  for (const match of html.matchAll(
+    /<meta\b[^>]*name\s*=\s*["']theme-color["'][^>]*content\s*=\s*["']([^"']+)["']/gi,
+  )) {
     const parsed = HexColorSchema.safeParse(match[1]);
     if (parsed.success) found.add(parsed.data);
   }
-  for (const match of html.matchAll(/--(?:brand|primary|accent|theme)[^:;\n]*:\s*(#[0-9a-fA-F]{3,6})/gi)) {
+  for (const match of html.matchAll(
+    /--(?:brand|primary|accent|theme)[^:;\n]*:\s*(#[0-9a-fA-F]{3,6})/gi,
+  )) {
     const parsed = HexColorSchema.safeParse(match[1]);
     if (parsed.success) found.add(parsed.data);
   }
@@ -102,11 +112,24 @@ export function extractColorsFromHtml(html: string): string[] {
 }
 
 export function extractFontFamiliesFromText(text: string): string[] {
-  const ignore = new Set(['inherit', 'initial', 'sans-serif', 'serif', 'monospace', 'system-ui', 'ui-sans-serif']);
+  const ignore = new Set([
+    'inherit',
+    'initial',
+    'sans-serif',
+    'serif',
+    'monospace',
+    'system-ui',
+    'ui-sans-serif',
+  ]);
   const found = new Set<string>();
 
-  for (const match of text.matchAll(/fonts\.googleapis\.com\/css2?\?[^"'\s>]*family=([^&"'\s>]+)/gi)) {
-    const raw = decodeURIComponent(match[1] ?? '').split(':')[0]?.replaceAll('+', ' ').trim();
+  for (const match of text.matchAll(
+    /fonts\.googleapis\.com\/css2?\?[^"'\s>]*family=([^&"'\s>]+)/gi,
+  )) {
+    const raw = decodeURIComponent(match[1] ?? '')
+      .split(':')[0]
+      ?.replaceAll('+', ' ')
+      .trim();
     if (raw && !ignore.has(raw.toLowerCase())) found.add(raw);
   }
 
@@ -127,7 +150,8 @@ export function extractSocialHandlesFromHtml(html: string): Partial<{
   youtube: string;
   x: string;
 }> {
-  const handles: Partial<Record<'instagram' | 'linkedin' | 'tiktok' | 'youtube' | 'x', string>> = {};
+  const handles: Partial<Record<'instagram' | 'linkedin' | 'tiktok' | 'youtube' | 'x', string>> =
+    {};
   const patterns: Array<[keyof typeof handles, RegExp]> = [
     ['instagram', /https?:\/\/(?:www\.)?instagram\.com\/([a-zA-Z0-9._]+)/i],
     ['linkedin', /https?:\/\/(?:www\.)?linkedin\.com\/(?:company|in)\/([a-zA-Z0-9._-]+)/i],
@@ -183,15 +207,15 @@ export async function extractBrandFromPublicSite(options: {
         });
       }
     } catch (e) {
-      warnings.push(
-        `Skipped ${path}: ${e instanceof Error ? e.message : 'fetch failed'}`,
-      );
+      warnings.push(`Skipped ${path}: ${e instanceof Error ? e.message : 'fetch failed'}`);
     }
   }
 
   const homeHtml = fetchedPages[0]?.html ?? '';
   if (!homeHtml) {
-    warnings.push('Site returned no readable HTML (may require manual entry if SPA or WAF-protected).');
+    warnings.push(
+      'Site returned no readable HTML (may require manual entry if SPA or WAF-protected).',
+    );
   }
 
   const logoCandidates = homeHtml ? extractLogoCandidatesFromHtml(homeHtml, safeBase) : [];
@@ -258,9 +282,7 @@ export async function extractBrandFromPublicSite(options: {
         }
       }
     } catch (e) {
-      warnings.push(
-        `LLM brand summary skipped: ${e instanceof Error ? e.message : 'failed'}`,
-      );
+      warnings.push(`LLM brand summary skipped: ${e instanceof Error ? e.message : 'failed'}`);
     }
   }
 
@@ -285,7 +307,7 @@ export async function runBrandExtraction(
   db: PrismaClient,
   actor: Actor,
   brandId: string,
-  options: Parameters<typeof extractBrandFromPublicSite>[0] & { scope?: { organizationId?: string; brandId?: string } },
+  options: Parameters<typeof extractBrandFromPublicSite>[0] & { scope?: ScopeNarrowing },
 ) {
   const payload = await extractBrandFromPublicSite(options);
   return createBrandKitSuggestion(db, actor, brandId, payload, options.scope);

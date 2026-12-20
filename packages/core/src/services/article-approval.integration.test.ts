@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createTestBrand, getTestPrisma, truncateAll } from '../test/db';
+import { createTestBrand, createTestUser, getTestPrisma, truncateAll } from '../test/db';
 import type { Actor } from '../auth/authorize';
-import { SYSTEM_ACTOR } from '../auth/system-actor';
+import { systemActorFor } from '../auth/system-actor';
 import { encryptSecret } from '../crypto/encryption';
 import {
   ArticleApprovalBlockedError,
@@ -71,12 +71,12 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await truncateAll(db);
-  const a = await db.user.create({ data: { email: 'admin@test.local', role: 'ADMIN' } });
-  const e = await db.user.create({ data: { email: 'editor@test.local', role: 'EDITOR' } });
-  const v = await db.user.create({ data: { email: 'viewer@test.local', role: 'VIEWER' } });
-  admin = { id: a.id, role: 'ADMIN' };
-  editor = { id: e.id, role: 'EDITOR' };
-  viewer = { id: v.id, role: 'VIEWER' };
+  const a = (await createTestUser(db, { email: 'admin@test.local', role: 'ADMIN' })).user;
+  const e = (await createTestUser(db, { email: 'editor@test.local', role: 'EDITOR' })).user;
+  const v = (await createTestUser(db, { email: 'viewer@test.local', role: 'VIEWER' })).user;
+  admin = { id: a.id, role: 'ADMIN', organizationId: a.organizationId };
+  editor = { id: e.id, role: 'EDITOR', organizationId: e.organizationId };
+  viewer = { id: v.id, role: 'VIEWER', organizationId: v.organizationId };
   const brand = await createTestBrand(db);
   const site = await db.site.create({
     data: {
@@ -195,7 +195,9 @@ describe('approveReviewedArticle', () => {
       expectedMode: 'draft',
       edits: onScreen({ title: 'Sneaky' }),
     } as const;
-    await expect(approveReviewedArticle(db, SYSTEM_ACTOR, articleId, submission)).rejects.toThrow();
+    await expect(
+      approveReviewedArticle(db, systemActorFor(admin.organizationId), articleId, submission),
+    ).rejects.toThrow();
     await expect(approveReviewedArticle(db, viewer, articleId, submission)).rejects.toThrow();
     await expect(load()).resolves.toMatchObject({ title: 'A Title', status: 'PENDING_REVIEW' });
   });

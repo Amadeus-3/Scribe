@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
-import { createTestBrand, getTestPrisma, truncateAll } from '../test/db';
+import { createTestBrand, createTestUser, getTestPrisma, truncateAll } from '../test/db';
 import type { Actor } from '../auth/authorize';
-import { SYSTEM_ACTOR } from '../auth/system-actor';
+import { systemActorFor } from '../auth/system-actor';
 import { HumanActorRequiredError, assertHumanPublishActor } from '../auth/human-actor';
 import { IllegalArticleTransitionError } from '../domain/article-transitions';
 import { ArticleApprovedDataSchema, type ArticleApprovedData } from '../pipeline/events';
@@ -54,12 +54,12 @@ function okFetch() {
 
 beforeEach(async () => {
   await truncateAll(db);
-  const a = await db.user.create({ data: { email: 'admin@test.local', role: 'ADMIN' } });
-  const e = await db.user.create({ data: { email: 'editor@test.local', role: 'EDITOR' } });
-  const v = await db.user.create({ data: { email: 'viewer@test.local', role: 'VIEWER' } });
-  admin = { id: a.id, role: 'ADMIN' };
-  editor = { id: e.id, role: 'EDITOR' };
-  viewer = { id: v.id, role: 'VIEWER' };
+  const a = (await createTestUser(db, { email: 'admin@test.local', role: 'ADMIN' })).user;
+  const e = (await createTestUser(db, { email: 'editor@test.local', role: 'EDITOR' })).user;
+  const v = (await createTestUser(db, { email: 'viewer@test.local', role: 'VIEWER' })).user;
+  admin = { id: a.id, role: 'ADMIN', organizationId: a.organizationId };
+  editor = { id: e.id, role: 'EDITOR', organizationId: e.organizationId };
+  viewer = { id: v.id, role: 'VIEWER', organizationId: v.organizationId };
 
   const brand = await createTestBrand(db);
   const site = await db.site.create({
@@ -100,7 +100,9 @@ describe('Spec §10.1.1 — no autonomous publishing', () => {
 
     await expect(
       // A cast is required precisely because the type system rejects this too.
-      publishArticleToCms(db, SYSTEM_ACTOR as never, articleId, { fetchFn }),
+      publishArticleToCms(db, systemActorFor(admin.organizationId) as never, articleId, {
+        fetchFn,
+      }),
     ).rejects.toBeInstanceOf(HumanActorRequiredError);
 
     expect(fetchFn).not.toHaveBeenCalled();
@@ -113,7 +115,9 @@ describe('Spec §10.1.1 — no autonomous publishing', () => {
     const fetchFn = okFetch();
     await approveArticle(db, admin, articleId);
     await expect(
-      publishArticleToCms(db, SYSTEM_ACTOR as never, articleId, { fetchFn }),
+      publishArticleToCms(db, systemActorFor(admin.organizationId) as never, articleId, {
+        fetchFn,
+      }),
     ).rejects.toThrow();
 
     const audit = await db.auditLog.findFirstOrThrow({
@@ -168,10 +172,54 @@ describe('Spec §10.1.1 — no autonomous publishing', () => {
     expect(fetchFn).not.toHaveBeenCalled();
   });
 
-  it('refuses to approve as the system actor', async () => {
-    await expect(approveArticle(db, SYSTEM_ACTOR, articleId)).rejects.toThrow(
-      /authenticated human reviewer/,
+  it("refuses another organisation's admin even with an approval review on file", async () => {
+    // A real, ACTIVE ADMIN, with a Review row that passes every review check:
+    // the only thing wrong is the organisation, and that alone must stop it.
+    const outsider = await createTestUser(db, {
+      email: 'owner@other-agency.test',
+      role: 'ADMIN',
+      organizationId: 'org_b',
+    });
+    await db.article.update({ where: { id: articleId }, data: { status: 'APPROVED' } });
+    const review = await db.review.create({
+      data: { articleId, reviewerId: outsider.user.id, decision: 'APPROVED' },
+    });
+    const fetchFn = okFetch();
+
+    for (const approval of [
+      undefined,
+      { origin: 'approval_event' as const, reviewId: review.id },
+    ]) {
+      await expect(
+        publishArticleToCms(db, { id: outsider.user.id, role: 'ADMIN' }, articleId, {
+          fetchFn,
+          approval,
+        }),
+      ).rejects.toMatchObject({ name: 'HumanActorRequiredError', reason: 'org_mismatch' });
+    }
+
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(await db.publishRecord.count({ where: { articleId } })).toBe(0);
+    const blocked = await db.auditLog.findMany({
+      where: { action: 'article.publishBlocked', entityId: articleId },
+    });
+    expect(blocked).toHaveLength(2);
+    for (const row of blocked) {
+      expect(row.actorId).toBeNull();
+      expect(row.metadata).toMatchObject({
+        reason: 'org_mismatch',
+        claimedActorId: outsider.user.id,
+      });
+    }
+    await expect(db.article.findUniqueOrThrow({ where: { id: articleId } })).resolves.toMatchObject(
+      { status: 'APPROVED' },
     );
+  });
+
+  it('refuses to approve as the system actor', async () => {
+    await expect(
+      approveArticle(db, systemActorFor(admin.organizationId), articleId),
+    ).rejects.toThrow(/authenticated human reviewer/);
   });
 });
 
@@ -254,7 +302,11 @@ describe('approval-event proof (the reviewId anchor)', () => {
       origin: 'approval_event',
       reviewId,
     });
-    expect(grant.actor).toEqual({ id: admin.id, role: 'ADMIN' });
+    expect(grant.actor).toEqual({
+      id: admin.id,
+      role: 'ADMIN',
+      organizationId: admin.organizationId,
+    });
     expect(grant.reviewId).toBe(reviewId);
   });
 });

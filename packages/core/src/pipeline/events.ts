@@ -11,6 +11,12 @@ import { VoiceoverTrackSchema } from '../speech/voiceover-track';
  * IMPORTANT: Inngest's `EventSchemas` gives COMPILE-TIME types only; it does
  * not validate `event.data` at runtime. An event payload is external input
  * (Spec §10.1.5), so every handler must `.parse(event.data)` as its first step.
+ *
+ * Tenant fields (`organizationId`, `brandId`, `siteId`) are CLAIMS too. A
+ * handler reads the tenant from the entity it processes (`resolveEventTenant`
+ * in services/pipeline-service.ts) and refuses a payload that disagrees; it
+ * never acts in the organisation a payload names. They stay in the payload for
+ * concurrency keys and that cross-check.
  */
 export const PIPELINE_EVENTS = {
   keywordClaimed: 'scribe/keyword.claimed',

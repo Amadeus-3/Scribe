@@ -44,11 +44,9 @@ describe('getSettings', () => {
 describe('setSetting', () => {
   it('validates then upserts scoped by organizationId', async () => {
     const upsert = vi.fn().mockResolvedValue({});
-    const orgUpsert = vi.fn().mockResolvedValue({});
-    const db = { setting: { upsert }, organization: { upsert: orgUpsert } } as unknown as Db;
-    const value = await setSetting(db, 'monthly_budget_usd', 75);
+    const db = { setting: { upsert } } as unknown as Db;
+    const value = await setSetting(db, 'monthly_budget_usd', 75, 'org_default');
     expect(value).toBe(75);
-    expect(orgUpsert).toHaveBeenCalledTimes(1);
     expect(upsert).toHaveBeenCalledWith({
       where: { organizationId_key: { organizationId: 'org_default', key: 'monthly_budget_usd' } },
       create: { organizationId: 'org_default', key: 'monthly_budget_usd', value: 75 },
@@ -66,7 +64,7 @@ describe('setSetting', () => {
   it('throws on an invalid value before writing', async () => {
     const upsert = vi.fn();
     const db = { setting: { upsert } } as unknown as Db;
-    await expect(setSetting(db, 'keyword_buffer_target', -5)).rejects.toThrow();
+    await expect(setSetting(db, 'keyword_buffer_target', -5, 'org_default')).rejects.toThrow();
     expect(upsert).not.toHaveBeenCalled();
   });
 });

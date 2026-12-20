@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
-import { getTestPrisma, truncateAll } from '../test/db';
+import { createTestUser, getTestPrisma, truncateAll } from '../test/db';
+import { CrossTenantAccessError } from '../tenancy/scope';
 import { AuthorizationError, type Actor } from '../auth/authorize';
 import {
   UserManagementError,
@@ -10,7 +11,7 @@ import {
   updateUserRole,
 } from './user-service';
 import { resolveDigestRecipients } from './pipeline-service';
-import { redeemAuthCode } from './auth-service';
+import { issueInviteCode, issuePasswordResetCode, redeemAuthCode } from './auth-service';
 
 const db = getTestPrisma();
 
@@ -25,10 +26,8 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   await truncateAll(db);
-  const a = await db.user.create({ data: { email: 'admin@test.local', role: 'ADMIN' } });
-  const e = await db.user.create({ data: { email: 'editor@test.local', role: 'EDITOR' } });
-  admin = { id: a.id, role: 'ADMIN' };
-  editor = { id: e.id, role: 'EDITOR' };
+  admin = (await createTestUser(db, { email: 'admin@test.local', role: 'ADMIN' })).actor;
+  editor = (await createTestUser(db, { email: 'editor@test.local', role: 'EDITOR' })).actor;
 });
 
 describe('inviteUser', () => {
@@ -126,6 +125,56 @@ describe('roles and status', () => {
   it('digest recipients skip invited and disabled accounts', async () => {
     await inviteUser(db, admin, { email: 'pending@test.local', role: 'EDITOR' });
     await setUserStatus(db, admin, editor.id, 'DISABLED');
-    expect(await resolveDigestRecipients(db, [])).toEqual(['admin@test.local']);
+    expect(await resolveDigestRecipients(db, 'org_default', [])).toEqual(['admin@test.local']);
+  });
+});
+
+describe('one workspace per person', () => {
+  let outsider: Actor;
+  beforeEach(async () => {
+    outsider = (
+      await createTestUser(db, {
+        email: 'owner@other.test',
+        role: 'ADMIN',
+        organizationId: 'org_b',
+      })
+    ).actor;
+  });
+
+  it('an invitee joins the inviter’s organisation', async () => {
+    const invited = await inviteUser(db, outsider, { email: 'hire@other.test', role: 'EDITOR' });
+    const row = await db.user.findUniqueOrThrow({ where: { id: invited.id } });
+    expect(row.organizationId).toBe('org_b');
+  });
+
+  it('an address that already has an account elsewhere cannot be invited, without saying where', async () => {
+    await expect(
+      inviteUser(db, outsider, { email: 'editor@test.local', role: 'VIEWER' }),
+    ).rejects.toThrow('This email already has a Scribe account.');
+  });
+
+  it('another organisation’s people are not found for any team action', async () => {
+    const pending = await inviteUser(db, admin, { email: 'pending@test.local', role: 'EDITOR' });
+    await expect(updateUserRole(db, outsider, editor.id, 'ADMIN')).rejects.toBeInstanceOf(
+      CrossTenantAccessError,
+    );
+    await expect(setUserStatus(db, outsider, editor.id, 'DISABLED')).rejects.toBeInstanceOf(
+      CrossTenantAccessError,
+    );
+    await expect(deleteInvitation(db, outsider, pending.id)).rejects.toBeInstanceOf(
+      CrossTenantAccessError,
+    );
+    await expect(issueInviteCode(db, outsider, pending.id)).rejects.toThrow('User not found.');
+    await expect(issuePasswordResetCode(db, outsider, editor.id)).rejects.toThrow(
+      'User not found.',
+    );
+    expect((await listTeam(db, outsider)).map((m) => m.email)).toEqual(['owner@other.test']);
+  });
+
+  it('the last-admin guard counts admins of the same organisation only', async () => {
+    // org_default has one admin; org_b's admin must not count as "another admin" for it.
+    await expect(updateUserRole(db, admin, admin.id, 'EDITOR')).rejects.toThrow(
+      'Cannot demote the last active admin.',
+    );
   });
 });

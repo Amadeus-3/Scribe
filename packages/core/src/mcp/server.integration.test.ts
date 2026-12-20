@@ -3,10 +3,14 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { Actor } from '../auth/authorize';
 import { asMcpActor } from '../auth/mcp-actor';
-import { getTestPrisma, truncateAll } from '../test/db';
+import { createTestUser, ensureTestOrganization, getTestPrisma, truncateAll } from '../test/db';
 import { createSite } from '../services/site-service';
 import { upsertStyleGuide } from '../services/style-guide-service';
-import { ArticleApprovalBlockedError, approveArticle, rejectArticle } from '../services/article-service';
+import {
+  ArticleApprovalBlockedError,
+  approveArticle,
+  rejectArticle,
+} from '../services/article-service';
 import { createScribeMcpServer } from './server';
 
 const db = getTestPrisma();
@@ -15,10 +19,7 @@ let admin: Actor;
 let editor: Actor;
 let viewer: Actor;
 
-async function withMcpClient<T>(
-  actor: Actor,
-  fn: (client: Client) => Promise<T>,
-): Promise<T> {
+async function withMcpClient<T>(actor: Actor, fn: (client: Client) => Promise<T>): Promise<T> {
   const server = createScribeMcpServer(db, actor, { appBaseUrl: 'http://localhost:4000' });
   const client = new Client({ name: 'integration-client', version: '1.0.0' });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -72,14 +73,15 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await truncateAll(db);
+  await ensureTestOrganization(db);
   const [a, e, v] = await Promise.all([
-    db.user.create({ data: { email: 'admin@test.local', role: 'ADMIN' } }),
-    db.user.create({ data: { email: 'editor@test.local', role: 'EDITOR' } }),
-    db.user.create({ data: { email: 'viewer@test.local', role: 'VIEWER' } }),
+    createTestUser(db, { email: 'admin@test.local', role: 'ADMIN' }).then(({ user }) => user),
+    createTestUser(db, { email: 'editor@test.local', role: 'EDITOR' }).then(({ user }) => user),
+    createTestUser(db, { email: 'viewer@test.local', role: 'VIEWER' }).then(({ user }) => user),
   ]);
-  admin = { id: a.id, role: 'ADMIN' };
-  editor = { id: e.id, role: 'EDITOR' };
-  viewer = { id: v.id, role: 'VIEWER' };
+  admin = { id: a.id, role: 'ADMIN', organizationId: a.organizationId };
+  editor = { id: e.id, role: 'EDITOR', organizationId: e.organizationId };
+  viewer = { id: v.id, role: 'VIEWER', organizationId: v.organizationId };
 });
 
 describe('Scribe MCP server (integration)', () => {
@@ -141,7 +143,10 @@ describe('Scribe MCP server (integration)', () => {
       expect(kw.term).toBe('solar battery storage');
       expect(kw.claimed).toBe(true);
       expect(brief.internalLinks).toEqual([
-        { title: 'Existing Solar Guide', url: 'https://solar.example.com/blog/existing-solar-guide' },
+        {
+          title: 'Existing Solar Guide',
+          url: 'https://solar.example.com/blog/existing-solar-guide',
+        },
         { title: 'Live Synced Guide', url: 'https://solar.example.com/blog/live-synced-guide' },
       ]);
       expect((brief.liveSitePosts as Array<{ slug: string }>).map((p) => p.slug)).toEqual([
@@ -214,7 +219,8 @@ describe('Scribe MCP server (integration)', () => {
                 placement: 'How solar battery storage works',
                 alt: 'Diagram showing solar panels feeding inverter and home battery',
                 aspectRatio: '16:9',
-                prompt: 'Clean flat vector diagram of solar array, hybrid inverter, LFP battery, and grid meter.',
+                prompt:
+                  'Clean flat vector diagram of solar array, hybrid inverter, LFP battery, and grid meter.',
               },
             ],
             model: 'claude-sonnet-4-6',
@@ -354,7 +360,8 @@ describe('Scribe MCP server (integration)', () => {
               'Learn how solar battery storage works, typical kWh sizing, and real payback tradeoffs for residential solar systems.',
             contentMarkdown: buildGoodMarkdown(),
             imagePrompt: GOOD_IMAGE_PROMPT,
-            overrideReason: 'Human reviewer will add site-specific legal disclaimer before approval.',
+            overrideReason:
+              'Human reviewer will add site-specific legal disclaimer before approval.',
           },
         }),
       );
@@ -362,7 +369,9 @@ describe('Scribe MCP server (integration)', () => {
       const audit = await db.auditLog.findFirstOrThrow({
         where: { entityId: res.articleId as string, action: 'article.draftedViaMcp' },
       });
-      expect((audit.metadata as Record<string, unknown>).overrideReason).toContain('legal disclaimer');
+      expect((audit.metadata as Record<string, unknown>).overrideReason).toContain(
+        'legal disclaimer',
+      );
     });
   });
 

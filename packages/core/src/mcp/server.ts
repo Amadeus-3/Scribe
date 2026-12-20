@@ -37,6 +37,7 @@ import { listBrands } from '../services/brand-service';
 import { getOrDefaultBrandKitSnapshot } from '../brand/brand-kit-service';
 import { createAsset, getAsset, updateAssetSpec } from '../assets/asset-service';
 import { PlatformCopySchema } from '../assets/specs';
+import { articleWhere, scopeFor, siteWhere } from '../tenancy/scope';
 
 export const MCP_TOOL_NAMES = [
   'list_sites',
@@ -196,6 +197,11 @@ function safeToolHandler<TArgs>(
  * tools. It NEVER registers approval, publish, rejection, deletion, credential,
  * settings, style-guide, or user-admin tools — every draft lands in
  * `PENDING_REVIEW` for human approval.
+ *
+ * Tenancy invariant: the actor carries the token owner's organisation, and
+ * every tool reads and writes through the scoped services (or, for the two
+ * direct queries here, through `scopeFor(actor)`), so a client only ever sees
+ * its own organisation's sites, articles and brands.
  */
 export function createScribeMcpServer(
   db: PrismaClient,
@@ -225,8 +231,10 @@ export function createScribeMcpServer(
       annotations: { readOnlyHint: true },
     },
     safeToolHandler(async () => {
-      authorize(actor, 'site.read');
+      const scope = scopeFor(actor);
+      authorize(actor, 'site.read', scope);
       const sites = await db.site.findMany({
+        where: siteWhere(scope),
         orderBy: { createdAt: 'desc' },
         select: {
           id: true,
@@ -416,8 +424,10 @@ export function createScribeMcpServer(
       }
       const [images, reviews] = await Promise.all([
         listArticleImages(db, actor, args.articleId),
+        // getArticle already proved the article is ours; the scoped where keeps
+        // this read safe on its own.
         db.review.findMany({
-          where: { articleId: args.articleId },
+          where: { articleId: args.articleId, article: articleWhere(scopeFor(actor)) },
           orderBy: { createdAt: 'desc' },
           take: 5,
           select: { decision: true, reason: true, createdAt: true },

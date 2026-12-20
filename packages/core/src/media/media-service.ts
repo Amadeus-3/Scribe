@@ -6,10 +6,13 @@ import { auditActorFields } from '../auth/system-actor';
 import { recordAudit } from '../audit/audit-log';
 import {
   CrossTenantAccessError,
+  articleWhere,
   assertBrandInScope,
   assertMediaFileInScope,
   mediaFileWhere,
-  type TenantScope,
+  resolveScope,
+  scopeFor,
+  type ScopeNarrowing,
 } from '../tenancy/scope';
 import { buildMediaStorageKey, type MediaStorage } from './storage';
 import {
@@ -87,10 +90,11 @@ export async function uploadMediaFile(
     allowedMimes?: readonly SniffedMediaMime[];
     rasterizeSvgWidth?: number;
   },
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<{ file: MediaFileDTO; rasterizedLogo?: MediaFileDTO }> {
-  authorize(actor, 'media.upload', scope);
-  const brand = await assertBrandInScope(db, input.brandId, scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'media.upload', s);
+  const brand = await assertBrandInScope(db, input.brandId, s);
   authorize(actor, 'media.upload', {
     organizationId: brand.organizationId,
     brandId: brand.id,
@@ -242,9 +246,9 @@ export async function storeRenderedMediaFile(
     durationMs: number | null;
     provenance: MediaProvenance;
   },
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<MediaFileDTO> {
-  const brand = await assertBrandInScope(db, input.brandId, scope);
+  const brand = await assertBrandInScope(db, input.brandId, resolveScope(actor, scope));
   authorize(actor, 'media.upload', { organizationId: brand.organizationId, brandId: brand.id });
 
   const sha256 = createHash('sha256').update(input.bytes).digest('hex');
@@ -292,14 +296,14 @@ export async function listBrandMediaFiles(
   actor: Actor,
   brandId: string,
   options: { source?: MediaSource; tag?: string } = {},
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<MediaFileDTO[]> {
-  authorize(actor, 'media.read', scope);
-  await assertBrandInScope(db, brandId, scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'media.read', s);
+  await assertBrandInScope(db, brandId, s);
   const rows = await db.mediaFile.findMany({
     where: {
-      brandId,
-      ...mediaFileWhere(scope),
+      ...mediaFileWhere({ organizationId: s.organizationId, brandId }),
       ...(options.source ? { source: options.source } : {}),
       ...(options.tag ? { tags: { has: options.tag } } : {}),
     },
@@ -312,11 +316,12 @@ export async function getMediaFile(
   db: PrismaClient,
   actor: Actor,
   id: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<MediaFileDTO | null> {
-  authorize(actor, 'media.read', scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'media.read', s);
   const row = await db.mediaFile.findFirst({
-    where: { id, ...mediaFileWhere(scope) },
+    where: { id, ...mediaFileWhere(s) },
   });
   return row ? toMediaFileDTO(row) : null;
 }
@@ -326,10 +331,11 @@ export async function getMediaFileBytes(
   storage: MediaStorage,
   actor: Actor,
   id: string,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<{ file: MediaFileDTO; body: Buffer }> {
-  authorize(actor, 'media.read', scope);
-  const scoped = await assertMediaFileInScope(db, id, scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'media.read', s);
+  const scoped = await assertMediaFileInScope(db, id, s);
   authorize(actor, 'media.read', {
     organizationId: scoped.organizationId,
     ...(scoped.brandId ? { brandId: scoped.brandId } : {}),
@@ -351,12 +357,13 @@ export async function updateMediaFileMetadata(
   actor: Actor,
   id: string,
   rawMeta: unknown,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<MediaFileDTO> {
-  authorize(actor, 'media.upload', scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'media.upload', s);
   const meta = MediaUploadMetaSchema.parse(rawMeta);
   return db.$transaction(async (tx) => {
-    const scoped = await assertMediaFileInScope(tx, id, scope);
+    const scoped = await assertMediaFileInScope(tx, id, s);
     authorize(actor, 'media.upload', {
       organizationId: scoped.organizationId,
       ...(scoped.brandId ? { brandId: scoped.brandId } : {}),
@@ -388,10 +395,11 @@ export async function deleteMediaFile(
   actor: Actor,
   id: string,
   options: { checkExtraReferences?: (mediaFileId: string) => Promise<boolean> } = {},
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<void> {
-  authorize(actor, 'media.delete', scope);
-  const scoped = await assertMediaFileInScope(db, id, scope);
+  const s = resolveScope(actor, scope);
+  authorize(actor, 'media.delete', s);
+  const scoped = await assertMediaFileInScope(db, id, s);
   authorize(actor, 'media.delete', {
     organizationId: scoped.organizationId,
     ...(scoped.brandId ? { brandId: scoped.brandId } : {}),
@@ -426,18 +434,23 @@ export async function deleteMediaFile(
 /**
  * Idempotently migrate legacy base64 Article / ArticleImage payloads into MediaFile
  * object storage and verify byte round-trip SHA-256 digests.
+ *
+ * Runs for the actor's organisation only (use `systemActorFor(org)` per
+ * organisation): one tenant's run never reads or rewrites another's articles.
  */
 export async function backfillArticleImagesToStorage(
   db: PrismaClient,
   storage: MediaStorage,
   actor: Actor,
 ): Promise<{ heroesMigrated: number; inlineMigrated: number }> {
-  authorize(actor, 'media.upload');
+  const s = scopeFor(actor);
+  authorize(actor, 'media.upload', s);
   let heroesMigrated = 0;
   let inlineMigrated = 0;
 
   const articles = await db.article.findMany({
     where: {
+      ...articleWhere(s),
       heroMediaFileId: null,
       imageDataBase64: { not: null },
       imageMimeType: { not: null },
@@ -468,6 +481,7 @@ export async function backfillArticleImagesToStorage(
 
   const inlineRows = await db.articleImage.findMany({
     where: {
+      article: articleWhere(s),
       mediaFileId: null,
       dataBase64: { not: null },
       mimeType: { not: null },

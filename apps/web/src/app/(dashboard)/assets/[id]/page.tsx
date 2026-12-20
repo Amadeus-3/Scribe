@@ -7,6 +7,7 @@ import {
   getOrDefaultBrandKitSnapshot,
   loadClientAnswers,
   prisma,
+  scopeFor,
 } from '@scribe/core';
 import type { AspectRatio, TemplateBrandKit, TemplateKind } from '@scribe/templates';
 import { requireActor } from '@/lib/session';
@@ -45,10 +46,12 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
   const brand = await getBrand(prisma, actor, asset.brandId);
   if (!brand) notFound();
 
-  const snapshot = await getOrDefaultBrandKitSnapshot(prisma, actor, brand.id, {
-    organizationId: brand.organizationId,
-    brandId: brand.id,
-  });
+  const snapshot = await getOrDefaultBrandKitSnapshot(
+    prisma,
+    actor,
+    brand.id,
+    scopeFor(actor, brand.id),
+  );
 
   const clientAnswer = (
     await loadClientAnswers(prisma, actor, { assetIds: [asset.id] }, scope)

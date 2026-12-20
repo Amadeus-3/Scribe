@@ -6,6 +6,12 @@ import { renderBasicMarkdownToHtml } from '../domain/markdown';
 import { applyExactEdits, ExactEditSchema } from '../domain/exact-edits';
 import { lintArticle, type ArticleLintReport } from '../seo/article-lint';
 import {
+  CrossTenantAccessError,
+  articleWhere,
+  assertSiteInScope,
+  scopeFor,
+} from '../tenancy/scope';
+import {
   updateExternalArticleDraft,
   uploadArticleImage,
   uploadArticleInlineImage,
@@ -19,6 +25,9 @@ import {
  * (`updateExternalArticleDraft`, `uploadArticleImage`, ...), so the SEO and
  * typo/format gates, revision history, audit log and the PENDING_REVIEW human
  * gate all still apply. Nothing in this module can approve or publish.
+ *
+ * Every read runs in the actor's organisation: an article or site of another
+ * organisation gets the same 404 (`CrossTenantAccessError`) as a missing one.
  */
 
 const LintInlineImageSchema = z.object({
@@ -41,19 +50,20 @@ export async function lintExternalArticle(
   actor: Actor,
   rawInput: unknown,
 ): Promise<ArticleLintReport> {
-  authorize(actor, 'article.read');
-  authorize(actor, 'styleGuide.read');
+  const scope = scopeFor(actor);
+  authorize(actor, 'article.read', scope);
+  authorize(actor, 'styleGuide.read', scope);
   const input = LintExternalArticleSchema.parse(rawInput);
 
   if (input.articleId) {
-    const article = await db.article.findUnique({
-      where: { id: input.articleId },
+    const article = await db.article.findFirst({
+      where: { id: input.articleId, ...articleWhere(scope) },
       include: {
         images: { orderBy: { position: 'asc' } },
         site: { include: { styleGuide: true } },
       },
     });
-    if (!article) throw new Error('Article not found.');
+    if (!article) throw new CrossTenantAccessError('Article not found.');
     return lintArticle({
       contentMarkdown: input.contentMarkdown ?? article.contentMarkdown ?? '',
       title: input.title ?? article.title,
@@ -70,6 +80,7 @@ export async function lintExternalArticle(
   if (!input.siteId || input.contentMarkdown === undefined) {
     throw new Error('Provide articleId, or siteId plus contentMarkdown.');
   }
+  await assertSiteInScope(db, input.siteId, scope);
   const styleGuide = await db.styleGuide.findUnique({ where: { siteId: input.siteId } });
   return lintArticle({
     contentMarkdown: input.contentMarkdown,
@@ -118,17 +129,18 @@ export async function previewExternalArticle(
   actor: Actor,
   rawInput: unknown,
 ): Promise<ArticlePreview> {
-  authorize(actor, 'article.read');
+  const scope = scopeFor(actor);
+  authorize(actor, 'article.read', scope);
   const input = PreviewExternalArticleSchema.parse(rawInput);
 
-  const article = await db.article.findUnique({
-    where: { id: input.articleId },
+  const article = await db.article.findFirst({
+    where: { id: input.articleId, ...articleWhere(scope) },
     include: {
       images: { orderBy: { position: 'asc' } },
       site: { include: { styleGuide: true } },
     },
   });
-  if (!article) throw new Error('Article not found.');
+  if (!article) throw new CrossTenantAccessError('Article not found.');
 
   const markdown = (article.contentMarkdown ?? '').replace(/\r\n?/g, '\n');
   const inlineImages = article.images.map((image, index) => ({
@@ -197,7 +209,8 @@ export async function editExternalArticleDraft(
   id: string,
   rawInput: unknown,
 ): Promise<ExternalEditResult> {
-  authorize(actor, 'article.edit');
+  const scope = scopeFor(actor);
+  authorize(actor, 'article.edit', scope);
   const input = EditExternalArticleDraftSchema.parse(rawInput);
   if (
     input.edits.length === 0 &&
@@ -208,11 +221,11 @@ export async function editExternalArticleDraft(
     throw new Error('Provide at least one edit, or a new title, slug or metaDescription.');
   }
 
-  const article = await db.article.findUnique({
-    where: { id },
+  const article = await db.article.findFirst({
+    where: { id, ...articleWhere(scope) },
     select: { title: true, contentMarkdown: true },
   });
-  if (!article) throw new Error('Article not found.');
+  if (!article) throw new CrossTenantAccessError('Article not found.');
 
   const original = (article.contentMarkdown ?? '').replace(/\r\n?/g, '\n');
   const contentMarkdown = applyExactEdits(original, input.edits);
@@ -262,7 +275,8 @@ export async function uploadExternalArticleImage(
   actor: Actor,
   rawInput: unknown,
 ): Promise<ExternalImageUploadResult> {
-  authorize(actor, 'article.edit');
+  const scope = scopeFor(actor);
+  authorize(actor, 'article.edit', scope);
   const input = UploadExternalArticleImageSchema.parse(rawInput);
 
   let mimeType = input.mimeType;
@@ -274,11 +288,11 @@ export async function uploadExternalArticleImage(
   }
   if (!mimeType) throw new Error('Provide mimeType (e.g. image/png) or a data: URL.');
 
-  const article = await db.article.findUnique({
-    where: { id: input.articleId },
+  const article = await db.article.findFirst({
+    where: { id: input.articleId, ...articleWhere(scope) },
     select: { status: true, images: { select: { id: true } } },
   });
-  if (!article) throw new Error('Article not found.');
+  if (!article) throw new CrossTenantAccessError('Article not found.');
   if (NOT_UPLOADABLE_STATUSES.has(article.status)) {
     throw new Error(`Images can't be uploaded while the article is ${article.status}.`);
   }

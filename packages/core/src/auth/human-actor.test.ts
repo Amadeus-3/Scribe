@@ -5,14 +5,14 @@ import {
   HumanActorRequiredError,
   isPublishGrant,
 } from './human-actor';
-import { SYSTEM_ACTOR } from './system-actor';
+import { SYSTEM_ACTOR_ID } from './system-actor';
 
 describe('RESERVED_ACTOR_IDS', () => {
   it('contains the system sentinel', () => {
     // The single highest-value assertion here: rename SYSTEM_ACTOR.id without
     // updating the reserved set and this fails, rather than the cron quietly
     // becoming able to publish.
-    expect(RESERVED_ACTOR_IDS.has(SYSTEM_ACTOR.id)).toBe(true);
+    expect(RESERVED_ACTOR_IDS.has(SYSTEM_ACTOR_ID)).toBe(true);
   });
 
   it('covers the other non-human id shapes and the empty string', () => {

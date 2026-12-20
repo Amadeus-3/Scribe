@@ -6,7 +6,12 @@ import { EMPTY_USAGE, assertWithinBudget, recordUsage } from '../cost/usage';
 import { getSettings, type Settings } from '../domain/settings';
 import { uploadMediaFile } from '../media/media-service';
 import type { MediaStorage } from '../media/storage';
-import { assertAssetInScope, type TenantScope } from '../tenancy/scope';
+import {
+  assertAssetInScope,
+  mediaFileWhere,
+  resolveScope,
+  type ScopeNarrowing,
+} from '../tenancy/scope';
 import {
   ElevenLabsTtsProvider,
   MockTtsProvider,
@@ -63,18 +68,20 @@ export async function synthesizeReelVoiceover(
   storage: MediaStorage,
   actor: Actor,
   args: { assetId: string; campaignId: string | null; spec: ReelSpec; language: string },
-  options: VoiceProviderKeys & { fetchFn?: typeof fetch; scope?: TenantScope } = {},
+  options: VoiceProviderKeys & { fetchFn?: typeof fetch; scope?: ScopeNarrowing } = {},
 ): Promise<VoiceoverTrack[]> {
-  const scoped = await assertAssetInScope(db, args.assetId, options.scope);
+  const scoped = await assertAssetInScope(db, args.assetId, resolveScope(actor, options.scope));
+  const tenant = { organizationId: scoped.organizationId, brandId: scoped.brandId };
   const settings = await getSettings(db, scoped.organizationId);
   const { provider, voiceId, silent } = selectVoiceProvider(settings, options, options.fetchFn);
   const speed = args.spec.voice.speed;
-  const spendScope = {
+  // The budget is the organisation's; the brand only labels the spend.
+  const budgetScope = {
     organizationId: scoped.organizationId,
-    brandId: scoped.brandId,
     campaignId: args.campaignId,
     assetId: args.assetId,
   };
+  const spendScope = { ...budgetScope, brandId: scoped.brandId };
 
   const tracks: VoiceoverTrack[] = [];
   for (const [sceneIndex, scene] of args.spec.scenes.entries()) {
@@ -102,7 +109,7 @@ export async function synthesizeReelVoiceover(
 
     const cacheTag = `tts:${hashVoiceoverCacheKey({ provider: provider.id, voiceId, text, speed }).slice(0, 32)}`;
     const cached = await db.mediaFile.findFirst({
-      where: { brandId: scoped.brandId, tags: { has: cacheTag } },
+      where: { ...mediaFileWhere(tenant), tags: { has: cacheTag } },
     });
     const cachedMeta = cached ? CachedTrackSchema.safeParse(cached.provenance) : null;
     if (cached && cachedMeta?.success) {
@@ -115,7 +122,7 @@ export async function synthesizeReelVoiceover(
       continue;
     }
 
-    await assertWithinBudget(db, spendScope);
+    await assertWithinBudget(db, budgetScope);
     const audio = await provider.synthesize({ text, voiceId, speed, language: args.language });
     const costUsd =
       Math.round(
@@ -152,7 +159,7 @@ export async function synthesizeReelVoiceover(
         },
         allowedMimes: ['audio/mpeg', 'audio/wav'],
       },
-      options.scope,
+      tenant,
     );
     tracks.push({
       sceneIndex,

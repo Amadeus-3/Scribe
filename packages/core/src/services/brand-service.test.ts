@@ -2,17 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { AuthorizationError, type Actor } from '../auth/authorize';
 import { CrossTenantAccessError } from '../tenancy/scope';
-import {
-  createBrand,
-  getBrand,
-  listBrands,
-  setBrandStatus,
-  updateBrand,
-} from './brand-service';
+import { createBrand, getBrand, listBrands, setBrandStatus, updateBrand } from './brand-service';
 
-const admin: Actor = { id: 'u_admin', role: 'ADMIN' };
-const editor: Actor = { id: 'u_editor', role: 'EDITOR' };
-const viewer: Actor = { id: 'u_viewer', role: 'VIEWER' };
+const admin: Actor = { id: 'u_admin', role: 'ADMIN', organizationId: 'org_default' };
+const editor: Actor = { id: 'u_editor', role: 'EDITOR', organizationId: 'org_default' };
+const viewer: Actor = { id: 'u_viewer', role: 'VIEWER', organizationId: 'org_default' };
 
 function makeBrandRow(overrides: Record<string, unknown> = {}) {
   const now = new Date('2026-12-13T18:00:00Z');
@@ -49,9 +43,8 @@ describe('brand-service', () => {
     ).rejects.toBeInstanceOf(AuthorizationError);
   });
 
-  it('creates a brand, ensures default org, resolves unique slug, and writes audit', async () => {
+  it("creates a brand in the actor's organisation, resolves unique slug, and writes audit", async () => {
     const row = makeBrandRow({ slug: 'acme-studio-2', _count: { sites: 0 } });
-    const orgUpsert = vi.fn().mockResolvedValue({ id: 'org_default' });
     const brandFindUnique = vi
       .fn()
       .mockResolvedValueOnce({ id: 'existing_brand' })
@@ -60,7 +53,6 @@ describe('brand-service', () => {
     const auditCreate = vi.fn().mockResolvedValue({});
 
     const tx = {
-      organization: { upsert: orgUpsert },
       brand: { findUnique: brandFindUnique, create: brandCreate },
       auditLog: { create: auditCreate },
     };
@@ -74,7 +66,6 @@ describe('brand-service', () => {
       languages: ['en', 'ar'],
     });
 
-    expect(orgUpsert).toHaveBeenCalledTimes(1);
     expect(brandCreate).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
@@ -93,6 +84,19 @@ describe('brand-service', () => {
       }),
     });
     expect(created.slug).toBe('acme-studio-2');
+  });
+
+  it('never lets a narrowing redirect a new brand into another organisation', async () => {
+    const db = { $transaction: vi.fn() } as unknown as PrismaClient;
+    await expect(
+      createBrand(
+        db,
+        admin,
+        { name: 'Elsewhere', primaryUrl: 'https://x.example.com' },
+        { organizationId: 'org_other' },
+      ),
+    ).rejects.toBeInstanceOf(CrossTenantAccessError);
+    expect(db.$transaction).not.toHaveBeenCalled();
   });
 
   it('denies cross-organization and cross-brand updates with CrossTenantAccessError (404)', async () => {

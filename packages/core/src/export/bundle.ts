@@ -10,7 +10,7 @@ import { getMediaFileBytes } from '../media/media-service';
 import { buildPdfFromImages } from '../render/renderer';
 import { buildSlideDeckPptx } from '../slides/pptx-builder';
 import type { MediaStorage } from '../media/storage';
-import type { TenantScope } from '../tenancy/scope';
+import { CrossTenantAccessError, resolveScope, type ScopeNarrowing } from '../tenancy/scope';
 import { applyDraftWatermark } from './watermark';
 import { buildZipArchive, type ZipEntryInput } from './zip';
 
@@ -60,17 +60,16 @@ export async function buildAssetExportBundle(
   storage: MediaStorage,
   actor: Actor,
   assetId: string,
-  options: { profileId?: string; scope?: TenantScope } = {},
+  options: { profileId?: string; scope?: ScopeNarrowing } = {},
 ): Promise<AssetExportBundleResult> {
-  const asset = await getAsset(db, actor, assetId, options.scope);
+  const s = resolveScope(actor, options.scope);
+  const asset = await getAsset(db, actor, assetId, s);
   if (!asset) {
-    throw new Error('Asset not found.');
+    // Missing and another organisation's asset look the same (404).
+    throw new CrossTenantAccessError('Asset not found.');
   }
-  const grant = await verifyAssetExportGrant(db, assetId, options.scope);
-  authorize(actor, 'asset.export', {
-    brandId: asset.brandId,
-    ...(options.scope?.organizationId ? { organizationId: options.scope.organizationId } : {}),
-  });
+  const grant = await verifyAssetExportGrant(db, assetId, s);
+  authorize(actor, 'asset.export', { organizationId: s.organizationId, brandId: asset.brandId });
 
   const isClean = grant !== null;
   const suffix = isClean ? '' : '-DRAFT';
@@ -102,7 +101,8 @@ export async function buildAssetExportBundle(
         storage,
         actor,
         output.mediaFileId,
-        options.scope,
+        // Outputs are read from the asset's own brand only.
+        { organizationId: s.organizationId, brandId: asset.brandId },
       );
       const processedBytes =
         !isClean && file.mimeType.startsWith('image/') && !file.mimeType.includes('svg')
@@ -135,7 +135,7 @@ export async function buildAssetExportBundle(
     });
   }
   if (isClean && asset.kind === 'SLIDES') {
-    const brandKit = await getOrDefaultBrandKitSnapshot(db, actor, asset.brandId, options.scope);
+    const brandKit = await getOrDefaultBrandKitSnapshot(db, actor, asset.brandId, s);
     loadedOutputs.push({
       role: 'pptx',
       index: 0,
@@ -234,7 +234,7 @@ export async function buildAssetExportBundle(
     entityType: 'MediaAsset',
     entityId: asset.id,
     brandId: asset.brandId,
-    organizationId: options.scope?.organizationId,
+    organizationId: s.organizationId,
     metadata: {
       version: asset.currentVersion,
       isClean,
@@ -288,8 +288,9 @@ export async function buildCampaignExportBundle(
   actor: Actor,
   campaignTitle: string,
   assetIds: ReadonlyArray<string>,
-  scope?: TenantScope,
+  scope?: ScopeNarrowing,
 ): Promise<{ filename: string; bytes: Buffer; cleanAssetCount: number }> {
+  const s = resolveScope(actor, scope);
   const planRows: PostingPlanRow[] = [];
   const archiveEntries: ZipEntryInput[] = [];
   let cleanAssetCount = 0;
@@ -297,13 +298,13 @@ export async function buildCampaignExportBundle(
   for (let i = 0; i < assetIds.length; i += 1) {
     const assetId = assetIds[i];
     if (!assetId) continue;
-    const bundle = await buildAssetExportBundle(db, storage, actor, assetId, { scope });
+    const bundle = await buildAssetExportBundle(db, storage, actor, assetId, { scope: s });
     if (bundle.isClean) cleanAssetCount += 1;
     archiveEntries.push({
       path: `assets/${String(i + 1).padStart(2, '0')}-${bundle.filename}`,
       content: bundle.bytes,
     });
-    const detail = await getAsset(db, actor, assetId, scope);
+    const detail = await getAsset(db, actor, assetId, s);
     if (detail) {
       planRows.push({
         date: detail.scheduledOn,

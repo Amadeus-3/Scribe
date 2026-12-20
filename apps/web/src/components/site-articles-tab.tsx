@@ -1,5 +1,13 @@
 import Link from 'next/link';
-import { authorize, can, parseSeoReport, prisma, type Actor } from '@scribe/core';
+import {
+  articleWhere,
+  authorize,
+  can,
+  parseSeoReport,
+  prisma,
+  scopeFor,
+  type Actor,
+} from '@scribe/core';
 import { ActionForm } from '@/components/action-form';
 import { Card, EmptyState, Field, StatusBadge, inputClass } from '@/components/ui';
 import { generateArticleDraftAction } from '@/server/actions';
@@ -8,8 +16,9 @@ import { generateArticleDraftAction } from '@/server/actions';
 export async function SiteArticlesTab({ actor, siteId }: { actor: Actor; siteId: string }) {
   authorize(actor, 'article.read');
   // Only what the list shows: full rows carry multi-megabyte inline images.
+  // The tenant filter makes a site id from another organisation list nothing.
   const articles = await prisma.article.findMany({
-    where: { siteId },
+    where: { ...articleWhere(scopeFor(actor)), siteId },
     orderBy: { createdAt: 'desc' },
     select: { id: true, title: true, status: true, createdAt: true, qaReport: true },
   });

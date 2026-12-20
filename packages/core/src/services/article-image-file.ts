@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import type { PrismaClient } from '@prisma/client';
 import { authorize, type Actor } from '../auth/authorize';
+import { articleWhere, scopeFor } from '../tenancy/scope';
 import { isArticleImageMimeType } from './article-service';
 
 export interface ArticleImageFile {
@@ -29,18 +30,21 @@ export async function getArticleImageFile(
   articleId: string,
   imageId?: string,
 ): Promise<ArticleImageFile | null> {
-  authorize(actor, 'article.read');
+  const scope = scopeFor(actor);
+  authorize(actor, 'article.read', scope);
+  // The org filter sits in each where, so another organisation's image reads as
+  // missing (null) rather than revealing that it exists.
   let mimeType: string | null | undefined;
   let dataBase64: string | null | undefined;
   if (imageId) {
     const image = await db.articleImage.findFirst({
-      where: { id: imageId, articleId },
+      where: { id: imageId, articleId, article: articleWhere(scope) },
       select: { mimeType: true, dataBase64: true },
     });
     ({ mimeType, dataBase64 } = image ?? {});
   } else {
-    const article = await db.article.findUnique({
-      where: { id: articleId },
+    const article = await db.article.findFirst({
+      where: { id: articleId, ...articleWhere(scope) },
       select: { imageMimeType: true, imageDataBase64: true },
     });
     mimeType = article?.imageMimeType;

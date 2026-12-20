@@ -12,6 +12,7 @@ import {
   listSiteTaxonomy,
   loadClientAnswers,
   prisma,
+  scopeFor,
 } from '@scribe/core';
 import { requireActor } from '@/lib/session';
 import { articleImageUrl } from '@/lib/article-image-url';
@@ -79,9 +80,11 @@ export default async function ArticleDetailPage({
     getSite(prisma, actor, article.siteId),
     listArticleImages(prisma, actor, article.id),
     listArticlePublishRecords(prisma, actor, article.id),
-    getSettings(prisma, scope?.organizationId),
-    prisma.article.findUnique({
-      where: { id: article.id },
+    getSettings(prisma, actor.organizationId),
+    // getArticle already proved the article is this organisation's; the filter
+    // keeps this raw read from ever reaching another tenant on its own.
+    prisma.article.findFirst({
+      where: { ...articleWhere(scopeFor(actor)), id: article.id },
       select: {
         costUsd: true,
         reviews: {

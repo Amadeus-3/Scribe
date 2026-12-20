@@ -1,20 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Actor } from '../auth/authorize';
 import { asMcpActor } from '../auth/mcp-actor';
-import { SYSTEM_ACTOR } from '../auth/system-actor';
+import { systemActorFor } from '../auth/system-actor';
 import type { Db } from '../db/types';
-import {
-  IllegalStateTransitionError,
-  actorClassOf,
-  createStateMachine,
-} from './state-machine';
+import { IllegalStateTransitionError, actorClassOf, createStateMachine } from './state-machine';
 
 type DemoStatus = 'QUEUED' | 'PENDING_REVIEW' | 'APPROVED' | 'ARCHIVED';
 interface DemoGrant {
   entityId: string;
 }
 
-const human: Actor = { id: 'usr_1', role: 'ADMIN' };
+const human: Actor = { id: 'usr_1', role: 'ADMIN', organizationId: 'org_1' };
+const SYSTEM_ACTOR = systemActorFor('org_1');
 const mcp = asMcpActor(human, 'tok_1');
 
 const machine = createStateMachine<DemoStatus, DemoGrant>({
@@ -56,15 +53,15 @@ describe('createStateMachine', () => {
       machine.assertCanTransition('PENDING_REVIEW', 'APPROVED', SYSTEM_ACTOR, 'd1'),
     ).toThrow(IllegalStateTransitionError);
 
-    expect(() =>
-      machine.assertCanTransition('ARCHIVED', 'PENDING_REVIEW', human, 'd1'),
-    ).toThrow(IllegalStateTransitionError);
+    expect(() => machine.assertCanTransition('ARCHIVED', 'PENDING_REVIEW', human, 'd1')).toThrow(
+      IllegalStateTransitionError,
+    );
   });
 
   it('enforces capability guards and surfaces guard error detail', () => {
-    expect(() =>
-      machine.assertCanTransition('PENDING_REVIEW', 'APPROVED', human, 'd1'),
-    ).toThrow(/grant required/);
+    expect(() => machine.assertCanTransition('PENDING_REVIEW', 'APPROVED', human, 'd1')).toThrow(
+      /grant required/,
+    );
 
     expect(() =>
       machine.assertCanTransition('PENDING_REVIEW', 'APPROVED', human, 'd1', { entityId: 'd2' }),
@@ -132,6 +129,8 @@ describe('createStateMachine', () => {
       reason: 'cleanup',
       applyUpdate: async () => ({ id: 'd1', status: 'ARCHIVED' }),
     });
-    expect((rootDb as unknown as { $transaction: ReturnType<typeof vi.fn> }).$transaction).toHaveBeenCalledTimes(1);
+    expect(
+      (rootDb as unknown as { $transaction: ReturnType<typeof vi.fn> }).$transaction,
+    ).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,5 +1,11 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { AuthorizationError, getArticleImageFile, logger, prisma } from '@scribe/core';
+import {
+  AuthorizationError,
+  CrossTenantAccessError,
+  getArticleImageFile,
+  logger,
+  prisma,
+} from '@scribe/core';
 import { getActor } from '@/lib/session';
 
 /** An article's hero image, or one in-body image with `?image=<id>`. */
@@ -34,6 +40,10 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
       },
     });
   } catch (err) {
+    // Another organisation's article is answered exactly like a missing one.
+    if (err instanceof CrossTenantAccessError) {
+      return NextResponse.json({ error: 'Not found' }, { status: 404 });
+    }
     if (err instanceof AuthorizationError) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
