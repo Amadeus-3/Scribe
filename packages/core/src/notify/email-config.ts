@@ -157,10 +157,7 @@ export async function setEmailConfig(
 }
 
 /** Drop the stored config so the environment fallback (if any) applies again. */
-export async function clearEmailConfig(
-  db: PrismaClient,
-  actor: Actor,
-): Promise<void> {
+export async function clearEmailConfig(db: PrismaClient, actor: Actor): Promise<void> {
   const organizationId = actor.organizationId;
   authorize(actor, 'settings.update', { organizationId });
   await db.$transaction(async (tx) => {

@@ -9,10 +9,7 @@ import type { ScopeNarrowing } from '../tenancy/scope';
 const FIXED_NEGATIVE_INSTRUCTIONS =
   'no text, no letters, no words, no typography, no logos, no watermarks, clean photography or illustration only';
 
-export function buildImagePoolPrompt(
-  conceptPrompt: string,
-  brandKit: BrandKitSnapshot,
-): string {
+export function buildImagePoolPrompt(conceptPrompt: string, brandKit: BrandKitSnapshot): string {
   const styleSuffix = brandKit.visualStyle.promptSuffix.trim();
   const donts = brandKit.visualStyle.dontList.join(', ');
   return [

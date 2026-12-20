@@ -16,11 +16,7 @@ import {
   type PublishActorClaim,
   type PublishOrigin,
 } from '../auth/human-actor';
-import {
-  actorClassOf,
-  findTransitionRule,
-  transitionArticle,
-} from '../domain/article-transitions';
+import { actorClassOf, findTransitionRule, transitionArticle } from '../domain/article-transitions';
 import { type ArticleApprovedData } from '../pipeline/events';
 import { recordAudit } from '../audit/audit-log';
 import { logger } from '../observability/logger';
@@ -355,11 +351,7 @@ function styleGuideRequiresDisclaimer(
   } | null,
 ): boolean {
   if (!styleGuide) return false;
-  const combined = [
-    styleGuide.systemPrompt,
-    styleGuide.formattingRules,
-    styleGuide.seoGuidance,
-  ]
+  const combined = [styleGuide.systemPrompt, styleGuide.formattingRules, styleGuide.seoGuidance]
     .filter(Boolean)
     .join('\n');
   return /\bdisclaimer\b/i.test(combined);
@@ -674,7 +666,11 @@ export async function suggestArticleInlineImages(
   const [article, settings] = await Promise.all([
     db.article.findUnique({
       where: { id },
-      include: { keyword: true, site: { include: { styleGuide: true } }, _count: { select: { images: true } } },
+      include: {
+        keyword: true,
+        site: { include: { styleGuide: true } },
+        _count: { select: { images: true } },
+      },
     }),
     getSettings(db, scoped.organizationId),
   ]);
@@ -1388,7 +1384,10 @@ async function recordReviewDecision(
   expectedVersion?: number,
 ): Promise<{ article: ArticleDTO; reviewId: string }> {
   const scoped = await assertArticleInScope(db, id, scope);
-  const current = await db.article.findUnique({ where: { id }, select: { id: true, status: true } });
+  const current = await db.article.findUnique({
+    where: { id },
+    select: { id: true, status: true },
+  });
   if (!current) {
     throw new Error('Article not found.');
   }
@@ -1705,8 +1704,7 @@ function draftEditsDiffer(
     text(edits.imagePrompt) !== text(current.imagePrompt) ||
     text(edits.contentMarkdown) !== text(current.contentMarkdown) ||
     Boolean(edits.slug && normalizeSlug(edits.slug) !== normalizeSlug(current.slug ?? '')) ||
-    (edits.categorySlug !== undefined &&
-      text(edits.categorySlug) !== text(current.categorySlug)) ||
+    (edits.categorySlug !== undefined && text(edits.categorySlug) !== text(current.categorySlug)) ||
     (edits.tagSlugs !== undefined && !sameTags(edits.tagSlugs, current.tagSlugs))
   );
 }
@@ -2467,7 +2465,9 @@ export interface ExternalDraftResult {
 }
 
 function coerceStringArray(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === 'string')
+    : [];
 }
 
 /**
@@ -2594,7 +2594,9 @@ export async function getArticleWritingBrief(
           data: { status: 'IN_PROGRESS', claimedAt: new Date() },
         });
         if (claimRes.count !== 1) {
-          throw new Error(`Keyword "${kw.term}" was claimed by another session or already has an article.`);
+          throw new Error(
+            `Keyword "${kw.term}" was claimed by another session or already has an article.`,
+          );
         }
         claimed = true;
       }
@@ -3057,7 +3059,9 @@ export async function updateExternalArticleDraft(
     throw new Error('Slug must contain at least one letter or digit.');
   }
   const nextMeta =
-    input.metaDescription !== undefined ? input.metaDescription.trim() || null : current.metaDescription;
+    input.metaDescription !== undefined
+      ? input.metaDescription.trim() || null
+      : current.metaDescription;
   const nextImagePrompt =
     input.imagePrompt !== undefined ? input.imagePrompt.trim() || null : current.imagePrompt;
 
@@ -3085,9 +3089,7 @@ export async function updateExternalArticleDraft(
 
   // Typo/format gate, using the inline images the article will have after saving.
   const lintImages =
-    input.inlineImages !== undefined
-      ? [...preservedImages, ...input.inlineImages]
-      : current.images;
+    input.inlineImages !== undefined ? [...preservedImages, ...input.inlineImages] : current.images;
   const lintReport = lintArticle({
     contentMarkdown: input.contentMarkdown,
     title: input.title,

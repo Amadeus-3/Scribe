@@ -198,7 +198,11 @@ describe('invite codes', () => {
     const actor = await bootstrap();
     const invited = await inviteUser(db, actor, { email: 'i@test.local', role: 'VIEWER' });
     await expect(
-      issueInviteCode(db, { id: invited.id, role: 'VIEWER', organizationId: actor.organizationId }, invited.id),
+      issueInviteCode(
+        db,
+        { id: invited.id, role: 'VIEWER', organizationId: actor.organizationId },
+        invited.id,
+      ),
     ).rejects.toThrow(AuthorizationError);
     await expect(issueInviteCode(db, actor, actor.id)).rejects.toThrow(/pending invitation/);
   });
@@ -391,7 +395,12 @@ describe('authenticateWithGoogle', () => {
 
     expect(await google('i@test.local', 'google-sub-9')).toEqual({
       ok: true,
-      user: { id: invited.id, email: 'i@test.local', role: 'EDITOR', organizationId: 'org_default' },
+      user: {
+        id: invited.id,
+        email: 'i@test.local',
+        role: 'EDITOR',
+        organizationId: 'org_default',
+      },
     });
     const row = await db.user.findUniqueOrThrow({ where: { id: invited.id } });
     expect(row).toMatchObject({ status: 'ACTIVE', googleSubject: 'google-sub-9' });

@@ -3,11 +3,7 @@ import { authorize, type Actor } from '../auth/authorize';
 import { auditActorFields } from '../auth/system-actor';
 import { recordAudit } from '../audit/audit-log';
 import { getSettings } from '../domain/settings';
-import {
-  assertWithinBudget,
-  computeTextCostUsd,
-  recordUsage,
-} from '../cost/usage';
+import { assertWithinBudget, computeTextCostUsd, recordUsage } from '../cost/usage';
 import { logger } from '../observability/logger';
 import {
   DEFAULT_DISCOVERY_LIMITS,
@@ -109,9 +105,7 @@ export async function enqueueDiscoveredKeywords(
         status: 'QUEUED' as const,
         source: k.source,
         discoveryScore: k.score,
-        sourceMetadata: k.metadata
-          ? (k.metadata as unknown as Prisma.InputJsonValue)
-          : undefined,
+        sourceMetadata: k.metadata ? (k.metadata as unknown as Prisma.InputJsonValue) : undefined,
       })),
       skipDuplicates: true,
     });
@@ -206,8 +200,7 @@ export async function runSiteDiscovery(
     getOpenRouterApiKey(db, actor).catch(() => undefined),
   ]);
 
-  const fetchFn: DiscoveryFetch =
-    options.fetchFn ?? (fetch as unknown as DiscoveryFetch);
+  const fetchFn: DiscoveryFetch = options.fetchFn ?? (fetch as unknown as DiscoveryFetch);
 
   // Collect per-call usage during discovery, then record it after the run.
   const usageEntries: Array<Parameters<DiscoveryUsageSink>[0]> = [];

@@ -462,15 +462,21 @@ describe('article draft generation', () => {
     const publishFetch = async (url: string, init?: { method?: string; body?: unknown }) => {
       calls.push({ url, method: init?.method, body: init?.body });
       if (url.includes('/api/categories')) {
-        return jsonOk({ data: [{ id: 1, documentId: 'cat_doc', name: 'How to guides', slug: 'how-to-guides' }] });
+        return jsonOk({
+          data: [{ id: 1, documentId: 'cat_doc', name: 'How to guides', slug: 'how-to-guides' }],
+        });
       }
       if (url.includes('/api/tags')) {
-        return jsonOk({ data: [{ id: 1, documentId: 'tag_doc', name: 'investing', slug: 'investing' }] });
+        return jsonOk({
+          data: [{ id: 1, documentId: 'tag_doc', name: 'investing', slug: 'investing' }],
+        });
       }
       if (url.includes('/api/upload')) {
         return jsonOk([{ id: 99, url: 'https://cdn.example.com/inline.png' }]);
       }
-      return jsonOk({ data: { id: 7, documentId: 'art_doc', slug: 'how-to-build-an-emergency-fund' } });
+      return jsonOk({
+        data: { id: 7, documentId: 'art_doc', slug: 'how-to-build-an-emergency-fund' },
+      });
     };
 
     const published = await publishArticleToCms(db, admin, article.id, { fetchFn: publishFetch });
@@ -514,7 +520,9 @@ describe('article draft generation', () => {
     });
     const fetchFn = async (url: string) => {
       if (url.includes('/api/categories')) {
-        return jsonOk({ data: [{ id: 1, documentId: 'c1', name: 'How to guides', slug: 'how-to-guides' }] });
+        return jsonOk({
+          data: [{ id: 1, documentId: 'c1', name: 'How to guides', slug: 'how-to-guides' }],
+        });
       }
       if (url.includes('/api/tags')) {
         return jsonOk({
@@ -582,10 +590,14 @@ describe('article draft generation', () => {
     // Draft phase: the model assigns nothing, simulating a pre-feature article.
     const draftFetch = async (url: string) => {
       if (url.includes('/api/categories')) {
-        return jsonOk({ data: [{ id: 1, documentId: 'c1', name: 'How to guides', slug: 'how-to-guides' }] });
+        return jsonOk({
+          data: [{ id: 1, documentId: 'c1', name: 'How to guides', slug: 'how-to-guides' }],
+        });
       }
       if (url.includes('/api/tags')) {
-        return jsonOk({ data: [{ id: 1, documentId: 't1', name: 'Investing', slug: 'investing' }] });
+        return jsonOk({
+          data: [{ id: 1, documentId: 't1', name: 'Investing', slug: 'investing' }],
+        });
       }
       return jsonOk({
         choices: [
@@ -617,14 +629,25 @@ describe('article draft generation', () => {
     // Classify phase: the model picks a real category + a real tag + a made-up tag (dropped).
     const assignFetch = async (url: string) => {
       if (url.includes('/api/categories')) {
-        return jsonOk({ data: [{ id: 1, documentId: 'c1', name: 'How to guides', slug: 'how-to-guides' }] });
+        return jsonOk({
+          data: [{ id: 1, documentId: 'c1', name: 'How to guides', slug: 'how-to-guides' }],
+        });
       }
       if (url.includes('/api/tags')) {
-        return jsonOk({ data: [{ id: 1, documentId: 't1', name: 'Investing', slug: 'investing' }] });
+        return jsonOk({
+          data: [{ id: 1, documentId: 't1', name: 'Investing', slug: 'investing' }],
+        });
       }
       return jsonOk({
         choices: [
-          { message: { content: JSON.stringify({ categorySlug: 'how-to-guides', tagSlugs: ['investing', 'made-up'] }) } },
+          {
+            message: {
+              content: JSON.stringify({
+                categorySlug: 'how-to-guides',
+                tagSlugs: ['investing', 'made-up'],
+              }),
+            },
+          },
         ],
       });
     };
@@ -968,7 +991,9 @@ describe('article draft generation', () => {
     // Second publish → updates the existing entry in place (PUT), no new create.
     const republished = await publishArticleToCms(db, admin, article.id, { fetchFn: publishFetch });
     expect(republished.status).toBe('PUBLISHED');
-    expect(calls.some((c) => c.url.includes('/api/articles/doc_1') && c.method === 'PUT')).toBe(true);
+    expect(calls.some((c) => c.url.includes('/api/articles/doc_1') && c.method === 'PUT')).toBe(
+      true,
+    );
     expect(calls.some((c) => /\/api\/articles\?/.test(c.url) && c.method === 'POST')).toBe(false);
 
     const records = await listArticlePublishRecords(db, admin, article.id);
@@ -1193,7 +1218,13 @@ describe('keyword discovery (Phase 6)', () => {
 
     const result = await runSiteDiscovery(db, admin, site.id, {
       sources: [mockSource],
-      fetchFn: async () => ({ ok: true, status: 200, statusText: 'OK', json: async () => ({}), text: async () => '' }),
+      fetchFn: async () => ({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        json: async () => ({}),
+        text: async () => '',
+      }),
     });
 
     expect(result.created).toBe(1);

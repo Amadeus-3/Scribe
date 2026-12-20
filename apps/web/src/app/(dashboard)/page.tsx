@@ -11,14 +11,7 @@ import {
 } from '@scribe/core';
 import { requireActor } from '@/lib/session';
 import { getActiveBrandContext } from '@/lib/brand-context';
-import {
-  Card,
-  PageHeader,
-  Stat,
-  StatusBadge,
-  StepList,
-  buttonClass,
-} from '@/components/ui';
+import { Card, PageHeader, Stat, StatusBadge, StepList, buttonClass } from '@/components/ui';
 import { GateLine } from '@/components/brand';
 import { AutopilotPanel } from '@/components/autopilot-panel';
 
@@ -223,11 +216,7 @@ export default async function DashboardHome() {
       />
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Stat
-          label="Sites"
-          value={sites}
-          description={`${configuredSites} with CMS credentials`}
-        />
+        <Stat label="Sites" value={sites} description={`${configuredSites} with CMS credentials`} />
         <Stat
           label="Queued keywords"
           value={queuedKeywords}
@@ -265,11 +254,20 @@ export default async function DashboardHome() {
       <Card title="Pipeline">
         <div className="flex flex-wrap items-center gap-2.5 font-mono text-xs">
           <span className="text-accent">queued {queuedKeywords}</span>
-          <span aria-hidden="true" className="min-w-6 flex-1 border-t border-dashed border-accent" />
+          <span
+            aria-hidden="true"
+            className="min-w-6 flex-1 border-t border-dashed border-accent"
+          />
           <span className="text-accent">drafting {draftingCount}</span>
-          <span aria-hidden="true" className="min-w-6 flex-1 border-t border-dashed border-accent" />
+          <span
+            aria-hidden="true"
+            className="min-w-6 flex-1 border-t border-dashed border-accent"
+          />
           <span className="text-accent">qa {qaCount}</span>
-          <span aria-hidden="true" className="min-w-6 flex-1 border-t border-dashed border-accent" />
+          <span
+            aria-hidden="true"
+            className="min-w-6 flex-1 border-t border-dashed border-accent"
+          />
           <Link
             href="/inbox"
             className="whitespace-nowrap rounded-[3px] border border-warn bg-warn/12 px-2 py-1 text-[11px] text-warn no-underline hover:bg-warn/20"
@@ -337,12 +335,8 @@ export default async function DashboardHome() {
                           {siteHost} · {formatRelativeTime(article.updatedAt)}
                         </div>
                       </td>
-                      <td className="px-2.5 py-3 font-mono text-fg">
-                        {seo ? seo.score : '—'}
-                      </td>
-                      <td className="px-2.5 py-3 font-mono text-fg">
-                        ${cost.toFixed(2)}
-                      </td>
+                      <td className="px-2.5 py-3 font-mono text-fg">{seo ? seo.score : '—'}</td>
+                      <td className="px-2.5 py-3 font-mono text-fg">${cost.toFixed(2)}</td>
                       <td className="px-5 py-3">
                         <StatusBadge status={article.status} />
                       </td>

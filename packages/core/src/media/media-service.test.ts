@@ -17,7 +17,12 @@ const admin: Actor = { id: 'u_admin', role: 'ADMIN', organizationId: 'org_defaul
 describe('media-service', () => {
   it('uploads sanitized media to storage, persists MediaFile, and reads bytes back', async () => {
     const png = await sharp({
-      create: { width: 20, height: 10, channels: 4, background: { r: 20, g: 120, b: 220, alpha: 1 } },
+      create: {
+        width: 20,
+        height: 10,
+        channels: 4,
+        background: { r: 20, g: 120, b: 220, alpha: 1 },
+      },
     })
       .png()
       .toBuffer();

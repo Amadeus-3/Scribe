@@ -133,7 +133,11 @@ describe('one workspace per person', () => {
   let outsider: Actor;
   beforeEach(async () => {
     outsider = (
-      await createTestUser(db, { email: 'owner@other.test', role: 'ADMIN', organizationId: 'org_b' })
+      await createTestUser(db, {
+        email: 'owner@other.test',
+        role: 'ADMIN',
+        organizationId: 'org_b',
+      })
     ).actor;
   });
 

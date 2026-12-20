@@ -23,17 +23,21 @@ describe('brand-kit-service', () => {
 
   it('versions BrandKit on every save and records BrandKitVersion + AuditLog atomically', async () => {
     const existingSnapshot = defaultBrandKitSnapshot(['#1d4ed8']);
-    const upsert = vi.fn().mockImplementation(async ({ update }: { update: Record<string, unknown> }) => ({
-      id: 'kit_1',
-      brandId: 'brand_1',
-      ...update,
-      updatedAt: new Date(),
-    }));
+    const upsert = vi
+      .fn()
+      .mockImplementation(async ({ update }: { update: Record<string, unknown> }) => ({
+        id: 'kit_1',
+        brandId: 'brand_1',
+        ...update,
+        updatedAt: new Date(),
+      }));
     const versionCreate = vi.fn().mockResolvedValue({});
     const auditCreate = vi.fn().mockResolvedValue({});
 
     const tx = {
-      brand: { findUnique: vi.fn().mockResolvedValue({ id: 'brand_1', organizationId: 'org_default' }) },
+      brand: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'brand_1', organizationId: 'org_default' }),
+      },
       brandKit: {
         findUnique: vi.fn().mockResolvedValue({
           ...existingSnapshot,
@@ -87,14 +91,18 @@ describe('brand-kit-service', () => {
     const suggestionUpdate = vi.fn().mockResolvedValue({});
     const auditCreate = vi.fn().mockResolvedValue({});
     const versionCreate = vi.fn().mockResolvedValue({});
-    const kitUpsert = vi.fn().mockImplementation(async ({ create }: { create: Record<string, unknown> }) => ({
-      id: 'kit_1',
-      ...create,
-      updatedAt: new Date(),
-    }));
+    const kitUpsert = vi
+      .fn()
+      .mockImplementation(async ({ create }: { create: Record<string, unknown> }) => ({
+        id: 'kit_1',
+        ...create,
+        updatedAt: new Date(),
+      }));
 
     const tx = {
-      brand: { findUnique: vi.fn().mockResolvedValue({ id: 'brand_1', organizationId: 'org_default' }) },
+      brand: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'brand_1', organizationId: 'org_default' }),
+      },
       brandKit: { findUnique: vi.fn().mockResolvedValue(null), upsert: kitUpsert },
       brandKitVersion: { create: versionCreate },
       brandKitSuggestion: { update: suggestionUpdate },
@@ -102,7 +110,9 @@ describe('brand-kit-service', () => {
     };
 
     const db = {
-      brand: { findUnique: vi.fn().mockResolvedValue({ id: 'brand_1', organizationId: 'org_default' }) },
+      brand: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'brand_1', organizationId: 'org_default' }),
+      },
       brandKit: { findUnique: vi.fn().mockResolvedValue(null) },
       brandKitSuggestion: {
         findFirst: vi.fn().mockResolvedValue({
@@ -151,11 +161,10 @@ describe('brand-kit-service', () => {
       brandKit: { findUnique: vi.fn().mockResolvedValue(null) },
       brandKitSuggestion: {
         // The lookup is filtered by the actor's organisation, as Prisma would.
-        findFirst: vi.fn(
-          async ({ where }: { where: { brand: { organizationId: string } } }) =>
-            where.brand.organizationId === 'org_other'
-              ? { id: 'sug_other', brandId: 'brand_other', status: 'pending', payload: {} }
-              : null,
+        findFirst: vi.fn(async ({ where }: { where: { brand: { organizationId: string } } }) =>
+          where.brand.organizationId === 'org_other'
+            ? { id: 'sug_other', brandId: 'brand_other', status: 'pending', payload: {} }
+            : null,
         ),
         update: suggestionUpdate,
       },

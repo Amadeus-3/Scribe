@@ -34,16 +34,45 @@ describe('assets/asset-service security gates', () => {
   it('rejects clean export grant when asset is not APPROVED, reviewer disabled, or version mismatched', async () => {
     const mockDb = {
       mediaAsset: {
-        findUnique: vi.fn()
-          .mockResolvedValueOnce({ id: 'ast_1', brandId: 'brd_1', brand: { organizationId: 'org_1' } })
-          .mockResolvedValueOnce({ id: 'ast_1', status: 'PENDING_REVIEW', currentVersion: 2, brandId: 'brd_1' })
-          .mockResolvedValueOnce({ id: 'ast_1', brandId: 'brd_1', brand: { organizationId: 'org_1' } })
-          .mockResolvedValueOnce({ id: 'ast_1', status: 'APPROVED', currentVersion: 2, brandId: 'brd_1' })
-          .mockResolvedValueOnce({ id: 'ast_1', brandId: 'brd_1', brand: { organizationId: 'org_1' } })
-          .mockResolvedValueOnce({ id: 'ast_1', status: 'APPROVED', currentVersion: 2, brandId: 'brd_1' }),
+        findUnique: vi
+          .fn()
+          .mockResolvedValueOnce({
+            id: 'ast_1',
+            brandId: 'brd_1',
+            brand: { organizationId: 'org_1' },
+          })
+          .mockResolvedValueOnce({
+            id: 'ast_1',
+            status: 'PENDING_REVIEW',
+            currentVersion: 2,
+            brandId: 'brd_1',
+          })
+          .mockResolvedValueOnce({
+            id: 'ast_1',
+            brandId: 'brd_1',
+            brand: { organizationId: 'org_1' },
+          })
+          .mockResolvedValueOnce({
+            id: 'ast_1',
+            status: 'APPROVED',
+            currentVersion: 2,
+            brandId: 'brd_1',
+          })
+          .mockResolvedValueOnce({
+            id: 'ast_1',
+            brandId: 'brd_1',
+            brand: { organizationId: 'org_1' },
+          })
+          .mockResolvedValueOnce({
+            id: 'ast_1',
+            status: 'APPROVED',
+            currentVersion: 2,
+            brandId: 'brd_1',
+          }),
       },
       assetReview: {
-        findFirst: vi.fn()
+        findFirst: vi
+          .fn()
           .mockResolvedValueOnce(null)
           .mockResolvedValueOnce({
             id: 'rev_1',
@@ -86,7 +115,10 @@ describe('assets/asset-service security gates', () => {
 
     // verifyAssetExportGrant returns null on CrossTenantAccessError
     expect(
-      await verifyAssetExportGrant(mockDb, 'ast_1', { organizationId: 'org_1', brandId: 'brd_mine' }),
+      await verifyAssetExportGrant(mockDb, 'ast_1', {
+        organizationId: 'org_1',
+        brandId: 'brd_mine',
+      }),
     ).toBeNull();
     expect(CrossTenantAccessError).toBeDefined();
   });
@@ -96,15 +128,26 @@ describe('assets/asset-service security gates', () => {
     const outsideDb = {
       mediaAsset: { findUnique: vi.fn().mockResolvedValue(foreignAsset) },
     } as unknown as PrismaClient;
-    expect(await verifyAssetExportGrant(outsideDb, 'ast_1', { organizationId: 'org_1' })).toBeNull();
+    expect(
+      await verifyAssetExportGrant(outsideDb, 'ast_1', { organizationId: 'org_1' }),
+    ).toBeNull();
 
     // A review signed by someone of another organisation does not count.
     const strangerReviewDb = {
       mediaAsset: {
         findUnique: vi
           .fn()
-          .mockResolvedValueOnce({ id: 'ast_1', brandId: 'brd_1', brand: { organizationId: 'org_1' } })
-          .mockResolvedValueOnce({ id: 'ast_1', status: 'APPROVED', currentVersion: 2, brandId: 'brd_1' }),
+          .mockResolvedValueOnce({
+            id: 'ast_1',
+            brandId: 'brd_1',
+            brand: { organizationId: 'org_1' },
+          })
+          .mockResolvedValueOnce({
+            id: 'ast_1',
+            status: 'APPROVED',
+            currentVersion: 2,
+            brandId: 'brd_1',
+          }),
       },
       assetReview: {
         findFirst: vi.fn().mockResolvedValue({

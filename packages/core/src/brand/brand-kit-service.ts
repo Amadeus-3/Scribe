@@ -1,4 +1,10 @@
-import type { BrandKit, BrandKitSuggestion, BrandKitVersion, Prisma, PrismaClient } from '@prisma/client';
+import type {
+  BrandKit,
+  BrandKitSuggestion,
+  BrandKitVersion,
+  Prisma,
+  PrismaClient,
+} from '@prisma/client';
 import { authorize, type Actor } from '../auth/authorize';
 import { auditActorFields } from '../auth/system-actor';
 import { recordAudit } from '../audit/audit-log';
@@ -331,7 +337,8 @@ export async function applyBrandKitSuggestion(
       : base.palette.inputs;
 
   const nextHeadingFamily = payload.fontFamilies[0] ?? base.typography.heading.family;
-  const nextBodyFamily = payload.fontFamilies[1] ?? payload.fontFamilies[0] ?? base.typography.body.family;
+  const nextBodyFamily =
+    payload.fontFamilies[1] ?? payload.fontFamilies[0] ?? base.typography.body.family;
 
   const saved = await saveBrandKit(
     db,

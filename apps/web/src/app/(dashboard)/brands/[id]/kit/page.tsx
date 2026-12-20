@@ -30,11 +30,7 @@ import {
   saveBrandKitAction,
 } from '@/server/actions';
 
-export default async function BrandKitPage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
+export default async function BrandKitPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const actor = await requireActor();
   const brand = await getBrand(prisma, actor, id);
@@ -377,9 +373,7 @@ export default async function BrandKitPage({
               </div>
             </ActionForm>
           ) : (
-            <p className="text-sm text-muted">
-              Only Editors and Admins can modify the Brand Kit.
-            </p>
+            <p className="text-sm text-muted">Only Editors and Admins can modify the Brand Kit.</p>
           )}
         </Card>
 
@@ -479,7 +473,10 @@ export default async function BrandKitPage({
               <ul className="mt-3 space-y-1 text-xs text-muted">
                 {snapshot.palette.adjustments.map((adj, idx) => (
                   <li key={`${adj.role}-${idx}`}>
-                    <strong>{adj.scheme}.{adj.role}:</strong> {adj.originalHex} → {adj.adjustedHex} ({adj.reason})
+                    <strong>
+                      {adj.scheme}.{adj.role}:
+                    </strong>{' '}
+                    {adj.originalHex} → {adj.adjustedHex} ({adj.reason})
                   </li>
                 ))}
               </ul>
@@ -499,7 +496,10 @@ export default async function BrandKitPage({
             ) : (
               <ul className="space-y-1.5 text-xs">
                 {versions.map((v) => (
-                  <li key={v.id} className="flex items-center justify-between border-b border-border/60 py-1.5 last:border-0">
+                  <li
+                    key={v.id}
+                    className="flex items-center justify-between border-b border-border/60 py-1.5 last:border-0"
+                  >
                     <span className="font-medium text-fg">v{v.version}</span>
                     <span className="text-muted">{v.createdAt.toISOString().slice(0, 10)}</span>
                   </li>

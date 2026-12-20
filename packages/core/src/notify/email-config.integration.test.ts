@@ -65,7 +65,10 @@ describe('email config (Spec §10.3: secrets encrypted at rest)', () => {
       }),
     ).toBe(1);
 
-    expect(await resolveEmailConfig(db, 'org_default')).toEqual({ config: input, source: 'stored' });
+    expect(await resolveEmailConfig(db, 'org_default')).toEqual({
+      config: input,
+      source: 'stored',
+    });
     // The summary exposes the From (not secret) but never the URL.
     const summary = await getEmailConfigSummary(db, editor);
     expect(summary).toMatchObject({ configured: true, source: 'stored', from: input.from });
@@ -128,7 +131,11 @@ describe('email config (Spec §10.3: secrets encrypted at rest)', () => {
   it('one organisation’s saved SMTP is never used for another', async () => {
     await setEmailConfig(db, admin, input);
     const other = (
-      await createTestUser(db, { email: 'admin@other.test', role: 'ADMIN', organizationId: 'org_b' })
+      await createTestUser(db, {
+        email: 'admin@other.test',
+        role: 'ADMIN',
+        organizationId: 'org_b',
+      })
     ).actor;
     expect(await resolveEmailConfig(db, 'org_b')).toBeNull();
     expect((await getEmailConfigSummary(db, other)).hasStoredConfig).toBe(false);

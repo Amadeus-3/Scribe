@@ -54,19 +54,24 @@ describe('tenant assertion helpers', () => {
       },
     } as unknown as Db;
 
-    await expect(assertBrandInScope(db, 'brand_1', { organizationId: 'org_1', brandId: 'brand_1' }))
-      .resolves.toEqual({ id: 'brand_1', organizationId: 'org_1' });
+    await expect(
+      assertBrandInScope(db, 'brand_1', { organizationId: 'org_1', brandId: 'brand_1' }),
+    ).resolves.toEqual({ id: 'brand_1', organizationId: 'org_1' });
 
-    await expect(assertBrandInScope(db, 'brand_1', { organizationId: 'org_1', brandId: 'brand_2' })).rejects.toMatchObject({
+    await expect(
+      assertBrandInScope(db, 'brand_1', { organizationId: 'org_1', brandId: 'brand_2' }),
+    ).rejects.toMatchObject({
       name: 'CrossTenantAccessError',
       statusCode: 404,
     });
-    await expect(assertBrandInScope(db, 'brand_1', { organizationId: 'org_2' })).rejects.toBeInstanceOf(
-      CrossTenantAccessError,
-    );
+    await expect(
+      assertBrandInScope(db, 'brand_1', { organizationId: 'org_2' }),
+    ).rejects.toBeInstanceOf(CrossTenantAccessError);
 
     const missingDb = { brand: { findUnique: vi.fn().mockResolvedValue(null) } } as unknown as Db;
-    await expect(assertBrandInScope(missingDb, 'brand_1', { organizationId: 'org_1' })).rejects.toMatchObject({ statusCode: 404 });
+    await expect(
+      assertBrandInScope(missingDb, 'brand_1', { organizationId: 'org_1' }),
+    ).rejects.toMatchObject({ statusCode: 404 });
   });
 
   it('assertSiteInScope rejects cross-brand and cross-org sites with 404', async () => {
@@ -80,15 +85,21 @@ describe('tenant assertion helpers', () => {
       },
     } as unknown as Db;
 
-    await expect(assertSiteInScope(db, 'site_1', { organizationId: 'org_1', brandId: 'brand_1' })).resolves.toEqual({
+    await expect(
+      assertSiteInScope(db, 'site_1', { organizationId: 'org_1', brandId: 'brand_1' }),
+    ).resolves.toEqual({
       id: 'site_1',
       brandId: 'brand_1',
       organizationId: 'org_1',
     });
-    await expect(assertSiteInScope(db, 'site_1', { organizationId: 'org_1', brandId: 'brand_2' })).rejects.toMatchObject({
+    await expect(
+      assertSiteInScope(db, 'site_1', { organizationId: 'org_1', brandId: 'brand_2' }),
+    ).rejects.toMatchObject({
       statusCode: 404,
     });
-    await expect(assertSiteInScope(db, 'site_1', { organizationId: 'org_2' })).rejects.toMatchObject({
+    await expect(
+      assertSiteInScope(db, 'site_1', { organizationId: 'org_2' }),
+    ).rejects.toMatchObject({
       statusCode: 404,
     });
   });
@@ -104,16 +115,22 @@ describe('tenant assertion helpers', () => {
       },
     } as unknown as Db;
 
-    await expect(assertArticleInScope(db, 'art_1', { organizationId: 'org_1', brandId: 'brand_1' })).resolves.toEqual({
+    await expect(
+      assertArticleInScope(db, 'art_1', { organizationId: 'org_1', brandId: 'brand_1' }),
+    ).resolves.toEqual({
       id: 'art_1',
       siteId: 'site_1',
       brandId: 'brand_1',
       organizationId: 'org_1',
     });
-    await expect(assertArticleInScope(db, 'art_1', { organizationId: 'org_1', brandId: 'brand_2' })).rejects.toMatchObject({
+    await expect(
+      assertArticleInScope(db, 'art_1', { organizationId: 'org_1', brandId: 'brand_2' }),
+    ).rejects.toMatchObject({
       statusCode: 404,
     });
-    await expect(assertArticleInScope(db, 'art_1', { organizationId: 'org_2' })).rejects.toMatchObject({
+    await expect(
+      assertArticleInScope(db, 'art_1', { organizationId: 'org_2' }),
+    ).rejects.toMatchObject({
       statusCode: 404,
     });
   });
@@ -129,16 +146,22 @@ describe('tenant assertion helpers', () => {
       },
     } as unknown as Db;
 
-    await expect(assertKeywordInScope(db, 'kw_1', { organizationId: 'org_1', brandId: 'brand_1' })).resolves.toEqual({
+    await expect(
+      assertKeywordInScope(db, 'kw_1', { organizationId: 'org_1', brandId: 'brand_1' }),
+    ).resolves.toEqual({
       id: 'kw_1',
       siteId: 'site_1',
       brandId: 'brand_1',
       organizationId: 'org_1',
     });
-    await expect(assertKeywordInScope(db, 'kw_1', { organizationId: 'org_1', brandId: 'brand_2' })).rejects.toMatchObject({
+    await expect(
+      assertKeywordInScope(db, 'kw_1', { organizationId: 'org_1', brandId: 'brand_2' }),
+    ).rejects.toMatchObject({
       statusCode: 404,
     });
-    await expect(assertKeywordInScope(db, 'kw_1', { organizationId: 'org_2' })).rejects.toMatchObject({
+    await expect(
+      assertKeywordInScope(db, 'kw_1', { organizationId: 'org_2' }),
+    ).rejects.toMatchObject({
       statusCode: 404,
     });
   });

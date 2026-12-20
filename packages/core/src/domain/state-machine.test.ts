@@ -3,11 +3,7 @@ import type { Actor } from '../auth/authorize';
 import { asMcpActor } from '../auth/mcp-actor';
 import { systemActorFor } from '../auth/system-actor';
 import type { Db } from '../db/types';
-import {
-  IllegalStateTransitionError,
-  actorClassOf,
-  createStateMachine,
-} from './state-machine';
+import { IllegalStateTransitionError, actorClassOf, createStateMachine } from './state-machine';
 
 type DemoStatus = 'QUEUED' | 'PENDING_REVIEW' | 'APPROVED' | 'ARCHIVED';
 interface DemoGrant {
@@ -57,15 +53,15 @@ describe('createStateMachine', () => {
       machine.assertCanTransition('PENDING_REVIEW', 'APPROVED', SYSTEM_ACTOR, 'd1'),
     ).toThrow(IllegalStateTransitionError);
 
-    expect(() =>
-      machine.assertCanTransition('ARCHIVED', 'PENDING_REVIEW', human, 'd1'),
-    ).toThrow(IllegalStateTransitionError);
+    expect(() => machine.assertCanTransition('ARCHIVED', 'PENDING_REVIEW', human, 'd1')).toThrow(
+      IllegalStateTransitionError,
+    );
   });
 
   it('enforces capability guards and surfaces guard error detail', () => {
-    expect(() =>
-      machine.assertCanTransition('PENDING_REVIEW', 'APPROVED', human, 'd1'),
-    ).toThrow(/grant required/);
+    expect(() => machine.assertCanTransition('PENDING_REVIEW', 'APPROVED', human, 'd1')).toThrow(
+      /grant required/,
+    );
 
     expect(() =>
       machine.assertCanTransition('PENDING_REVIEW', 'APPROVED', human, 'd1', { entityId: 'd2' }),
@@ -133,6 +129,8 @@ describe('createStateMachine', () => {
       reason: 'cleanup',
       applyUpdate: async () => ({ id: 'd1', status: 'ARCHIVED' }),
     });
-    expect((rootDb as unknown as { $transaction: ReturnType<typeof vi.fn> }).$transaction).toHaveBeenCalledTimes(1);
+    expect(
+      (rootDb as unknown as { $transaction: ReturnType<typeof vi.fn> }).$transaction,
+    ).toHaveBeenCalledTimes(1);
   });
 });

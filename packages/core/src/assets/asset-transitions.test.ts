@@ -11,7 +11,11 @@ const SYSTEM_ACTOR = systemActorFor('org_1');
 
 describe('security: state-machine property tests across articles and assets', () => {
   it('never permits system or mcp actors to transition to APPROVED (or article PUBLISHING/PUBLISHED)', () => {
-    const restrictedArticleTargets: readonly ArticleStatus[] = ['APPROVED', 'PUBLISHING', 'PUBLISHED'];
+    const restrictedArticleTargets: readonly ArticleStatus[] = [
+      'APPROVED',
+      'PUBLISHING',
+      'PUBLISHED',
+    ];
     const restrictedAssetTargets: readonly AssetStatus[] = ['APPROVED'];
 
     expect(() =>
@@ -24,10 +28,22 @@ describe('security: state-machine property tests across articles and assets', ()
     // Exhaustive check across every starting state with non-human actors
     for (const status of Object.values(AssetStatus)) {
       expect(() =>
-        assetStateMachine.assertCanTransition(status, 'APPROVED', SYSTEM_ACTOR, 'ast_1', ASSET_APPROVAL_GRANT),
+        assetStateMachine.assertCanTransition(
+          status,
+          'APPROVED',
+          SYSTEM_ACTOR,
+          'ast_1',
+          ASSET_APPROVAL_GRANT,
+        ),
       ).toThrow();
       expect(() =>
-        assetStateMachine.assertCanTransition(status, 'APPROVED', mcpActor, 'ast_1', ASSET_APPROVAL_GRANT),
+        assetStateMachine.assertCanTransition(
+          status,
+          'APPROVED',
+          mcpActor,
+          'ast_1',
+          ASSET_APPROVAL_GRANT,
+        ),
       ).toThrow();
     }
   });

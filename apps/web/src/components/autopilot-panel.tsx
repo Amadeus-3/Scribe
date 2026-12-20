@@ -75,10 +75,11 @@ export async function AutopilotPanel({ canRun, actor }: { canRun: boolean; actor
     return { site, target, stats, decision };
   });
 
-  const earliestEligible = rows
-    .map((r) => r.decision.detail.nextEligibleAt)
-    .filter((d): d is Date => d instanceof Date)
-    .sort((a, b) => a.getTime() - b.getTime())[0] ?? null;
+  const earliestEligible =
+    rows
+      .map((r) => r.decision.detail.nextEligibleAt)
+      .filter((d): d is Date => d instanceof Date)
+      .sort((a, b) => a.getTime() - b.getTime())[0] ?? null;
 
   const isRunning = settings.autopilot_enabled && rows.length > 0;
 
@@ -93,9 +94,7 @@ export async function AutopilotPanel({ canRun, actor }: { canRun: boolean; actor
         >
           <span
             aria-hidden="true"
-            className={`size-[7px] rounded-full ${
-              isRunning ? 'bg-accent' : 'border border-muted'
-            }`}
+            className={`size-[7px] rounded-full ${isRunning ? 'bg-accent' : 'border border-muted'}`}
           />
           <span>{settings.autopilot_enabled ? (rows.length > 0 ? 'running' : 'idle') : 'off'}</span>
         </span>
@@ -157,10 +156,7 @@ export async function AutopilotPanel({ canRun, actor }: { canRun: boolean; actor
         ) : (
           <ul className="grid gap-2 border-t border-border pt-3">
             {rows.map(({ site, target, stats, decision }) => (
-              <li
-                key={site.id}
-                className="rounded-[4px] border border-border bg-bg px-3 py-2.5"
-              >
+              <li key={site.id} className="rounded-[4px] border border-border bg-bg px-3 py-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate text-[13px] font-semibold text-fg">{site.name}</span>
                   <Badge tone={decision.slots === 1 ? 'default' : 'muted'}>

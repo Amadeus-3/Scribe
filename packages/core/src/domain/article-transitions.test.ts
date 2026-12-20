@@ -126,7 +126,9 @@ describe('the transition table', () => {
 describe('actorClassOf', () => {
   it('classifies system, mcp, and human actors distinctly', () => {
     expect(actorClassOf(systemActorFor('org_1'))).toBe('system');
-    expect(actorClassOf(asMcpActor({ id: 'usr_1', role: 'ADMIN', organizationId: 'org_1' }, 'tok_1'))).toBe('mcp');
+    expect(
+      actorClassOf(asMcpActor({ id: 'usr_1', role: 'ADMIN', organizationId: 'org_1' }, 'tok_1')),
+    ).toBe('mcp');
     expect(actorClassOf({ id: 'usr_1', role: 'ADMIN', organizationId: 'org_1' })).toBe('human');
   });
 });
