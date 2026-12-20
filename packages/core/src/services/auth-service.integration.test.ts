@@ -365,10 +365,16 @@ describe('authenticateWithGoogle', () => {
     });
   });
 
-  it('never creates accounts: unknown emails are refused (no open sign-up)', async () => {
-    await bootstrap();
-    expect(await google('stranger@test.local')).toEqual({ ok: false, reason: 'unknown_email' });
-    expect(await db.user.count()).toBe(1);
+  it('an unknown verified email gets its own account in its own workspace', async () => {
+    const owner = await bootstrap();
+    const result = await google('stranger@test.local');
+    expect(result).toMatchObject({
+      ok: true,
+      user: { email: 'stranger@test.local', role: 'ADMIN' },
+    });
+    const row = await db.user.findUniqueOrThrow({ where: { email: 'stranger@test.local' } });
+    expect(row.organizationId).not.toBe(owner.organizationId);
+    expect(await db.user.count()).toBe(2);
   });
 
   it('refuses emails Google has not verified, and malformed input', async () => {

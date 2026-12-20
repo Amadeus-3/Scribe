@@ -44,14 +44,22 @@ export const EnvSchema = z.object({
   // Optional: when set, /setup demands it before creating the first admin.
   // For operators who expose the server publicly before finishing setup.
   SETUP_TOKEN: z.string().min(8, 'must be at least 8 characters').optional(),
-  // Optional "Continue with Google". Both or neither; it only admits existing
-  // accounts and pending invitations (see authenticateWithGoogle).
+  // Optional "Continue with Google". Both or neither. A verified Google email
+  // with no account gets one, with its own workspace (see authenticateWithGoogle).
   AUTH_GOOGLE_ID: z.string().min(1).optional(),
   AUTH_GOOGLE_SECRET: z.string().min(1).optional(),
-  // Optional SMTP fallback for invitations, resets and the review digest; the
-  // dashboard (Settings > Email) takes precedence.
+  // The platform's sender (e.g. Resend SMTP) for sign-up verification, resets,
+  // invitations and digests. The platform workspace may override it in
+  // Settings > Email; open sign-up needs one of the two.
   EMAIL_SERVER: z.string().min(1).optional(),
   EMAIL_FROM: z.string().min(1).optional(),
+
+  // Hosted platform (see tenancy/platform.ts). Every workspace uses the
+  // platform workspace's AI keys and email sender; these cap what the others
+  // may spend each month. Validated here so the web fails fast on a typo.
+  PLATFORM_ORGANIZATION_ID: z.string().min(1).default('org_default'),
+  ORG_MONTHLY_BUDGET_CAP_USD: z.coerce.number().finite().min(0).default(5),
+  PLATFORM_MONTHLY_BUDGET_USD: z.coerce.number().finite().min(0).default(50),
 
   // AES-256-GCM key for per-site CMS credentials (Spec §10.3). 32 bytes.
   ENCRYPTION_KEY: base64Bytes(32),

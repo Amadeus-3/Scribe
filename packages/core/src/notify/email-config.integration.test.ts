@@ -128,7 +128,7 @@ describe('email config (Spec §10.3: secrets encrypted at rest)', () => {
     expect(seen).toEqual(['Scribe <s@test.local>|x@test.local']);
   });
 
-  it('one organisation’s saved SMTP is never used for another', async () => {
+  it('every workspace sends through the platform sender, and only the platform may change it', async () => {
     await setEmailConfig(db, admin, input);
     const other = (
       await createTestUser(db, {
@@ -137,9 +137,9 @@ describe('email config (Spec §10.3: secrets encrypted at rest)', () => {
         organizationId: 'org_b',
       })
     ).actor;
-    expect(await resolveEmailConfig(db, 'org_b')).toBeNull();
-    expect((await getEmailConfigSummary(db, other)).hasStoredConfig).toBe(false);
-    await clearEmailConfig(db, other);
+    expect(await resolveEmailConfig(db, 'org_b')).toEqual({ config: input, source: 'stored' });
+    await expect(setEmailConfig(db, other, input)).rejects.toBeInstanceOf(AuthorizationError);
+    await expect(clearEmailConfig(db, other)).rejects.toBeInstanceOf(AuthorizationError);
     expect(await resolveEmailConfig(db, 'org_default')).toMatchObject({ source: 'stored' });
   });
 });

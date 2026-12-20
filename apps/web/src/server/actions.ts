@@ -114,6 +114,8 @@ import {
   setVoiceApiKey,
   setGeminiApiKey,
   setOpenRouterApiKey,
+  renameWorkspace,
+  isPlatformOrganization,
   logger,
   type AssetKind,
   type BrandStatus,
@@ -1091,6 +1093,21 @@ export async function updateSettingsAction(
   }
 }
 
+/** Rename the actor's own workspace (ADMIN; core authorizes and audits). */
+export async function renameWorkspaceAction(
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    await renameWorkspace(prisma, actor, str(formData.get('workspaceName')));
+    revalidatePath('/settings');
+    return { ok: true, message: 'Workspace name saved.' };
+  } catch (e) {
+    return toState('workspace.rename', e);
+  }
+}
+
 export async function setOpenRouterApiKeyAction(
   _prev: FormState,
   formData: FormData,
@@ -1130,7 +1147,15 @@ export async function saveVoiceSettingsAction(
     if (provider !== 'mock') {
       if (apiKey) await setVoiceApiKey(prisma, actor, provider, apiKey);
       const { configured } = await getVoiceCredentialSummary(prisma, actor, provider);
-      if (!configured) return { ok: false, error: 'Paste an API key for this provider.' };
+      if (!configured) {
+        // Other workspaces use the platform's voice keys and cannot paste their own.
+        return {
+          ok: false,
+          error: isPlatformOrganization(actor.organizationId)
+            ? 'Paste an API key for this provider.'
+            : 'Scribe has no key for this voice provider yet. Choose another.',
+        };
+      }
     }
     await updateSetting(prisma, actor, 'tts_provider', provider);
     await updateSetting(
@@ -1184,7 +1209,7 @@ export async function syncOpenRouterModelsAction(
   }
 }
 
-// ── Team (Spec §10.2: invitation-only access) ─────────────────────────────────
+// ── Team (members join a workspace by invitation) ────────────────────────────
 
 function hoursLeft(expiresAt: Date): string {
   const h = Math.max(1, Math.round((expiresAt.getTime() - Date.now()) / 3_600_000));

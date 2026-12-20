@@ -4,6 +4,7 @@ import { useActionState, type ReactNode } from 'react';
 import type { FormState } from '@/server/form-state';
 import { buttonClass, type ButtonVariant } from '@/components/ui';
 import { CrossMark, Spinner } from '@/components/brand';
+import { submitKeepingInput } from '@/lib/submit-keeping-input';
 
 const initial: FormState = { ok: false };
 
@@ -20,6 +21,7 @@ export function ActionForm({
   submitVariant = 'primary',
   formId,
   hideSubmit = false,
+  keepInput = false,
   className,
 }: {
   action: (prev: FormState, fd: FormData) => Promise<FormState>;
@@ -29,11 +31,18 @@ export function ActionForm({
   submitVariant?: ButtonVariant;
   formId?: string;
   hideSubmit?: boolean;
+  /** Keep what was typed when the action fails (long public forms); `action` still works without JS. */
+  keepInput?: boolean;
   className?: string;
 }) {
   const [state, formAction, pending] = useActionState(action, initial);
   return (
-    <form id={formId} action={formAction} className={className}>
+    <form
+      id={formId}
+      action={formAction}
+      onSubmit={keepInput ? submitKeepingInput(formAction) : undefined}
+      className={className}
+    >
       <div className="grid gap-3.5">{children}</div>
       {!hideSubmit || state.error || (state.ok && state.message) ? (
         <div className="mt-4 flex flex-wrap items-center gap-3">

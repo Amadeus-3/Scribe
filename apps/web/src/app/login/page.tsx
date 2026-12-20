@@ -2,11 +2,10 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { prisma, needsSetup } from '@scribe/core';
 import { AuthShell } from '@/components/auth-shell';
-import { ActionForm } from '@/components/action-form';
 import { CrossMark } from '@/components/brand';
 import { GoogleSignInButton, OrDivider } from '@/components/google-sign-in-button';
+import { LoginForm } from '@/components/login-form';
 import { Field, buttonClass, inputClass } from '@/components/ui';
-import { loginAction } from '@/server/auth-actions';
 import { safeRedirectPath } from '@/lib/app-url';
 import { googleSignInEnabled, signInErrorMessage } from '@/lib/google-sign-in';
 
@@ -32,18 +31,23 @@ export default async function LoginPage({
   return (
     <AuthShell
       title="Sign in"
-      description="Accounts are invite-only. Ask an admin to invite you."
+      description="Welcome back. Sign in to your workspace."
       footer={
         <div className="grid gap-3 pt-1">
-          <OrDivider label="Have an invite code?" />
           <Link
-            href="/join"
+            href="/signup"
             className={buttonClass({
               variant: 'secondary',
               className: 'w-full bg-transparent no-underline',
             })}
           >
-            Join with a code
+            New to Scribe? Create an account
+          </Link>
+          <Link
+            href="/join"
+            className="inline-flex min-h-11 items-center justify-center font-medium text-accent no-underline hover:text-fg"
+          >
+            Have an invite code? Join with it
           </Link>
         </div>
       }
@@ -63,7 +67,7 @@ export default async function LoginPage({
           <OrDivider />
         </>
       ) : null}
-      <ActionForm action={loginAction} submitLabel="Sign in" pendingLabel="Signing in…">
+      <LoginForm>
         <input type="hidden" name="callbackUrl" value={callbackUrl} />
         <Field label="Email" name="email">
           <input
@@ -94,7 +98,7 @@ export default async function LoginPage({
             Forgot your password?
           </Link>
         </div>
-      </ActionForm>
+      </LoginForm>
     </AuthShell>
   );
 }

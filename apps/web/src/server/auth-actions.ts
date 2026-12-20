@@ -8,19 +8,31 @@ import {
   bootstrapAdmin,
   redeemAuthCode,
   requestPasswordReset,
-  findUserIdByEmail,
-  getUserAccess,
+  signUp,
+  confirmEmail,
+  resendEmailVerification,
+  platformEmailConfigured,
+  platformOrganizationId,
+  rateLimit,
+  retryAfterText,
   sendEmail,
   passwordResetEmail,
-  EMAIL_PROVIDER,
+  verifyEmailEmail,
+  accountExistsEmail,
+  type IssuedCode,
+  type SignUpResult,
 } from '@scribe/core';
 import { signIn, signOut } from '@/auth';
 import { absoluteUrl, appHost, safeRedirectPath } from '@/lib/app-url';
+import { clientIp } from '@/lib/client-ip';
+import { isUnverifiedSignIn } from '@/lib/unverified-sign-in';
 import { toState, str, type FormState } from './form-state';
 
 /**
- * The public auth flows. Each one ends by establishing the session through
- * Auth.js with the password the person just typed, so no flow needs email.
+ * The public auth flows. Each one that ends signed in establishes the session
+ * through Auth.js with the password the person just typed. Sign-up, email
+ * confirmation and forgotten passwords need the platform's email sender;
+ * nobody is signed in on these pages, so every email goes out as the platform.
  * Session-holding mutations (invite, reset links, change password) live in
  * actions.ts behind requireActor().
  */
@@ -41,6 +53,15 @@ async function establishSession(
   try {
     await signIn('credentials', { email, password, redirectTo });
   } catch (error) {
+    // Only reachable with the right password (see auth.ts), so naming the
+    // reason and echoing the address back reveals nothing to anyone else.
+    if (isUnverifiedSignIn(error)) {
+      return {
+        ok: false,
+        error: 'Confirm your email first: we sent you a link when you signed up.',
+        unconfirmedEmail: email,
+      };
+    }
     if (error instanceof AuthError) {
       return {
         ok: false,
@@ -72,12 +93,131 @@ export async function googleSignInAction(formData: FormData): Promise<void> {
   await signIn('google', { redirectTo: safeRedirectPath(formData.get('callbackUrl')) });
 }
 
+/** A refusal from one of the public-form rate limits, or null when the attempt may go ahead. */
+async function limited(
+  name: Parameters<typeof rateLimit>[0],
+  keyParts: readonly string[],
+  message: string,
+): Promise<FormState | null> {
+  const result = rateLimit(name, [await clientIp(), ...keyParts]);
+  if (result.ok) return null;
+  return { ok: false, error: `${message} Try again ${retryAfterText(result.retryAfterMs)}.` };
+}
+
 export async function loginAction(_prev: FormState, formData: FormData): Promise<FormState> {
+  const email = str(formData.get('email'));
+  // Keyed by address too, so one office behind a shared IP is not locked out
+  // by a colleague's typos, while guessing one account's password stays slow.
+  const refused = await limited('signIn', [email], 'Too many sign-in attempts.');
+  if (refused) return refused;
   return establishSession(
-    str(formData.get('email')),
+    email,
     str(formData.get('password')),
     safeRedirectPath(formData.get('callbackUrl')),
   );
+}
+
+/** Send the confirmation link for an unconfirmed sign-up (platform sender). */
+async function deliverVerification(to: string, issued: IssuedCode): Promise<void> {
+  await sendEmail(prisma, platformOrganizationId(), {
+    to: [to],
+    ...verifyEmailEmail({
+      verifyUrl: absoluteUrl(`/verify?code=${issued.code}`),
+      host: appHost(),
+    }),
+  });
+}
+
+/** The email that answers a sign-up: a confirmation link, or "you already have an account". */
+async function deliverSignUpReply(result: SignUpResult): Promise<void> {
+  if (result.kind === 'verify') {
+    await deliverVerification(result.email, result.issued);
+    return;
+  }
+  await sendEmail(prisma, platformOrganizationId(), {
+    to: [result.email],
+    ...accountExistsEmail({
+      loginUrl: absoluteUrl('/login'),
+      forgotUrl: absoluteUrl('/forgot'),
+      host: appHost(),
+    }),
+  });
+}
+
+/**
+ * Open sign-up: an account plus its own workspace, unconfirmed until the
+ * emailed link is opened. The reply is the same whether or not the address
+ * already has an account (that case gets an email saying so instead), so the
+ * form never reveals which addresses are registered.
+ */
+export async function signUpAction(_prev: FormState, formData: FormData): Promise<FormState> {
+  const mismatch = passwordsMatch(formData);
+  if (mismatch) return mismatch;
+  const refused = await limited('signUp', [], 'Too many sign-ups from this network.');
+  if (refused) return refused;
+  // Without email nobody could ever confirm, so refuse before creating anything.
+  if (!(await platformEmailConfigured(prisma))) {
+    return {
+      ok: false,
+      error: 'Sign-up is not available on this server yet: it has no email delivery.',
+    };
+  }
+  let result: SignUpResult;
+  try {
+    result = await signUp(prisma, {
+      name: str(formData.get('name')),
+      email: str(formData.get('email')),
+      password: str(formData.get('password')),
+      workspaceName: str(formData.get('workspaceName')),
+    });
+  } catch (e) {
+    return toState('auth.signUp', e);
+  }
+  try {
+    await deliverSignUpReply(result);
+  } catch (e) {
+    // Saying the send failed would tell the two cases apart; the person can
+    // ask for a new link from the sign-in page.
+    logger.warn({ errorType: e instanceof Error ? e.name : typeof e }, 'sign-up email failed');
+  }
+  return {
+    ok: true,
+    message: `Check your inbox: we sent a link to ${result.email} to confirm it. It is valid for 24 hours.`,
+  };
+}
+
+/** The emailed link plus the sign-up password switch the account on and sign it in. */
+export async function confirmEmailAction(_prev: FormState, formData: FormData): Promise<FormState> {
+  const password = str(formData.get('password'));
+  let email: string;
+  try {
+    ({ email } = await confirmEmail(prisma, { code: str(formData.get('code')), password }));
+  } catch (e) {
+    return toState('auth.confirmEmail', e);
+  }
+  return establishSession(email, password, '/settings?welcome=1');
+}
+
+/** Same reply for every address: only an unconfirmed one actually gets a link. */
+export async function resendVerificationAction(
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  const email = str(formData.get('email'));
+  const refused = await limited('verifyResend', [email], 'Too many requests.');
+  if (refused) return refused;
+  try {
+    await resendEmailVerification(prisma, email, deliverVerification);
+  } catch (e) {
+    logger.warn(
+      { errorType: e instanceof Error ? e.name : typeof e },
+      'verification resend failed',
+    );
+  }
+  return {
+    ok: true,
+    message: 'If that address is waiting for confirmation, a new link is on its way.',
+  };
 }
 
 export async function setupAction(_prev: FormState, formData: FormData): Promise<FormState> {
@@ -141,28 +281,19 @@ const FORGOT_MESSAGE =
   'If that address has an account, a reset link is on its way. It is valid for one hour.';
 
 /**
- * Whether this instance can email anyone at all: the platform sender from the
- * environment, or SMTP saved by any organisation. Deliberately not decided per
- * address: which organisation an address belongs to (and whether that one has
- * email) must not change the reply.
- */
-async function instanceCanEmail(): Promise<boolean> {
-  const env = getEnv();
-  if (env.EMAIL_SERVER && env.EMAIL_FROM) return true;
-  const stored = await prisma.providerCredential.count({ where: { provider: EMAIL_PROVIDER } });
-  return stored > 0;
-}
-
-/**
- * Same reply whether or not the address exists. Without any email delivery on
- * the instance there is nothing to send, and saying so reveals nothing, so the
- * page can point at the admin.
+ * Same reply whether or not the address exists. Without the platform's email
+ * sender there is nothing to send, and saying so reveals nothing (it does not
+ * depend on the address), so the page can point at the admin.
  */
 export async function forgotPasswordAction(
   _prev: FormState,
   formData: FormData,
 ): Promise<FormState> {
-  if (!(await instanceCanEmail())) {
+  const email = str(formData.get('email'));
+  // Refusing says nothing about the address: it is counted whether or not it exists.
+  const refused = await limited('passwordReset', [email], 'Too many requests.');
+  if (refused) return refused;
+  if (!(await platformEmailConfigured(prisma))) {
     return {
       ok: true,
       message:
@@ -170,13 +301,9 @@ export async function forgotPasswordAction(
     };
   }
   try {
-    await requestPasswordReset(prisma, str(formData.get('email')), async (to, issued) => {
-      // Nobody is signed in here, so the sender is the one of the organisation
-      // the address belongs to (its own SMTP, else the platform's).
-      const userId = await findUserIdByEmail(prisma, to);
-      const access = userId ? await getUserAccess(prisma, userId) : null;
-      if (!access) return;
-      await sendEmail(prisma, access.organizationId, {
+    await requestPasswordReset(prisma, email, async (to, issued) => {
+      // Every workspace's email goes out through the platform's sender.
+      await sendEmail(prisma, platformOrganizationId(), {
         to: [to],
         ...passwordResetEmail({
           resetUrl: absoluteUrl(`/reset?code=${issued.code}`),

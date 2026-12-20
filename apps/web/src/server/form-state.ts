@@ -20,12 +20,28 @@ export type FormState = {
   message?: string;
   /** A value to hand over verbatim (an invite link, a reset link). Rendered selectable. */
   detail?: string;
+  /**
+   * Set when a password sign-in matched but the address is not confirmed yet,
+   * so the login form can offer to resend the link to the address just typed.
+   */
+  unconfirmedEmail?: string;
 };
+
+/**
+ * Refusals core words for the person rather than for the logs: a workspace
+ * other than the platform's trying to change what Scribe manages for everyone
+ * (AI keys, email delivery). Other AuthorizationError messages name roles and
+ * actions and stay generic.
+ */
+function isManagedByPlatformRefusal(e: AuthorizationError): boolean {
+  return e.message.endsWith('managed by Scribe for every workspace.');
+}
 
 /** Map a thrown error to form feedback; only operator-safe messages reach the UI. */
 export function toState(action: string, e: unknown): FormState {
   if (e instanceof AuthorizationError) {
     logger.warn({ action, errorType: 'AuthorizationError' }, 'server action denied');
+    if (isManagedByPlatformRefusal(e)) return { ok: false, error: e.message };
     return { ok: false, error: 'You are not permitted to perform this action.' };
   }
   if (e instanceof CrossTenantAccessError) {

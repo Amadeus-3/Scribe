@@ -1,6 +1,7 @@
 import type { Db } from '../db/types';
 import { getSettings, type Settings } from '../domain/settings';
 import { logger } from '../observability/logger';
+import { effectiveMonthlyBudgetUsd, platformConfig } from '../tenancy/platform';
 
 /**
  * Cost/usage accounting for every LLM + image call (Spec §7.4, §10.7). The
@@ -125,24 +126,30 @@ export function monthStartUtc(now: Date): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0));
 }
 
-export type BudgetScope = 'monthly' | 'article' | 'campaign' | 'asset';
+export type BudgetScope = 'monthly' | 'article' | 'campaign' | 'asset' | 'platform';
+
+const BUDGET_LABELS: Record<BudgetScope, string> = {
+  monthly: 'Monthly AI budget',
+  article: 'Per-article AI budget',
+  campaign: 'Per-campaign AI budget',
+  asset: 'Per-asset AI budget',
+  platform: "Scribe's shared AI budget for this month",
+};
 
 /** Thrown by the budget guard before a call that would exceed a configured ceiling. */
 export class BudgetExceededError extends Error {
   readonly scope: BudgetScope;
   readonly limitUsd: number;
   readonly spentUsd: number;
-  constructor(scope: BudgetScope, limitUsd: number, spentUsd: number) {
-    const label =
-      scope === 'monthly'
-        ? 'Monthly AI budget'
-        : scope === 'article'
-          ? 'Per-article AI budget'
-          : scope === 'campaign'
-            ? 'Per-campaign AI budget'
-            : 'Per-asset AI budget';
+  constructor(
+    scope: BudgetScope,
+    limitUsd: number,
+    spentUsd: number,
+    /** What the reader can do about it; defaults to raising the setting. */
+    hint = 'Raise the budget setting to continue.',
+  ) {
     super(
-      `${label} reached: $${spentUsd.toFixed(2)} of $${limitUsd.toFixed(2)} spent. Raise the budget setting to continue.`,
+      `${BUDGET_LABELS[scope]} reached: $${spentUsd.toFixed(2)} of $${limitUsd.toFixed(2)} spent. ${hint}`,
     );
     this.name = 'BudgetExceededError';
     this.scope = scope;
@@ -199,8 +206,10 @@ async function assetSpendUsd(db: Db, assetId: string): Promise<number> {
 
 /**
  * Budget guard — call BEFORE each AI/TTS request. Throws BudgetExceededError when
- * monthly, per-article, per-campaign, or per-asset spend has reached its ceiling.
- * A ceiling of 0 disables that scope (treated as "unlimited").
+ * monthly, per-article, per-campaign, or per-asset spend has reached its ceiling,
+ * or when all workspaces together have used up the platform's monthly budget.
+ * A ceiling of 0 disables that scope (treated as "unlimited"), except that a
+ * workspace other than the platform's is always held to the per-org cap.
  */
 export async function assertWithinBudget(
   db: Db,
@@ -215,14 +224,42 @@ export async function assertWithinBudget(
 ): Promise<void> {
   const settings = await getSettings(db, args.organizationId);
   const now = args.now ?? new Date();
+  const platform = platformConfig();
+  const isPlatform = args.organizationId === platform.platformOrganizationId;
 
-  const monthlyLimit = settings.monthly_budget_usd;
-  if (monthlyLimit > 0) {
+  // Every workspace spends the operator's keys, so the total is checked first:
+  // many small workspaces must never add up to more than the operator allows.
+  if (platform.platformMonthlyBudgetUsd > 0) {
+    const total = await monthToDateSpendUsd(db, now);
+    if (total >= platform.platformMonthlyBudgetUsd) {
+      throw new BudgetExceededError(
+        'platform',
+        platform.platformMonthlyBudgetUsd,
+        total,
+        isPlatform
+          ? 'Raise PLATFORM_MONTHLY_BUDGET_USD on the server to continue.'
+          : 'It resets on the 1st of next month.',
+      );
+    }
+  }
+
+  const monthlyLimit = effectiveMonthlyBudgetUsd(
+    args.organizationId,
+    settings.monthly_budget_usd,
+    platform,
+  );
+  if (monthlyLimit > 0 || !isPlatform) {
     // The limit is the organisation's, so the spend is too: summing one brand
     // here would let an org exceed its budget brand by brand.
     const spent = await monthToDateSpendUsd(db, now, { organizationId: args.organizationId });
     if (spent >= monthlyLimit) {
-      throw new BudgetExceededError('monthly', monthlyLimit, spent);
+      const capped = !isPlatform && monthlyLimit >= platform.orgMonthlyCapUsd;
+      throw new BudgetExceededError(
+        'monthly',
+        monthlyLimit,
+        spent,
+        capped ? 'Your workspace allowance resets on the 1st of next month.' : undefined,
+      );
     }
   }
 

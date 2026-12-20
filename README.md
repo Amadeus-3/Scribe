@@ -42,13 +42,14 @@ docker compose up -d --build
 
 That starts Postgres, Inngest, Mailpit, the web app on http://localhost:4000
 and the worker. The first visit opens `/setup`, where you create the
-administrator account (email + password). Invite everyone else from the Team
-page: each invitation is a link you can email (once SMTP is set) or paste to
-them. With a Google OAuth client set (`AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET`),
-people can also continue with Google, using an email that has an account or an
-invitation. Then in Settings add an OpenRouter key and a
-Gemini key, create a site with its Strapi token and style guide, seed some
-keywords, and turn autopilot on.
+administrator account of your own workspace (email + password). After that,
+anyone can create an account at `/signup`: each sign-up gets its own workspace,
+confirms its email through a link (Mailpit catches it locally on
+http://localhost:8026), and invites its own team from the Team page. With a
+Google OAuth client set (`AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET`), people can
+also continue with Google. Then in Settings add an OpenRouter key and a Gemini
+key, create a site with its Strapi token and style guide, seed some keywords,
+and turn autopilot on.
 
 Faster inner loop for development: `docker compose up -d postgres inngest mailpit`
 then `pnpm install && pnpm db:migrate && pnpm dev`.
@@ -83,11 +84,16 @@ Details and how to report a vulnerability: [SECURITY.md](SECURITY.md).
 
 Provider keys (OpenRouter, Gemini, Google Search Console), CMS credentials,
 model choices, budgets and autopilot pacing are all set in the dashboard and
-stored encrypted. The environment file holds only infrastructure: database
-URL, Inngest keys, and the auth and encryption secrets. SMTP is optional and
-can be set from Settings → Email; without it, invite and password-reset links
-are copied from the Team page instead of emailed. See
-[.env.example](.env.example).
+stored encrypted. The environment file holds infrastructure: database URL,
+Inngest keys, the auth and encryption secrets, and the platform limits.
+
+Every workspace generates with the AI keys and sends email through the sender
+of the platform workspace (`PLATFORM_ORGANIZATION_ID`, the first one created
+by `/setup`), and only its admins can change them. Other workspaces spend at
+most `ORG_MONTHLY_BUDGET_CAP_USD` a month (default $5), and all workspaces
+together at most `PLATFORM_MONTHLY_BUDGET_USD` (default $50). Sign-up needs
+email delivery (`EMAIL_SERVER`/`EMAIL_FROM`, or Settings → Email in the
+platform workspace). See [.env.example](.env.example).
 
 ## Status
 

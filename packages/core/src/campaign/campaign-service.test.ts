@@ -139,6 +139,10 @@ describe('campaign/service, facts traceability, pacing & budgets', () => {
   });
 
   it('blocks spend above per_campaign_cost_ceiling_usd and per_asset_cost_ceiling_usd', async () => {
+    // org_1 plays the platform workspace with no platform-wide total, so the
+    // mocked sums below are only the monthly, campaign and asset checks.
+    vi.stubEnv('PLATFORM_ORGANIZATION_ID', 'org_1');
+    vi.stubEnv('PLATFORM_MONTHLY_BUDGET_USD', '0');
     const mockDb = {
       setting: {
         findMany: vi.fn().mockResolvedValue([
@@ -168,5 +172,6 @@ describe('campaign/service, facts traceability, pacing & budgets', () => {
     await expect(
       assertWithinBudget(mockDb, { organizationId: 'org_1', assetId: 'ast_1' }),
     ).rejects.toThrow(BudgetExceededError);
+    vi.unstubAllEnvs();
   });
 });

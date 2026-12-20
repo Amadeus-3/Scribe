@@ -3,8 +3,10 @@ import { z } from 'zod';
 import { authorize, type Actor } from '../auth/authorize';
 import { recordAudit } from '../audit/audit-log';
 import {
+  EMAIL_VERIFY_TTL_MS,
   INVITE_TTL_MS,
   PASSWORD_RESET_TTL_MS,
+  UNVERIFIED_ACCOUNT_TTL_MS,
   constantTimeEquals,
   generateTokenSecret,
   hashTokenSecret,
@@ -16,25 +18,34 @@ import {
   verifyPassword,
 } from '../auth/password';
 import type { Db } from '../db/types';
-import { ensureDefaultOrganization } from '../tenancy/organization';
+import { isPlatformOrganization } from '../tenancy/platform';
+import {
+  WorkspaceNameSchema,
+  createWorkspace,
+  defaultWorkspaceName,
+  ensurePlatformOrganization,
+  platformMemberCount,
+} from '../tenancy/workspace';
 
 /**
- * Email + password authentication (Spec §10.2: no open sign-up).
+ * Email + password authentication, with open sign-up.
  *
- * Three doors into an account, all ending in a password:
- *  - /setup: the first visitor of an empty instance becomes ADMIN. Optional
- *    SETUP_TOKEN guards an instance that is public before its owner arrives.
- *  - invite code: an ADMIN creates an INVITED row (user-service) and hands
- *    over a single-use code; redeeming it sets the password and activates.
+ * Doors into an account:
+ *  - sign-up: anyone creates an account and their own workspace (its ADMIN).
+ *    The account is UNVERIFIED until the emailed link is opened together with
+ *    the password chosen at sign-up; unconfirmed accounts are purged.
+ *  - /setup: the first visitor of an empty self-hosted instance becomes ADMIN
+ *    of the default workspace. Optional SETUP_TOKEN guards it.
+ *  - invite code: an ADMIN creates an INVITED row in their workspace
+ *    (user-service) and hands over a single-use code.
  *  - reset code: for an existing account, issued by an admin from the Team
  *    page, by the owner via email, or by the operator's recovery command.
+ *  - Google (when configured): admits the account for a Google-verified email,
+ *    creating it with its own workspace when there is none, and pins the
+ *    Google account it first saw.
  *
- * Google sign-in (when configured) is a fourth way in, never a way to create
- * an account: it admits an existing account or a pending invitation for the
- * same verified email, and pins the Google account it first saw.
- *
- * Nothing here needs SMTP. Every mutation writes its AuditLog row in the same
- * transaction (Spec §10.1.6); admin-only operations go through authorize().
+ * Every mutation writes its AuditLog row in the same transaction (Spec
+ * §10.1.6); admin-only operations go through authorize().
  */
 
 /** Operator-facing failure; the message is safe to show in the UI. */
@@ -69,9 +80,13 @@ export const SetupInputSchema = z.object({
   setupToken: z.string().optional(),
 });
 
-/** True while the instance has no accounts at all. */
+/**
+ * True while the operator's workspace has no one in it. Counted there, not
+ * across all users, so a stranger's sign-up can never close /setup to the
+ * operator (sign-up also waits for setup; see signUp).
+ */
 export async function needsSetup(db: PrismaClient): Promise<boolean> {
-  return (await db.user.count()) === 0;
+  return (await platformMemberCount(db)) === 0;
 }
 
 export function setupTokenAccepted(
@@ -99,11 +114,11 @@ export async function bootstrapAdmin(
     // Two people submitting /setup at once must not both become admin: the
     // lock serialises them, and the loser sees a non-empty table.
     await tx.$executeRaw`LOCK TABLE "User" IN SHARE ROW EXCLUSIVE MODE`;
-    if ((await tx.user.count()) > 0) {
+    if ((await platformMemberCount(tx)) > 0) {
       throw new AuthFlowError('This instance already has an administrator. Sign in instead.');
     }
     const now = new Date();
-    const organization = await ensureDefaultOrganization(tx);
+    const organization = await ensurePlatformOrganization(tx);
     const user = await tx.user.create({
       data: {
         email: data.email,
@@ -137,7 +152,8 @@ export type PasswordSignInFailure =
   | 'unknown_email'
   | 'no_password'
   | 'disabled'
-  | 'bad_password';
+  | 'bad_password'
+  | 'unverified';
 
 export type PasswordSignInResult =
   | { ok: true; user: AuthenticatedUser }
@@ -182,6 +198,9 @@ export async function authenticateWithPassword(
   if (!user.passwordHash) return { ok: false, reason: 'no_password' };
   if (user.status === 'DISABLED') return { ok: false, reason: 'disabled' };
   if (!matches) return { ok: false, reason: 'bad_password' };
+  // After the password check, so only the person who chose it learns that the
+  // address is waiting for confirmation.
+  if (user.status === 'UNVERIFIED') return { ok: false, reason: 'unverified' };
 
   await db.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
   return {
@@ -195,7 +214,6 @@ export async function authenticateWithPassword(
 export type GoogleSignInFailure =
   | 'invalid_input'
   | 'unverified_email'
-  | 'unknown_email'
   | 'disabled'
   | 'google_account_mismatch';
 
@@ -207,23 +225,24 @@ const GoogleProfileSchema = z.object({
   email: EmailSchema,
   // Google's stable account id ("sub"). Emails can move between accounts; this cannot.
   subject: z.string().trim().min(1).max(255),
+  name: z.string().trim().max(80).optional().catch(undefined),
 });
 
 /**
- * Admit a Google sign-in. The email must be one Google has verified and must
- * already belong to an account or a pending invitation: this never creates an
- * account (Spec §10.2, no open sign-up). The first Google sign-in links that
- * Google account; afterwards only that one is accepted for this email.
+ * Admit a Google sign-in for an email Google has verified. A new address gets
+ * an account and its own workspace; an invitation is accepted; an unconfirmed
+ * sign-up is confirmed (Google has just proven the address). The first Google
+ * sign-in links that Google account; afterwards only that one is accepted.
  */
 export async function authenticateWithGoogle(
   db: PrismaClient,
-  input: { email: unknown; subject?: unknown; emailVerified: unknown },
+  input: { email: unknown; subject?: unknown; name?: unknown; emailVerified: unknown },
 ): Promise<GoogleSignInResult> {
   const parsed = GoogleProfileSchema.safeParse(input);
   if (!parsed.success) return { ok: false, reason: 'invalid_input' };
   // Strictly boolean true: anything else (missing, "true") is not Google's word.
   if (input.emailVerified !== true) return { ok: false, reason: 'unverified_email' };
-  const { email, subject } = parsed.data;
+  const { email, subject, name } = parsed.data;
 
   return db.$transaction(async (tx) => {
     const user = await tx.user.findUnique({
@@ -238,7 +257,7 @@ export async function authenticateWithGoogle(
         organizationId: true,
       },
     });
-    if (!user) return { ok: false, reason: 'unknown_email' } as const;
+    if (!user) return createGoogleAccount(tx, { email, subject, name });
     if (user.status === 'DISABLED') return { ok: false, reason: 'disabled' } as const;
     if (user.googleSubject && user.googleSubject !== subject) {
       return { ok: false, reason: 'google_account_mismatch' } as const;
@@ -253,6 +272,7 @@ export async function authenticateWithGoogle(
 
     const now = new Date();
     const accepting = user.status === 'INVITED';
+    const confirming = user.status === 'UNVERIFIED';
     await tx.user.update({
       where: { id: user.id },
       data: {
@@ -260,8 +280,27 @@ export async function authenticateWithGoogle(
         status: 'ACTIVE',
         emailVerified: user.emailVerified ?? now,
         lastLoginAt: now,
+        // Whoever typed the sign-up password never proved this address (it may
+        // not have been its owner), so that password must not open the account
+        // Google has just confirmed. The owner can set one with "forgot password".
+        ...(confirming ? { passwordHash: null } : {}),
       },
     });
+    if (confirming) {
+      await tx.authToken.updateMany({
+        where: { userId: user.id, purpose: 'EMAIL_VERIFY', usedAt: null },
+        data: { usedAt: now },
+      });
+      await recordAudit(tx, {
+        actorId: user.id,
+        actorType: 'human',
+        action: 'user.emailVerified',
+        organizationId: user.organizationId,
+        entityType: 'User',
+        entityId: user.id,
+        metadata: { via: 'google' },
+      });
+    }
     if (accepting) {
       // The invitation is answered; its code must not work a second time.
       await tx.authToken.updateMany({
@@ -298,6 +337,35 @@ export async function authenticateWithGoogle(
   });
 }
 
+/** A first Google sign-in for an unknown address: a new account in a new workspace. */
+async function createGoogleAccount(
+  tx: Db,
+  input: { email: string; subject: string; name: string | undefined },
+): Promise<GoogleSignInResult> {
+  const linkedByAnother = await tx.user.findUnique({
+    where: { googleSubject: input.subject },
+    select: { id: true },
+  });
+  if (linkedByAnother) return { ok: false, reason: 'google_account_mismatch' };
+  const now = new Date();
+  const organization = await createWorkspace(tx, defaultWorkspaceName(input.name, input.email));
+  const user = await tx.user.create({
+    data: {
+      email: input.email,
+      name: input.name,
+      organizationId: organization.id,
+      role: 'ADMIN',
+      status: 'ACTIVE',
+      googleSubject: input.subject,
+      emailVerified: now,
+      lastLoginAt: now,
+    },
+    select: { id: true, email: true, role: true, organizationId: true },
+  });
+  await recordSignUp(tx, user, organization.name, 'google');
+  return { ok: true, user };
+}
+
 /** The account a signed-in Google email belongs to, for building the session. */
 export async function findUserIdByEmail(db: PrismaClient, email: unknown): Promise<string | null> {
   const parsed = EmailSchema.safeParse(email);
@@ -328,7 +396,12 @@ export async function createAuthToken(
     data: { usedAt: now },
   });
   const code = generateTokenSecret();
-  const ttl = input.purpose === 'INVITE' ? INVITE_TTL_MS : PASSWORD_RESET_TTL_MS;
+  const ttl =
+    input.purpose === 'INVITE'
+      ? INVITE_TTL_MS
+      : input.purpose === 'EMAIL_VERIFY'
+        ? EMAIL_VERIFY_TTL_MS
+        : PASSWORD_RESET_TTL_MS;
   const expiresAt = new Date(now.getTime() + ttl);
   await tx.authToken.create({
     data: {
@@ -549,4 +622,247 @@ export async function changeOwnPassword(
       metadata: { via: 'settings' },
     });
   });
+}
+
+// ── Open sign-up ──────────────────────────────────────────────────────────────
+
+export const SignUpInputSchema = z.object({
+  name: z.string().trim().min(1, 'Enter your name.').max(80, 'Keep the name under 80 characters.'),
+  email: EmailSchema,
+  password: PasswordSchema,
+  workspaceName: WorkspaceNameSchema,
+});
+
+/**
+ * What the caller must email. Both outcomes get the same on-screen reply, so
+ * the sign-up form never reveals which addresses already have an account.
+ */
+export type SignUpResult =
+  | { kind: 'verify'; email: string; issued: IssuedCode }
+  | { kind: 'exists'; email: string };
+
+async function recordSignUp(
+  tx: Db,
+  user: { id: string; organizationId: string },
+  workspaceName: string,
+  via: 'email' | 'google',
+): Promise<void> {
+  await recordAudit(tx, {
+    actorId: user.id,
+    actorType: 'human',
+    action: 'organization.created',
+    organizationId: user.organizationId,
+    entityType: 'Organization',
+    entityId: user.organizationId,
+    metadata: { name: workspaceName },
+  });
+  await recordAudit(tx, {
+    actorId: user.id,
+    actorType: 'human',
+    action: 'user.signedUp',
+    organizationId: user.organizationId,
+    entityType: 'User',
+    entityId: user.id,
+    metadata: { via },
+  });
+}
+
+/**
+ * Create an account and its workspace, unconfirmed. Signing up again with an
+ * address that is still unconfirmed replaces that attempt (nobody has proven
+ * the address yet, so the latest sign-up wins and gets a fresh link). An
+ * address with a confirmed account or an invitation is left untouched.
+ */
+export async function signUp(db: PrismaClient, input: unknown): Promise<SignUpResult> {
+  const data = SignUpInputSchema.parse(input);
+  // Before /setup there is no operator: no AI keys, no sender, and a sign-up
+  // now would be a workspace nobody runs. The owner sets up first.
+  if (await needsSetup(db)) {
+    throw new AuthFlowError('This Scribe server is not set up yet. Try again later.');
+  }
+  const passwordHash = await hashPassword(data.password);
+  return db.$transaction(async (tx) => {
+    const existing = await tx.user.findUnique({
+      where: { email: data.email },
+      select: { id: true, status: true, organizationId: true },
+    });
+    if (existing && existing.status !== 'UNVERIFIED') {
+      return { kind: 'exists', email: data.email } as const;
+    }
+    if (existing) {
+      await tx.user.update({
+        where: { id: existing.id },
+        data: { name: data.name, passwordHash },
+      });
+      await tx.organization.update({
+        where: { id: existing.organizationId },
+        data: { name: data.workspaceName },
+      });
+      const issued = await createAuthToken(tx, { userId: existing.id, purpose: 'EMAIL_VERIFY' });
+      await recordAudit(tx, {
+        actorId: existing.id,
+        actorType: 'human',
+        action: 'user.signedUp',
+        organizationId: existing.organizationId,
+        entityType: 'User',
+        entityId: existing.id,
+        metadata: { via: 'email', repeated: true },
+      });
+      return { kind: 'verify', email: data.email, issued } as const;
+    }
+    const organization = await createWorkspace(tx, data.workspaceName);
+    const user = await tx.user.create({
+      data: {
+        email: data.email,
+        name: data.name,
+        organizationId: organization.id,
+        role: 'ADMIN',
+        status: 'UNVERIFIED',
+        passwordHash,
+      },
+      select: { id: true, organizationId: true },
+    });
+    await recordSignUp(tx, user, organization.name, 'email');
+    const issued = await createAuthToken(tx, { userId: user.id, purpose: 'EMAIL_VERIFY' });
+    return { kind: 'verify', email: data.email, issued } as const;
+  });
+}
+
+export const ConfirmEmailSchema = z.object({
+  code: z.string().trim().min(16, 'Open the full link from the email.'),
+  password: z.string().min(1, 'Enter your password.').max(PASSWORD_MAX_LENGTH),
+});
+
+const CONFIRM_LINK_DEAD =
+  'That confirmation link is invalid, expired or already used. Sign in to get a new one.';
+
+/**
+ * Confirm an address: the emailed link plus the password chosen at sign-up.
+ * Asking for the password means a link reaching someone who did not sign up
+ * cannot switch on an account a stranger created with their address. A wrong
+ * password leaves the link usable.
+ */
+export async function confirmEmail(db: PrismaClient, input: unknown): Promise<AuthenticatedUser> {
+  const { code, password } = ConfirmEmailSchema.parse(input);
+  const tokenHash = hashTokenSecret(code);
+  const now = new Date();
+  const token = await db.authToken.findUnique({
+    where: { tokenHash },
+    select: {
+      purpose: true,
+      usedAt: true,
+      expiresAt: true,
+      user: { select: { id: true, status: true, passwordHash: true } },
+    },
+  });
+  if (!token || token.purpose !== 'EMAIL_VERIFY' || token.usedAt || token.expiresAt <= now) {
+    throw new AuthFlowError(CONFIRM_LINK_DEAD);
+  }
+  if (!(await verifyPassword(password, token.user.passwordHash))) {
+    throw new AuthFlowError('That is not the password chosen at sign-up.');
+  }
+  return db.$transaction(async (tx) => {
+    const claimed = await tx.authToken.updateMany({
+      where: { tokenHash, purpose: 'EMAIL_VERIFY', usedAt: null, expiresAt: { gt: now } },
+      data: { usedAt: now },
+    });
+    if (claimed.count !== 1) throw new AuthFlowError(CONFIRM_LINK_DEAD);
+    const user = await tx.user.findUniqueOrThrow({
+      where: { id: token.user.id },
+      select: { id: true, email: true, role: true, status: true, organizationId: true },
+    });
+    if (user.status !== 'UNVERIFIED') {
+      throw new AuthFlowError('This email is already confirmed. Sign in instead.');
+    }
+    await tx.user.update({
+      where: { id: user.id },
+      data: { status: 'ACTIVE', emailVerified: now, lastLoginAt: now },
+    });
+    await recordAudit(tx, {
+      actorId: user.id,
+      actorType: 'human',
+      action: 'user.emailVerified',
+      organizationId: user.organizationId,
+      entityType: 'User',
+      entityId: user.id,
+      metadata: { via: 'email_link' },
+    });
+    return { id: user.id, email: user.email, role: user.role, organizationId: user.organizationId };
+  });
+}
+
+/**
+ * Send a fresh confirmation link. Resolves silently unless the address has an
+ * unconfirmed account, so the reply never reveals which addresses exist.
+ */
+export async function resendEmailVerification(
+  db: PrismaClient,
+  email: unknown,
+  deliver: (to: string, issued: IssuedCode) => Promise<void>,
+): Promise<void> {
+  const parsed = EmailSchema.safeParse(email);
+  if (!parsed.success) return;
+  const user = await db.user.findUnique({
+    where: { email: parsed.data },
+    select: { id: true, status: true, organizationId: true },
+  });
+  if (!user || user.status !== 'UNVERIFIED') return;
+  const issued = await db.$transaction(async (tx) => {
+    const token = await createAuthToken(tx, { userId: user.id, purpose: 'EMAIL_VERIFY' });
+    await recordAudit(tx, {
+      actorId: user.id,
+      actorType: 'human',
+      action: 'user.verificationResent',
+      organizationId: user.organizationId,
+      entityType: 'User',
+      entityId: user.id,
+    });
+    return token;
+  });
+  await deliver(parsed.data, issued);
+}
+
+/**
+ * Delete sign-ups nobody confirmed within UNVERIFIED_ACCOUNT_TTL_MS, together
+ * with their workspace when it has no one else (it cannot hold anything: an
+ * unconfirmed account never signs in). An account holding a still-valid link
+ * (it signed up again recently) is kept until that link expires.
+ */
+export async function purgeUnverifiedAccounts(
+  db: PrismaClient,
+  now: Date = new Date(),
+): Promise<number> {
+  const cutoff = new Date(now.getTime() - UNVERIFIED_ACCOUNT_TTL_MS);
+  const stale = await db.user.findMany({
+    where: {
+      status: 'UNVERIFIED',
+      createdAt: { lt: cutoff },
+      authTokens: { none: { purpose: 'EMAIL_VERIFY', usedAt: null, expiresAt: { gt: now } } },
+    },
+    select: { id: true, organizationId: true },
+    take: 500,
+  });
+  let purged = 0;
+  for (const user of stale) {
+    await db.$transaction(async (tx) => {
+      // Re-checked inside the transaction: a confirmation may have just landed.
+      const deleted = await tx.user.deleteMany({ where: { id: user.id, status: 'UNVERIFIED' } });
+      if (deleted.count === 0) return;
+      purged += 1;
+      const remaining = await tx.user.count({ where: { organizationId: user.organizationId } });
+      const dropWorkspace = remaining === 0 && !isPlatformOrganization(user.organizationId);
+      if (dropWorkspace) await tx.organization.delete({ where: { id: user.organizationId } });
+      await recordAudit(tx, {
+        actorId: null,
+        actorType: 'system',
+        action: 'user.unverifiedPurged',
+        // The workspace may be gone, so the row is kept platform-level.
+        organizationId: dropWorkspace ? null : user.organizationId,
+        entityType: 'User',
+        entityId: user.id,
+        metadata: { organizationId: user.organizationId, workspaceDeleted: dropWorkspace },
+      });
+    });
+  }
+  return purged;
 }
