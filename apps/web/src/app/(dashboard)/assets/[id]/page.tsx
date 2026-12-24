@@ -11,7 +11,6 @@ import {
 } from '@scribe/core';
 import type { AspectRatio, TemplateBrandKit, TemplateKind } from '@scribe/templates';
 import { requireActor } from '@/lib/session';
-import { getActiveBrandContext } from '@/lib/brand-context';
 import { longDay } from '@/lib/calendar-days';
 import {
   Badge,
@@ -36,10 +35,18 @@ import {
   updateAssetSpecAction,
 } from '@/server/actions';
 
+const AI_LABELS = {
+  none: 'no label needed',
+  ai_assisted: 'made with help from AI',
+  made_with_ai: 'made with AI',
+};
+
 export default async function AssetDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const actor = await requireActor();
-  const { scope } = await getActiveBrandContext(actor);
+  // Not narrowed to the brand picked in the menu: links in the inbox, in emails
+  // and on the calendar lead to every brand of the organisation.
+  const scope = scopeFor(actor);
   const asset = await getAsset(prisma, actor, id, scope);
   if (!asset) notFound();
 
@@ -116,7 +123,7 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
                 href={`/api/assets/${asset.id}/export`}
                 className={buttonClass({ variant: isClean ? 'primary' : 'secondary', size: 'sm' })}
               >
-                {isClean ? 'Download clean bundle (ZIP)' : 'Download DRAFT preview (ZIP)'}
+                {isClean ? 'Download (ZIP)' : 'Download draft (ZIP)'}
               </a>
             ) : null}
           </div>
@@ -159,8 +166,8 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
 
       <div className="grid gap-4 lg:grid-cols-3">
         <Card
-          title="Human Review Gate"
-          description="Scribe never posts social media. Approving unlocks clean (non-watermarked) downloads for this exact version."
+          title="Your decision"
+          description="Scribe never posts for you. Approve this version to download it without the draft mark."
         >
           {canApprove ? (
             <div className="space-y-4">
@@ -216,24 +223,24 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
                 </>
               ) : (
                 <p className="text-xs text-muted">
-                  Current status is <strong>{asset.status}</strong>. Editing the spec above opens a
-                  new version in review.
+                  Nothing to decide right now. If you edit the content above, a new version comes
+                  back here for review.
                 </p>
               )}
             </div>
           ) : (
-            <p className="text-xs text-muted">Viewers cannot approve or reject assets.</p>
+            <p className="text-xs text-muted">Only Admins and Editors can approve or reject.</p>
           )}
         </Card>
 
         <Card
-          title="Automated QA (Advisory)"
-          description="Deterministic checks against format profiles, contrast, claims, and facts."
+          title="Automatic checks"
+          description="Sizes, readable colors, claims and facts. They help you decide; they do not block you."
         >
           {asset.qaReport ? (
             <div className="space-y-2 text-xs">
               <div className="flex items-center gap-2">
-                <span>Overall:</span>
+                <span>Result:</span>
                 <Badge
                   tone={
                     asset.qaReport.overall === 'pass'
@@ -243,11 +250,15 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
                         : 'danger'
                   }
                 >
-                  {asset.qaReport.overall.toUpperCase()}
+                  {asset.qaReport.overall === 'pass'
+                    ? 'All good'
+                    : asset.qaReport.overall === 'warn'
+                      ? 'Worth a look'
+                      : 'Needs fixing'}
                 </Badge>
               </div>
               {asset.qaReport.issues.length === 0 ? (
-                <p className="text-muted">All automated QA checks passed.</p>
+                <p className="text-muted">No problems found.</p>
               ) : (
                 <ul className="space-y-1.5">
                   {asset.qaReport.issues.map((issue, idx) => (
@@ -255,23 +266,20 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
                       key={`${issue.code}-${idx}`}
                       className="rounded-[4px] border border-border p-2"
                     >
-                      <span className="font-mono font-semibold uppercase text-fg">
-                        {issue.severity}
-                      </span>
-                      : <span className="text-muted">{issue.message}</span>
+                      <span className="text-muted">{issue.message}</span>
                     </li>
                   ))}
                 </ul>
               )}
             </div>
           ) : (
-            <p className="text-xs text-muted">No QA report recorded yet.</p>
+            <p className="text-xs text-muted">Not checked yet.</p>
           )}
         </Card>
 
         <Card
-          title="Per-Platform Downloads & History"
-          description="Download individual platform packages or inspect review history."
+          title="Downloads and history"
+          description="Download for one platform, or see who decided what."
         >
           <div className="space-y-3 text-xs">
             {canExport ? (
@@ -282,24 +290,24 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
                     href={`/api/assets/${asset.id}/export?profile=${encodeURIComponent(pid)}`}
                     className={buttonClass({ variant: 'secondary', size: 'sm' })}
                   >
-                    {pid} {isClean ? '✓' : '(DRAFT)'}
+                    {pid} {isClean ? '' : '(draft)'}
                   </a>
                 ))}
               </div>
             ) : null}
 
             <div className="border-t border-border pt-2">
-              <div className="mb-1 font-semibold text-fg">AI Disclosure</div>
+              <div className="mb-1 font-semibold text-fg">AI label</div>
               <p className="text-muted">
-                Platform label recommendation:{' '}
-                <strong>{asset.aiDisclosure.recommendedPlatformLabel}</strong>
+                When you post it, label it as:{' '}
+                <strong>{AI_LABELS[asset.aiDisclosure.recommendedPlatformLabel]}</strong>
               </p>
             </div>
 
             <div className="border-t border-border pt-2">
-              <div className="mb-1 font-semibold text-fg">Reviews ({asset.reviews.length})</div>
+              <div className="mb-1 font-semibold text-fg">Decisions ({asset.reviews.length})</div>
               {asset.reviews.length === 0 ? (
-                <p className="text-muted">No reviews recorded yet.</p>
+                <p className="text-muted">No decisions yet.</p>
               ) : (
                 <ul className="space-y-1">
                   {asset.reviews.map((r) => (

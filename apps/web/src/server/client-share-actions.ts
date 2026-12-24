@@ -7,6 +7,7 @@ import {
   prisma,
   replaceClientShareToken,
   revokeClientShare,
+  scopeFor,
 } from '@scribe/core';
 import { requireActor } from '@/lib/session';
 import { absoluteUrl } from '@/lib/app-url';
@@ -75,7 +76,7 @@ export async function revokeClientShareAction(shareId: string): Promise<FormStat
 export async function applyClientRequestAction(assetId: string): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
+    const scope = scopeFor(actor);
     const { asset, organizationId, mode } = await applyClientRequest(prisma, actor, assetId, scope);
     await requestAssetWork({ organizationId, brandId: asset.brandId, assetId, mode });
     for (const path of [`/assets/${assetId}`, '/assets', '/inbox', '/calendar']) {

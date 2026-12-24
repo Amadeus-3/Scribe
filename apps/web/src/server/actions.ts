@@ -1970,7 +1970,7 @@ export async function updateAssetSpecAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
+    const scope = scopeFor(actor);
     const specJson = JSON.parse(str(formData.get('specJson')));
     const copyJson = JSON.parse(str(formData.get('copyJson')) || '{}');
     const updated = await updateAssetSpec(
@@ -2011,7 +2011,7 @@ export async function restartAssetAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
+    const scope = scopeFor(actor);
     const { asset, organizationId, mode } = await requeueAsset(prisma, actor, assetId, scope);
     await requestAssetWork({ organizationId, brandId: asset.brandId, assetId, mode });
     revalidatePath(`/assets/${assetId}`);
@@ -2033,7 +2033,7 @@ export async function approveAssetAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
+    const scope = scopeFor(actor);
     const { asset, review } = await approveAsset(
       prisma,
       actor,
@@ -2074,7 +2074,7 @@ export async function requestAssetChangesAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
+    const scope = scopeFor(actor);
     await requestAssetChanges(
       prisma,
       actor,
@@ -2098,7 +2098,7 @@ export async function rejectAssetAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
+    const scope = scopeFor(actor);
     const detail = await getAsset(prisma, actor, assetId, scope);
     if (!detail) return { ok: false, error: 'Asset not found.' };
     await rejectAsset(prisma, actor, assetId, optStr(formData.get('reason')) ?? 'Rejected', scope);
@@ -2181,7 +2181,7 @@ export async function saveCampaignBriefAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
+    const scope = scopeFor(actor);
     const keyPoints = str(formData.get('keyPoints'))
       .split(/\r?\n/)
       .map((s) => s.trim())
@@ -2227,7 +2227,7 @@ export async function fanOutCampaignAssetsAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
+    const scope = scopeFor(actor);
     const target = await assertCampaignInScope(prisma, campaignId, scope);
     const tenant = { organizationId: target.organizationId, brandId: target.brandId };
     authorize(actor, 'campaign.update', tenant);
