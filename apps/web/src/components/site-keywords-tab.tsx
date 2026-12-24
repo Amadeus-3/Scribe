@@ -145,7 +145,11 @@ export async function SiteKeywordsTab({ actor, siteId }: { actor: Actor; siteId:
         <Card title="Add keywords" className="max-lg:order-first">
           <ActionForm action={addKeywordsAction} submitLabel="Add keywords">
             <input type="hidden" name="siteId" value={siteId} />
-            <Field label="Keywords" name="terms" hint="One per line. Duplicates are skipped.">
+            <Field
+              label="Keywords"
+              name="terms"
+              hint="One per line, or separated by commas. Duplicates are skipped."
+            >
               <textarea id="terms" name="terms" rows={4} required className={inputClass} />
             </Field>
           </ActionForm>

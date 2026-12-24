@@ -552,7 +552,12 @@ export default async function ArticleDetailPage({
             ) : null}
           </Card>
 
-          {/* Regenerate with AI */}
+          {/* Regenerate with AI. The notice at the top is out of sight from here. */}
+          {rewriting ? (
+            <p className="rounded-[4px] border border-border-field px-3 py-2 text-[13px] leading-5 text-fg">
+              Rewriting now. The new text appears by itself in a few minutes.
+            </p>
+          ) : null}
           {canEdit && article.status !== 'PUBLISHING' ? (
             <Disclosure summary="Regenerate with AI" hint={`v${article.currentVersion + 1}`}>
               <ActionForm
