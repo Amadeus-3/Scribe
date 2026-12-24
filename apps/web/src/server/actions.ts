@@ -2010,7 +2010,7 @@ export async function approveAssetAction(
     revalidatePath('/inbox');
     return {
       ok: true,
-      message: `Approved v${asset.currentVersion}. Clean downloads are now unlocked.`,
+      message: `Approved v${asset.currentVersion}. You can download the files now.`,
     };
   } catch (e) {
     return toState('asset.approve', e);
@@ -2035,7 +2035,7 @@ export async function requestAssetChangesAction(
     revalidatePath(`/assets/${assetId}`);
     revalidatePath('/assets');
     revalidatePath('/inbox');
-    return { ok: true, message: 'Requested changes on asset.' };
+    return { ok: true, message: 'Changes requested.' };
   } catch (e) {
     return toState('asset.requestChanges', e);
   }
@@ -2055,7 +2055,7 @@ export async function rejectAssetAction(
     revalidatePath(`/assets/${assetId}`);
     revalidatePath('/assets');
     revalidatePath('/inbox');
-    return { ok: true, message: 'Asset rejected.' };
+    return { ok: true, message: 'Rejected.' };
   } catch (e) {
     return toState('asset.reject', e);
   }
