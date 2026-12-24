@@ -1,10 +1,23 @@
-import { can, listBrandMediaFiles, prisma, scopeFor, type MediaFileDTO } from '@scribe/core';
+import {
+  MAX_UPLOAD_BYTES,
+  can,
+  listBrandMediaFiles,
+  prisma,
+  scopeFor,
+  type MediaFileDTO,
+} from '@scribe/core';
 import { requireActor } from '@/lib/session';
 import { getActiveBrandContext } from '@/lib/brand-context';
 import { Badge, Card, EmptyState, Field, PageHeader, inputClass } from '@/components/ui';
 import { ActionForm } from '@/components/action-form';
+import { FileInput } from '@/components/file-input';
 import { InlineActionForm } from '@/components/inline-action-form';
 import { deleteMediaAssetFileAction, uploadMediaAssetFileAction } from '@/server/actions';
+
+const SOURCE_LABELS: Partial<Record<MediaFileDTO['source'], string>> = {
+  UPLOAD: 'Uploaded',
+  GENERATED: 'Made by AI',
+};
 
 export default async function MediaLibraryPage() {
   const actor = await requireActor();
@@ -28,23 +41,20 @@ export default async function MediaLibraryPage() {
     <div className="space-y-6">
       <PageHeader
         eyebrow="Create · Media"
-        title="Media Library"
+        title="Media library"
         description={
           activeBrand
-            ? `Brand-scoped uploads, generated image pool assets, and renders for ${activeBrand.name}.`
-            : 'Uploads, generated pool masters, and rendered deliverables across accessible brands.'
+            ? `Pictures and files the AI can use for ${activeBrand.name}.`
+            : 'Pictures and files the AI can use, for all your brands.'
         }
       />
 
       <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
-        <Card
-          title={`Files (${files.length})`}
-          description="Served via authenticated presigned or byte-range proxy routes."
-        >
+        <Card title={`Files (${files.length})`} description="Only your team can open these.">
           {files.length === 0 ? (
             <EmptyState
-              title="No media files yet"
-              description="Upload brand logos, photography, or audio assets using the panel on the right."
+              title="No files yet"
+              description="Upload photos and other files with the form on this page."
             />
           ) : (
             <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -73,10 +83,10 @@ export default async function MediaLibraryPage() {
                         {file.description ?? file.storageKey.split('/').pop()}
                       </div>
                       <div className="mt-1 flex flex-wrap gap-1">
-                        <Badge tone="muted">{file.source}</Badge>
+                        <Badge tone="muted">{SOURCE_LABELS[file.source] ?? file.source}</Badge>
                         {file.width && file.height ? (
                           <Badge tone="muted">
-                            {file.width}x{file.height}
+                            {file.width} × {file.height}
                           </Badge>
                         ) : null}
                         <Badge tone="muted">{Math.max(1, Math.round(file.bytes / 1024))} KB</Badge>
@@ -109,13 +119,16 @@ export default async function MediaLibraryPage() {
         </Card>
 
         <Card
-          title="Upload Media"
-          description="Magic-byte checked; EXIF/GPS stripped via sharp; SVGs sanitized and rasterized."
+          title="Upload a file"
+          description="We remove hidden details such as where a photo was taken."
         >
           {canUpload ? (
             <ActionForm action={uploadMediaAssetFileAction} submitLabel="Upload to library">
               <Field label="Brand" name="brandId">
+                {/* The key makes it follow the brand picked in the menu; without it a
+                    file could go to the brand that was open before. */}
                 <select
+                  key={activeBrand?.id ?? 'all'}
                   id="brandId"
                   name="brandId"
                   required
@@ -129,10 +142,23 @@ export default async function MediaLibraryPage() {
                   ))}
                 </select>
               </Field>
-              <Field label="File" name="file">
-                <input id="file" name="file" type="file" required className={inputClass} />
+              <Field
+                label="File"
+                name="file"
+                hint="JPEG, PNG, WebP, GIF, SVG, PDF, MP3, WAV or MP4. Up to 20 MB, or 2 MB for an SVG."
+              >
+                <FileInput
+                  name="file"
+                  accept="image/jpeg,image/png,image/webp,image/gif,image/svg+xml,application/pdf,audio/mpeg,audio/wav,video/mp4"
+                  maxBytes={MAX_UPLOAD_BYTES}
+                  required
+                />
               </Field>
-              <Field label="Description" name="description">
+              <Field
+                label="Description"
+                name="description"
+                hint="What it shows. The AI chooses pictures by this text."
+              >
                 <input
                   id="description"
                   name="description"
@@ -140,11 +166,11 @@ export default async function MediaLibraryPage() {
                   className={inputClass}
                 />
               </Field>
-              <Field label="Tags (comma-separated)" name="tags">
+              <Field label="Tags (separated by commas)" name="tags">
                 <input
                   id="tags"
                   name="tags"
-                  placeholder="product, logo, team"
+                  placeholder="product, team, office"
                   className={inputClass}
                 />
               </Field>

@@ -2,9 +2,9 @@
 
 import { useActionState, useEffect, useRef, type ReactNode } from 'react';
 import type { FormState } from '@/server/form-state';
-import { submitKeepingInput } from '@/lib/submit-keeping-input';
 import { buttonClass, type ButtonVariant } from '@/components/ui';
 import { CrossMark, Spinner } from '@/components/brand';
+import { submitKeepingInput } from '@/lib/submit-keeping-input';
 
 const initial: FormState = { ok: false };
 
@@ -12,6 +12,9 @@ const initial: FormState = { ok: false };
  * Generic form bound to a server action via useActionState. Fields are passed
  * as (server-rendered) children; this renders the submit button + inline
  * error/success. Server-side authorize()/Zod errors surface as `state.error`.
+ *
+ * The fields are cleared only after a success. Left to itself React clears them
+ * after an error as well, and people have to type everything again.
  */
 export function ActionForm({
   action,
@@ -33,16 +36,14 @@ export function ActionForm({
   className?: string;
 }) {
   const [state, formAction, pending] = useActionState(action, initial);
-  const form = useRef<HTMLFormElement>(null);
-  // Start afresh once the work is done. After an error, keep what was typed.
+  const formRef = useRef<HTMLFormElement>(null);
   useEffect(() => {
-    if (state.ok) form.current?.reset();
+    if (state.ok) formRef.current?.reset();
   }, [state]);
   return (
     <form
-      ref={form}
+      ref={formRef}
       id={formId}
-      // Only used before the page is interactive; from then on onSubmit takes over.
       action={formAction}
       onSubmit={submitKeepingInput(formAction)}
       className={className}

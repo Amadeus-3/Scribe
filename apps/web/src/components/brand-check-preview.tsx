@@ -67,7 +67,7 @@ export function BrandCheckPreview({ brand, languages }: Props) {
               onChange={(e) => setShowSafeZones(e.target.checked)}
               className="size-4 rounded-[3px] border-border-field accent-[#7CC8F0]"
             />
-            <span>Safe zones</span>
+            <span>Show the parts apps cover</span>
           </label>
           <div
             className="inline-flex overflow-hidden rounded-[4px] border border-border-field"
@@ -131,16 +131,16 @@ export function BrandCheckPreview({ brand, languages }: Props) {
                       : `${brand.brandName}: Consistent across every channel`,
                     body: isArabic
                       ? 'محتوى مصمم بدقة حسب الألوان والخطوط الرسمية دون الحاجة لأدوات خارجية.'
-                      : 'Structured layouts, AA contrast tokens, and platform-safe captions rendered deterministically.',
+                      : 'Your colors and fonts, on every kind of content, always easy to read.',
                     quote: isArabic
                       ? 'الألوان والوضوح هما أساس الثقة الرقمية.'
-                      : 'Design systems turn one insight into five ready-to-post formats.',
+                      : 'One good idea, ready to post in five formats.',
                     attribution: brand.brandName,
                     statValue: '98%',
-                    statLabel: isArabic ? 'توافق بصري كامل' : 'On-brand consistency',
+                    statLabel: isArabic ? 'توافق بصري كامل' : 'On brand',
                     items: isArabic
                       ? ['خطوة واضحة', 'ألوان متباينة', 'جاهز للتنزيل']
-                      : ['Clear framing', 'Verified AA contrast', 'Ready to export'],
+                      : ['A clear message', 'Easy to read', 'Ready to download'],
                     ctaText: isArabic ? 'اكتشف المزيد' : 'Read the guide',
                     captionWords: isArabic
                       ? [

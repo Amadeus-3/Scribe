@@ -9,6 +9,7 @@ import {
 import { requireActor } from '@/lib/session';
 import { getActiveBrandContext } from '@/lib/brand-context';
 import { STUDIO_ENABLED } from '@/lib/features';
+import { inboxCount } from '@/lib/inbox';
 import { signOutAction } from '@/server/auth-actions';
 import { BrandSwitcher } from '@/components/brand-switcher';
 import { DashboardSidebar } from '@/components/dashboard-sidebar';
@@ -36,18 +37,20 @@ export default async function DashboardLayout({ children }: { children: ReactNod
       where: { ...assetFilter, status: { in: ['PENDING_REVIEW', 'CHANGES_REQUESTED'] } },
     }),
     getSettings(prisma, actor.organizationId),
-    listOpenClientRequests(prisma, actor, scope),
+    // For every brand: a client is waiting, whichever brand is picked.
+    listOpenClientRequests(prisma, actor),
   ]);
-
-  // An article a client commented on is already counted as waiting for review.
-  const inboxCount =
-    pendingArticles +
-    pendingAssets +
-    clientRequests.filter((request) => request.type === 'asset').length;
 
   return (
     <div className="min-h-dvh bg-bg text-fg lg:flex">
-      <DashboardSidebar inboxCount={inboxCount} autopilotEnabled={settings.autopilot_enabled} />
+      <DashboardSidebar
+        inboxCount={inboxCount(
+          pendingArticles + pendingAssets,
+          clientRequests,
+          brandContext.activeBrandId,
+        )}
+        autopilotEnabled={settings.autopilot_enabled}
+      />
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-2.5 sm:px-7">
           {/* With a single brand there is nothing to switch between. */}

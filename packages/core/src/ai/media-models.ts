@@ -197,6 +197,17 @@ export const DEFAULT_MEDIA_CATALOG: MediaCatalog = {
 };
 
 /** The facts about a chosen model; a recommended one is known even if a sync dropped it. */
+/**
+ * The voice to save, or null when the model does not have it: every reel would
+ * fail on it later. Voice ids are lowercase, so a capital letter is forgiven.
+ */
+export function resolveVoice(model: Pick<VoiceModel, 'voices'>, typed: string): string | null {
+  const voice = typed.trim();
+  if (!voice || voice === 'default') return 'default';
+  if (model.voices.length === 0) return voice;
+  return model.voices.find((known) => known.toLowerCase() === voice.toLowerCase()) ?? null;
+}
+
 export function findMediaModel<K extends 'voice' | 'music' | 'video'>(
   catalog: MediaCatalog,
   kind: K,

@@ -52,17 +52,23 @@ export const publishOnApproval = inngest.createFunction(
       await eventTenant(prisma, { kind: 'article', id: data.articleId }, { siteId: data.siteId });
       try {
         const article = await publishArticleToCms(prisma, { id: data.actorId }, data.articleId, {
-          approval: { origin: 'approval_event', reviewId: data.reviewId },
+          approval: {
+            origin: 'approval_event',
+            reviewId: data.reviewId,
+            version: data.version,
+          },
         });
         return { articleId: article.id, status: article.status };
       } catch (e) {
-        // A security denial, an illegal state, or a malformed payload is
-        // permanent. Retrying turns one blocked attempt into four, spamming the
-        // audit log with identical publishBlocked rows and hiding the signal.
+        // A security denial, an illegal state, a malformed payload, a version
+        // nobody signed, or a CMS that said no is permanent. Retrying turns one
+        // blocked attempt into four, spamming the audit log with identical
+        // publishBlocked rows and hiding the signal.
         if (
           e instanceof HumanActorRequiredError ||
           e instanceof IllegalArticleTransitionError ||
-          e instanceof ZodError
+          e instanceof ZodError ||
+          (e instanceof ArticlePublishError && e.permanent)
         ) {
           logger.warn(
             { articleId: data.articleId, reason: e.name },
@@ -70,10 +76,8 @@ export const publishOnApproval = inngest.createFunction(
           );
           throw new NonRetriableError(e.message, { cause: e });
         }
-        // ArticlePublishError wraps CMS/network failures, which are worth
-        // retrying; the article is already at PUBLISH_FAILED and the human can
-        // also retry by hand.
-        if (e instanceof ArticlePublishError) throw e;
+        // What is left is a CMS or network outage, which is worth retrying; the
+        // article is already at PUBLISH_FAILED and the human can also retry by hand.
         throw e;
       }
     });

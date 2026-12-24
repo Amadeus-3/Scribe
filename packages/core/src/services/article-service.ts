@@ -56,7 +56,11 @@ import {
   type UsagePurpose,
 } from '../cost/usage';
 import { publishToStrapi, StrapiPublishError } from '../cms/strapi-publisher';
-import { fetchStrapiCollection, resolveDocumentIdsBySlug } from '../cms/strapi-taxonomy';
+import {
+  fetchStrapiCollection,
+  resolveDocumentIdsBySlug,
+  StrapiTaxonomyError,
+} from '../cms/strapi-taxonomy';
 import { findUnresolvedVerifyMarkers, includesDisclaimer, scoreArticleSeo } from '../seo/seo-score';
 import { ArticleLintGateError, lintArticle, type ArticleLintReport } from '../seo/article-lint';
 import { parseSeoReport, type SeoReport } from '../seo/seo-report';
@@ -178,9 +182,13 @@ export interface RegenerateArticleInput {
 }
 
 export class ArticlePublishError extends Error {
-  constructor(message: string) {
+  /** True when trying again cannot help until somebody changes something. */
+  readonly permanent: boolean;
+
+  constructor(message: string, options: { permanent?: boolean } = {}) {
     super(message);
     this.name = 'ArticlePublishError';
+    this.permanent = options.permanent ?? false;
   }
 }
 
@@ -230,18 +238,18 @@ function decodeValidatedImage(input: { mimeType: string; dataBase64: string }): 
   bytes: number;
 } {
   if (!isArticleImageMimeType(input.mimeType)) {
-    throw new Error('Upload a JPEG, PNG, WebP, AVIF, or GIF image.');
+    throw new UserFacingError('Upload a JPEG, PNG, WebP, AVIF, or GIF image.');
   }
   const dataBase64 = input.dataBase64.trim();
   if (!dataBase64) {
-    throw new Error('Choose an image file to upload.');
+    throw new UserFacingError('Choose an image file to upload.');
   }
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(dataBase64) || dataBase64.length % 4 !== 0) {
-    throw new Error('Uploaded image data is not valid base64.');
+    throw new UserFacingError('Uploaded image data is not valid base64.');
   }
   const bytes = Buffer.byteLength(dataBase64, 'base64');
   if (bytes > MAX_ARTICLE_IMAGE_BYTES) {
-    throw new Error('Upload an image smaller than 5 MB.');
+    throw new UserFacingError('Upload an image smaller than 5 MB.');
   }
   return { mimeType: input.mimeType, dataBase64, bytes };
 }
@@ -306,7 +314,9 @@ function parseStoredCmsCredentials(
   ciphertext: string | null,
 ): CmsCredentials {
   if (!ciphertext) {
-    throw new ArticlePublishError('Add CMS credentials to the site before publishing.');
+    throw new ArticlePublishError('Add CMS credentials to the site before publishing.', {
+      permanent: true,
+    });
   }
   const raw = JSON.parse(decryptSecret(ciphertext)) as unknown;
   const base = raw && typeof raw === 'object' ? raw : {};
@@ -1079,13 +1089,13 @@ export async function autoAssignArticleTaxonomy(
     throw new Error('Article not found.');
   }
   if (!article.contentMarkdown?.trim() && !article.title?.trim()) {
-    throw new UserFacingError('Add article content before choosing categories.');
+    throw new UserFacingError('Add article content before classifying it.');
   }
 
   const taxonomy = await listSiteTaxonomy(db, actor, article.siteId, { fetchFn: options.fetchFn });
   if (!taxonomy || (taxonomy.categories.length === 0 && taxonomy.tags.length === 0)) {
     throw new UserFacingError(
-      'Your CMS has no categories or tags to choose from. Add some there, then try again.',
+      'No categories or tags found in Strapi. Add some there first, then try again.',
     );
   }
 
@@ -1208,6 +1218,64 @@ export async function updateArticleKeyword(
   return toArticleDTO(updated);
 }
 
+/**
+ * Count a change to what the site would receive as a new version.
+ *
+ * A signature covers one version, so this is what stops an approval, or a
+ * publish retry, from carrying content its reviewer never saw. Call it first in
+ * the transaction: the write locks the article, so the status it returns stays
+ * true until the change commits.
+ */
+async function startNewVersion(
+  tx: Prisma.TransactionClient,
+  id: string,
+): Promise<Pick<Article, 'id' | 'status' | 'currentVersion'>> {
+  const article = await tx.article.update({
+    where: { id },
+    data: { currentVersion: { increment: 1 } },
+    select: { id: true, status: true, currentVersion: true },
+  });
+  assertNotBeingSent(article.status);
+  return article;
+}
+
+/** What is on its way to the site must stay what it is until it arrives. */
+function assertNotBeingSent(status: Article['status']): void {
+  if (status === 'PUBLISHING') {
+    throw new UserFacingError(
+      'This article is being sent to the site right now. Try again in a minute.',
+    );
+  }
+}
+
+/**
+ * Send changed content back through the review gate before it can be
+ * (re)published; null when it is not past the gate. Routed through
+ * transitionArticle so the move is audited: approval implies publishing, so a
+ * silent revert is the whole difference between "published" and "not published".
+ *
+ * A failed publish counts as past the gate, because it can be retried without
+ * another approval.
+ */
+async function reopenReview(
+  tx: Prisma.TransactionClient,
+  article: Pick<Article, 'id' | 'status' | 'currentVersion'>,
+  actor: Actor,
+  reason: string,
+  tenant: { organizationId: string; brandId: string },
+): Promise<Article | null> {
+  if (!['APPROVED', 'PUBLISHED', 'PUBLISH_FAILED'].includes(article.status)) return null;
+  return transitionArticle(tx, article, 'PENDING_REVIEW', actor, {
+    action: 'article.reopenedForReview',
+    reason,
+    organizationId: tenant.organizationId,
+    brandId: tenant.brandId,
+    metadata: { version: article.currentVersion },
+  });
+}
+
+const IMAGE_CHANGED = 'image changed after approval';
+
 export async function updateArticleDraft(
   db: PrismaClient,
   actor: Actor,
@@ -1218,16 +1286,17 @@ export async function updateArticleDraft(
   const s = resolveScope(actor, scope);
   authorize(actor, 'article.edit', s);
   if (!input.title.trim()) {
-    throw new Error('Title is required.');
+    throw new UserFacingError('Title is required.');
   }
   if (!input.contentMarkdown.trim()) {
-    throw new Error('Article content is required.');
+    throw new UserFacingError('Article content is required.');
   }
 
   const contentMarkdown = normalizeNewlines(input.contentMarkdown);
 
   return db.$transaction(async (tx) => {
     const scoped = await assertArticleInScope(tx, id, s);
+    const { currentVersion: version } = await startNewVersion(tx, id);
     const current = await tx.article.findUniqueOrThrow({
       where: { id },
       include: {
@@ -1236,7 +1305,6 @@ export async function updateArticleDraft(
         _count: { select: { images: true } },
       },
     });
-    const version = current.currentVersion + 1;
     const nextSlug = input.slug ? normalizeSlug(input.slug) : current.slug;
     const nextMeta = normalizeNewlines(input.metaDescription ?? '').trim() || null;
     const nextImagePrompt = normalizeNewlines(input.imagePrompt ?? '').trim() || null;
@@ -1269,7 +1337,6 @@ export async function updateArticleDraft(
           ? { categorySlug: input.categorySlug.trim() || null }
           : {}),
         ...(input.tagSlugs !== undefined ? { tagSlugs: input.tagSlugs } : {}),
-        currentVersion: version,
         revisions: {
           create: {
             version,
@@ -1292,23 +1359,8 @@ export async function updateArticleDraft(
       metadata: { version },
     });
 
-    // Editing approved/published content sends it back through the review gate
-    // before it can be (re)published. Routed through transitionArticle so the
-    // status move is audited: previously it was a silent side effect of a save,
-    // and now that approval implies publishing, that silent revert is the whole
-    // difference between "published" and "not published".
-    if (current.status === 'APPROVED' || current.status === 'PUBLISHED') {
-      const reopened = await transitionArticle(tx, current, 'PENDING_REVIEW', actor, {
-        action: 'article.reopenedForReview',
-        reason: 'edited after approval',
-        organizationId: scoped.organizationId,
-        brandId: scoped.brandId,
-        metadata: { version },
-      });
-      return toArticleDTO(reopened);
-    }
-
-    return toArticleDTO(article);
+    const reopened = await reopenReview(tx, article, actor, 'edited after approval', scoped);
+    return toArticleDTO(reopened ?? article);
   });
 }
 
@@ -1530,6 +1582,11 @@ async function recordReviewDecision(
     if (expectedVersion !== undefined && article.currentVersion !== expectedVersion) {
       throw new ArticleApprovalBlockedError(DRAFT_CHANGED_MESSAGE);
     }
+    // Read under the same lock, so this is the version that was decided on.
+    await tx.review.update({
+      where: { id: review.id },
+      data: { articleVersion: article.currentVersion },
+    });
 
     return { article: toArticleDTO(article), reviewId: review.id };
   });
@@ -1977,6 +2034,7 @@ export async function uploadArticleImage(
 
   const updated = await db.$transaction(async (tx) => {
     const scoped = await assertArticleInScope(tx, id, s);
+    await startNewVersion(tx, id);
     const saved = await tx.article.update({
       where: { id },
       data: {
@@ -1993,7 +2051,7 @@ export async function uploadArticleImage(
       brandId: scoped.brandId,
       metadata: { mimeType, imageBytes: bytes },
     });
-    return saved;
+    return (await reopenReview(tx, saved, actor, IMAGE_CHANGED, scoped)) ?? saved;
   });
 
   return toArticleDTO(updated);
@@ -2010,6 +2068,10 @@ export async function uploadArticleImage(
  *
  * `actor` is typed HumanClaimActor so passing a system actor is a compile error
  * at the call site. That is a deterrent; the runtime guard is the control.
+ *
+ * What is sent is exactly what a human signed: the approval must be of the
+ * version the article is at now, whether this is the event, one of its retries,
+ * or somebody pressing Try again.
  */
 export async function publishArticleToCms(
   db: PrismaClient,
@@ -2018,7 +2080,7 @@ export async function publishArticleToCms(
   options: {
     fetchFn?: Parameters<typeof publishToStrapi>[0]['fetchFn'];
     /** Present when this publish came from an `article.approved` event. */
-    approval?: { origin: PublishOrigin; reviewId: string };
+    approval?: { origin: PublishOrigin; reviewId: string; version: number };
     storage?: MediaStorage;
   } = {},
 ): Promise<ArticleDTO> {
@@ -2040,8 +2102,10 @@ export async function publishArticleToCms(
       images: { orderBy: { position: 'asc' }, include: { mediaFile: true } },
     },
   });
+  // None of these can change by waiting, so the worker must not retry them.
+  const refuse = (message: string) => new ArticlePublishError(message, { permanent: true });
   if (!article) {
-    throw new ArticlePublishError('Article not found.');
+    throw refuse('Article not found.');
   }
 
   // Deterministic key, as the domain rules prescribe. The previous
@@ -2056,19 +2120,52 @@ export async function publishArticleToCms(
     return toArticleDTO(article);
   }
   if (article.status === 'PUBLISHED') {
-    throw new ArticlePublishError('This article is already published.');
+    throw refuse('This article is already published.');
+  }
+  if (article.status === 'PUBLISHING') {
+    throw refuse('This article is already being sent.');
   }
   if (article.status !== 'APPROVED' && article.status !== 'PUBLISH_FAILED') {
-    throw new ArticlePublishError('Approve the article before publishing it.');
+    throw refuse('Approve the article before publishing it.');
   }
+
+  const signed = await db.review.findFirst({
+    where: {
+      articleId: id,
+      decision: 'APPROVED',
+      articleVersion: article.currentVersion,
+      ...(options.approval ? { id: options.approval.reviewId } : {}),
+    },
+    select: { id: true },
+  });
+  if (!signed || (options.approval && options.approval.version !== article.currentVersion)) {
+    await recordAudit(db, {
+      ...auditActorFields(grant.actor),
+      action: 'article.publishBlocked',
+      entityType: 'Article',
+      entityId: id,
+      organizationId: grant.actor.organizationId,
+      brandId: article.site.brandId,
+      metadata: {
+        reason: 'version_not_approved',
+        origin: grant.origin,
+        version: article.currentVersion,
+        approvedVersion: options.approval?.version ?? null,
+      },
+    });
+    throw refuse(
+      'This article changed after it was approved. Save it to send it back to review, then approve it again.',
+    );
+  }
+
   if (article.site.status !== 'ACTIVE') {
-    throw new ArticlePublishError('The site is paused. Activate it before publishing.');
+    throw refuse('The site is paused. Activate it before publishing.');
   }
   if (!article.title?.trim()) {
-    throw new ArticlePublishError('Add an article title before publishing.');
+    throw refuse('Add an article title before publishing.');
   }
   if (!article.contentMarkdown?.trim() && !article.contentHtml?.trim()) {
-    throw new ArticlePublishError('Add article content before publishing.');
+    throw refuse('Add article content before publishing.');
   }
 
   const credentials = parseStoredCmsCredentials(
@@ -2076,85 +2173,7 @@ export async function publishArticleToCms(
     article.site.cmsCredentialsEnc,
   );
   if (credentials.cmsType !== 'STRAPI') {
-    throw new ArticlePublishError('Publishing is currently available for Strapi sites only.');
-  }
-
-  // Resolve the reviewer's chosen category/tag slugs to Strapi v5 documentIds.
-  // Existing taxonomy only — unknown slugs are silently skipped (no auto-create).
-  let categoryDocumentId: string | null = null;
-  let tagDocumentIds: string[] = [];
-  if (article.categorySlug) {
-    const categories = await fetchStrapiCollection({
-      baseUrl: article.site.baseUrl,
-      credentials,
-      pluralApiId: credentials.categoryApiId,
-      fetchFn: options.fetchFn,
-    });
-    categoryDocumentId = resolveDocumentIdsBySlug(categories, [article.categorySlug])[0] ?? null;
-  }
-  if (article.tagSlugs.length > 0) {
-    const tags = await fetchStrapiCollection({
-      baseUrl: article.site.baseUrl,
-      credentials,
-      pluralApiId: credentials.tagApiId,
-      fetchFn: options.fetchFn,
-    });
-    tagDocumentIds = resolveDocumentIdsBySlug(tags, article.tagSlugs);
-  }
-
-  // In-body images that have an asset (object storage first, legacy base64 fallback).
-  const inlineImages: Array<{
-    mimeType: string;
-    dataBase64: string;
-    alt: string | null;
-    placement: string | null;
-    filename: string;
-  }> = [];
-  for (const image of article.images) {
-    let mimeType = image.mimeType;
-    let dataBase64 = image.dataBase64;
-    if (options.storage && image.mediaFile) {
-      const obj = await options.storage.get(image.mediaFile.storageKey);
-      if (obj) {
-        mimeType = image.mediaFile.mimeType;
-        dataBase64 = obj.body.toString('base64');
-      }
-    }
-    if (!dataBase64 || !mimeType) continue;
-    const ext = mimeType.split('/')[1] ?? 'png';
-    inlineImages.push({
-      mimeType,
-      dataBase64,
-      alt: image.alt,
-      placement: image.placement,
-      filename: `${article.slug ?? article.id}-inline-${image.position}.${ext}`,
-    });
-  }
-
-  let heroImagePayload: {
-    mimeType: string;
-    dataBase64: string;
-    filename: string;
-    alt: string;
-  } | null = null;
-  if (options.storage && article.heroMediaFile) {
-    const obj = await options.storage.get(article.heroMediaFile.storageKey);
-    if (obj) {
-      const mime = article.heroMediaFile.mimeType;
-      heroImagePayload = {
-        mimeType: mime,
-        dataBase64: obj.body.toString('base64'),
-        filename: `${article.slug ?? article.id}.${mime.split('/')[1] ?? 'png'}`,
-        alt: article.title,
-      };
-    }
-  } else if (article.imageMimeType && article.imageDataBase64) {
-    heroImagePayload = {
-      mimeType: article.imageMimeType,
-      dataBase64: article.imageDataBase64,
-      filename: `${article.slug ?? article.id}.${article.imageMimeType.split('/')[1] ?? 'png'}`,
-      alt: article.title,
-    };
+    throw refuse('Publishing is currently available for Strapi sites only.');
   }
 
   // If this article was published before, update that CMS entry in place rather
@@ -2166,6 +2185,11 @@ export async function publishArticleToCms(
     orderBy: { createdAt: 'desc' },
   });
   const existingDocumentId = priorPublish?.cmsPostId ?? null;
+  // An attempt whose answer got lost may have created the post all the same.
+  const earlierAttempts = await db.auditLog.findMany({
+    where: { action: 'article.publishing', entityType: 'Article', entityId: id },
+    select: { createdAt: true },
+  });
 
   // Claim BEFORE calling the CMS, in the same transaction that moves the
   // article to PUBLISHING. The claim, not the completion, is what makes retries
@@ -2177,20 +2201,108 @@ export async function publishArticleToCms(
       create: { articleId: id, idempotencyKey, status: 'pending' },
       update: { status: 'pending', error: null },
     });
-    await transitionArticle(tx, article, 'PUBLISHING', grant.actor, {
+    const claimed = await transitionArticle(tx, article, 'PUBLISHING', grant.actor, {
       action: 'article.publishing',
       publishGrant: grant,
       organizationId: grant.actor.organizationId,
       brandId: article.site.brandId,
       metadata: { idempotencyKey },
     });
+    // Edited and approved again since it was read above: what is in memory is no
+    // longer what was signed. From here on, PUBLISHING itself blocks changes.
+    if (claimed.currentVersion !== article.currentVersion) {
+      throw new ArticlePublishError('This article changed just now. Try again.');
+    }
   });
 
   try {
+    // Everything below is part of the recorded attempt, so a CMS that cannot
+    // answer shows up as a failed publish with its reason.
+    //
+    // Resolve the reviewer's chosen category/tag slugs to Strapi v5 documentIds.
+    // Existing taxonomy only — unknown slugs are silently skipped (no auto-create).
+    let categoryDocumentId: string | null = null;
+    let tagDocumentIds: string[] = [];
+    if (article.categorySlug) {
+      const categories = await fetchStrapiCollection({
+        baseUrl: article.site.baseUrl,
+        credentials,
+        pluralApiId: credentials.categoryApiId,
+        fetchFn: options.fetchFn,
+      });
+      categoryDocumentId = resolveDocumentIdsBySlug(categories, [article.categorySlug])[0] ?? null;
+    }
+    if (article.tagSlugs.length > 0) {
+      const tags = await fetchStrapiCollection({
+        baseUrl: article.site.baseUrl,
+        credentials,
+        pluralApiId: credentials.tagApiId,
+        fetchFn: options.fetchFn,
+      });
+      tagDocumentIds = resolveDocumentIdsBySlug(tags, article.tagSlugs);
+    }
+
+    // In-body images that have an asset (object storage first, legacy base64 fallback).
+    const inlineImages: Array<{
+      mimeType: string;
+      dataBase64: string;
+      alt: string | null;
+      placement: string | null;
+      filename: string;
+    }> = [];
+    for (const image of article.images) {
+      let mimeType = image.mimeType;
+      let dataBase64 = image.dataBase64;
+      if (options.storage && image.mediaFile) {
+        const obj = await options.storage.get(image.mediaFile.storageKey);
+        if (obj) {
+          mimeType = image.mediaFile.mimeType;
+          dataBase64 = obj.body.toString('base64');
+        }
+      }
+      if (!dataBase64 || !mimeType) continue;
+      const ext = mimeType.split('/')[1] ?? 'png';
+      inlineImages.push({
+        mimeType,
+        dataBase64,
+        alt: image.alt,
+        placement: image.placement,
+        filename: `${article.slug ?? article.id}-inline-${image.position}.${ext}`,
+      });
+    }
+
+    let heroImagePayload: {
+      mimeType: string;
+      dataBase64: string;
+      filename: string;
+      alt: string;
+    } | null = null;
+    if (options.storage && article.heroMediaFile) {
+      const obj = await options.storage.get(article.heroMediaFile.storageKey);
+      if (obj) {
+        const mime = article.heroMediaFile.mimeType;
+        heroImagePayload = {
+          mimeType: mime,
+          dataBase64: obj.body.toString('base64'),
+          filename: `${article.slug ?? article.id}.${mime.split('/')[1] ?? 'png'}`,
+          alt: article.title,
+        };
+      }
+    } else if (article.imageMimeType && article.imageDataBase64) {
+      heroImagePayload = {
+        mimeType: article.imageMimeType,
+        dataBase64: article.imageDataBase64,
+        filename: `${article.slug ?? article.id}.${article.imageMimeType.split('/')[1] ?? 'png'}`,
+        alt: article.title,
+      };
+    }
+
     const result = await publishToStrapi({
       baseUrl: article.site.baseUrl,
+      articlePathPrefix: article.site.articlePathPrefix,
       credentials,
       existingDocumentId,
+      earlierAttempts: earlierAttempts.map((attempt) => attempt.createdAt),
       article: {
         title: article.title,
         slug: article.slug,
@@ -2236,10 +2348,9 @@ export async function publishArticleToCms(
 
     return toArticleDTO(published);
   } catch (e) {
-    const message =
-      e instanceof StrapiPublishError || e instanceof Error
-        ? e.message
-        : 'Publishing failed with an unknown error.';
+    const message = e instanceof Error ? e.message : 'Publishing failed with an unknown error.';
+    const permanent =
+      (e instanceof StrapiPublishError || e instanceof StrapiTaxonomyError) && e.permanent;
     await db.$transaction(async (tx) => {
       await tx.publishRecord.update({
         where: { idempotencyKey },
@@ -2255,7 +2366,7 @@ export async function publishArticleToCms(
         metadata: { cmsType: credentials.cmsType, error: message.slice(0, 240) },
       });
     });
-    throw new ArticlePublishError(message);
+    throw new ArticlePublishError(message, { permanent });
   }
 }
 
@@ -2282,8 +2393,9 @@ export async function generateArticleImage(
     throw new Error('Article not found.');
   }
   if (!article.imagePrompt?.trim()) {
-    throw new Error('Add an image prompt before generating an image.');
+    throw new UserFacingError('Add an image prompt before generating an image.');
   }
+  assertNotBeingSent(article.status);
 
   await assertWithinBudget(db, { organizationId: scoped.organizationId, articleId: id });
   const { model, quality } = settings.media_models.image;
@@ -2296,15 +2408,9 @@ export async function generateArticleImage(
     fetchFn: options.fetchFn,
   });
 
-  const updated = await db.$transaction(async (tx) => {
-    const saved = await tx.article.update({
-      where: { id },
-      data: {
-        imageMimeType: image.mimeType,
-        imageDataBase64: image.dataBase64,
-      },
-    });
-    await recordUsage(tx, {
+  // Recorded on its own: the picture is paid for even if it cannot be saved.
+  await db.$transaction((tx) =>
+    recordUsage(tx, {
       organizationId: scoped.organizationId,
       brandId: scoped.brandId,
       articleId: id,
@@ -2315,6 +2421,17 @@ export async function generateArticleImage(
       quantity: 1,
       usage,
       costUsd,
+    }),
+  );
+
+  const updated = await db.$transaction(async (tx) => {
+    await startNewVersion(tx, id);
+    const saved = await tx.article.update({
+      where: { id },
+      data: {
+        imageMimeType: image.mimeType,
+        imageDataBase64: image.dataBase64,
+      },
     });
     await recordAudit(tx, {
       ...auditActorFields(actor),
@@ -2325,7 +2442,7 @@ export async function generateArticleImage(
       brandId: scoped.brandId,
       metadata: { model, mimeType: image.mimeType },
     });
-    return saved;
+    return (await reopenReview(tx, saved, actor, IMAGE_CHANGED, scoped)) ?? saved;
   });
 
   return toArticleDTO(updated);
@@ -2353,6 +2470,8 @@ export async function uploadArticleInlineImage(
     if (!image) {
       throw new CrossTenantAccessError('Image not found.');
     }
+    const { brandId } = image.article.site;
+    const article = await startNewVersion(tx, image.articleId);
     const saved = await tx.articleImage.update({
       where: { id: imageId },
       data: { mimeType, dataBase64 },
@@ -2363,8 +2482,12 @@ export async function uploadArticleInlineImage(
       entityType: 'Article',
       entityId: image.articleId,
       organizationId: s.organizationId,
-      brandId: image.article.site.brandId,
+      brandId,
       metadata: { imageId, mimeType, imageBytes: bytes },
+    });
+    await reopenReview(tx, article, actor, IMAGE_CHANGED, {
+      organizationId: s.organizationId,
+      brandId,
     });
     return saved;
   });
@@ -2387,7 +2510,7 @@ export async function generateArticleInlineImage(
   const [image, settings] = await Promise.all([
     db.articleImage.findFirst({
       where: { id: imageId, article: articleWhere(s) },
-      include: { article: { select: { site: { select: { brandId: true } } } } },
+      include: { article: { select: { status: true, site: { select: { brandId: true } } } } },
     }),
     getSettings(db, s.organizationId),
   ]);
@@ -2396,8 +2519,9 @@ export async function generateArticleInlineImage(
   }
   const brandId = image.article.site.brandId;
   if (!image.prompt.trim()) {
-    throw new Error('This image has no prompt to generate from.');
+    throw new UserFacingError('This image has no prompt to generate from.');
   }
+  assertNotBeingSent(image.article.status);
 
   await assertWithinBudget(db, { organizationId: s.organizationId, articleId: image.articleId });
   const { model, quality } = settings.media_models.image;
@@ -2414,15 +2538,9 @@ export async function generateArticleInlineImage(
     fetchFn: options.fetchFn,
   });
 
-  const updated = await db.$transaction(async (tx) => {
-    const saved = await tx.articleImage.update({
-      where: { id: imageId },
-      data: {
-        mimeType: generated.mimeType,
-        dataBase64: generated.dataBase64,
-      },
-    });
-    await recordUsage(tx, {
+  // Recorded on its own: the picture is paid for even if it cannot be saved.
+  await db.$transaction((tx) =>
+    recordUsage(tx, {
       organizationId: s.organizationId,
       brandId,
       articleId: image.articleId,
@@ -2433,6 +2551,17 @@ export async function generateArticleInlineImage(
       quantity: 1,
       usage,
       costUsd,
+    }),
+  );
+
+  const updated = await db.$transaction(async (tx) => {
+    const article = await startNewVersion(tx, image.articleId);
+    const saved = await tx.articleImage.update({
+      where: { id: imageId },
+      data: {
+        mimeType: generated.mimeType,
+        dataBase64: generated.dataBase64,
+      },
     });
     await recordAudit(tx, {
       ...auditActorFields(actor),
@@ -2442,6 +2571,10 @@ export async function generateArticleInlineImage(
       organizationId: s.organizationId,
       brandId,
       metadata: { imageId, model, mimeType: generated.mimeType },
+    });
+    await reopenReview(tx, article, actor, IMAGE_CHANGED, {
+      organizationId: s.organizationId,
+      brandId,
     });
     return saved;
   });

@@ -36,6 +36,12 @@ import { AiDisclosureSchema, ReelSpecSchema, type ReelSpec } from './specs';
 /** A scene holds its last frame past this, which costs less than a longer clip. */
 const MAX_CLIP_SECONDS = 8;
 
+/**
+ * Kept free when buying a clip. The voice is not optional, so an optional clip
+ * must not use up the money the next rewrite needs for its text, picture and voice.
+ */
+const REWRITE_RESERVE_USD = 0.25;
+
 interface ReelMediaOptions {
   apiKey: string;
   fetchFn?: typeof fetch;
@@ -232,6 +238,13 @@ export async function startReelClips(
     const estimatedUsd = Number((seconds * model.usdPerSecond).toFixed(6));
     const job = { sceneIndex, cacheTag, model: model.id, seconds, estimatedUsd };
 
+    const ordered = jobs.find((other) => other.cacheTag === cacheTag);
+    if (ordered) {
+      // The same picture for the same time is the same clip: buy it once.
+      jobs.push({ ...ordered, sceneIndex });
+      continue;
+    }
+
     const cached = await db.mediaFile.findFirst({
       where: { ...mediaFileWhere(tenant), tags: { has: cacheTag } },
     });
@@ -242,7 +255,10 @@ export async function startReelClips(
 
     try {
       // Earlier clips are not billed yet, so they are counted here.
-      await assertWithinBudget(db, { ...budget, plannedUsd: pendingUsd + estimatedUsd });
+      await assertWithinBudget(db, {
+        ...budget,
+        plannedUsd: pendingUsd + estimatedUsd + REWRITE_RESERVE_USD,
+      });
       const { pollingUrl } = await submitOpenRouterVideo({
         ...request,
         apiKey: options.apiKey,

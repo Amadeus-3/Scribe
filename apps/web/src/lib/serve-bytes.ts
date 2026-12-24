@@ -26,6 +26,23 @@ function parseByteRange(header: string, totalBytes: number): { start: number; en
   return { start, end };
 }
 
+/**
+ * An SVG opened in a tab is a page that can run script with the viewer's
+ * session. Sent like this it can only be shown by an `<img>` or downloaded,
+ * even if something got past the sanitizer or was stored before it was fixed.
+ */
+const ACTIVE_DOCUMENT = /svg|xml|html/i;
+const INERT_HEADERS = {
+  'Content-Disposition': 'attachment',
+  'Content-Security-Policy':
+    "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:",
+};
+
+/** True for files a browser would run as a page, which must be sent by us and not by a redirect. */
+export function isActiveDocument(mimeType: string): boolean {
+  return ACTIVE_DOCUMENT.test(mimeType);
+}
+
 /** Send a stored file, honouring range requests so browsers can seek in videos. */
 export function serveBytes(
   request: NextRequest,
@@ -38,6 +55,7 @@ export function serveBytes(
     'Accept-Ranges': 'bytes',
     'X-Content-Type-Options': 'nosniff',
     'Cache-Control': cacheControl,
+    ...(isActiveDocument(mimeType) ? INERT_HEADERS : {}),
   };
 
   const rangeHeader = request.headers.get('range');

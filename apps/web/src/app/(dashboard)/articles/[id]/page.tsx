@@ -112,9 +112,9 @@ export default async function ArticleDetailPage({
     signedId ? getArticlePublishStatus(prisma, actor, signedId) : null,
   ]);
   if (!ownSendStatus) notFound();
-  const clientAnswer = (
-    await loadClientAnswers(prisma, actor, { articleIds: [article.id] }, scope)
-  ).get(`article:${article.id}`);
+  const clientAnswer = (await loadClientAnswers(prisma, actor, { articleIds: [article.id] })).get(
+    `article:${article.id}`,
+  );
 
   // Deliberately not awaited: the CMS is another server, possibly slow or down,
   // and reading the article must not wait for it. The picker streams in later;
@@ -381,7 +381,7 @@ export default async function ArticleDetailPage({
           ) : null}
 
           {/* Published record */}
-          {latestPublishRecord?.url ? (
+          {latestPublishRecord?.status === 'success' ? (
             <section className="grid gap-2.5 rounded-[4px] border border-border bg-panel p-[18px]">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-[15px] font-bold text-fg">Published record</h2>
@@ -391,14 +391,20 @@ export default async function ArticleDetailPage({
                   />
                 ) : null}
               </div>
-              <a
-                href={latestPublishRecord.url}
-                target="_blank"
-                rel="noreferrer"
-                className="break-all font-mono text-xs text-accent hover:underline"
-              >
-                {latestPublishRecord.url}
-              </a>
+              {latestPublishRecord.url ? (
+                <a
+                  href={latestPublishRecord.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="break-all font-mono text-xs text-accent hover:underline"
+                >
+                  {latestPublishRecord.url}
+                </a>
+              ) : (
+                <p className="text-sm text-muted">
+                  Saved in {cmsLabel} as a draft. Publish it there when you&apos;re ready.
+                </p>
+              )}
             </section>
           ) : null}
 

@@ -160,22 +160,50 @@ describe('startReelClips', () => {
   });
 
   it('checks the price first, counting clips that are not billed yet', async () => {
-    const poor = await setup({ spentUsd: 0.6 });
+    const poor = await setup({ spentUsd: 2.6 });
     const unused = submitted();
     await expect(
       startReelClips(poor.db, poor.storage, ACTOR, args, { apiKey: 'k', fetchFn: unused }),
     ).rejects.toThrow(BudgetExceededError);
     expect(unused).not.toHaveBeenCalled();
 
-    // 0.30 spent + 0.50 fits under $1, but not another 0.30 on top. The clip that
-    // started is paid for, so it is kept.
-    const tight = await setup({ spentUsd: 0.3, settings: models(2) });
+    // $2.10 spent + $0.50 fits under $3, but not another $0.30 on top. The clip
+    // that started is paid for, so it is kept.
+    const tight = await setup({ spentUsd: 2.1, settings: models(2) });
     const fetchFn = submitted();
     const jobs = await startReelClips(tight.db, tight.storage, ACTOR, args, {
       apiKey: 'k',
       fetchFn,
     });
     expect(jobs.map(({ sceneIndex }) => sceneIndex)).toEqual([1]);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves room for the voice, which a reel cannot do without', async () => {
+    // The $0.50 clip alone would fit under $3, and the next rewrite would not.
+    const { db, storage } = await setup({ spentUsd: 2.4 });
+    const fetchFn = submitted();
+    await expect(
+      startReelClips(db, storage, ACTOR, args, { apiKey: 'k', fetchFn }),
+    ).rejects.toThrow(BudgetExceededError);
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it('orders one clip when the same picture is used twice', async () => {
+    const { db, mocks, storage } = await setup({ settings: models(2) });
+    const asset = await mocks.mediaAsset.findUnique();
+    asset.spec.scenes = asset.spec.scenes.map((scene, i) =>
+      i === 2 ? { ...scene, imageId: 'pic_1' } : scene,
+    );
+    const fetchFn = submitted();
+    const jobs = await startReelClips(
+      db,
+      storage,
+      ACTOR,
+      { ...args, sceneDurationsMs: [2000, 4300, 4300] },
+      { apiKey: 'k', fetchFn },
+    );
+    expect(jobs.map(({ sceneIndex }) => sceneIndex)).toEqual([1, 2]);
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 

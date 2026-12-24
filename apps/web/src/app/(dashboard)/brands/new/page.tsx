@@ -12,8 +12,8 @@ export default async function OnboardBrandPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Onboard a brand"
-        description="Enter your website, brand name, and palette to generate an AA-safe Brand Kit and live sample media."
+        title="Add a brand"
+        description="Tell us the name, the website and the colors. You will see right away how the brand looks on content."
         actions={
           <Link href="/brands" className={buttonClass({ variant: 'secondary', size: 'sm' })}>
             Back to brands
@@ -23,16 +23,15 @@ export default async function OnboardBrandPage() {
 
       {!canCreate ? (
         <Card title="Permission required">
-          <p className="text-sm text-muted">
-            Your role cannot create new brands. Ask an Admin to onboard a brand.
-          </p>
+          <p className="text-sm text-muted">You cannot add brands. Ask an Admin to do it.</p>
         </Card>
       ) : (
-        <Card
-          title="Step 1–5: Identity, Palette, Fonts, Voice & Context"
-          description="After creation, you will review your live Brand Check across Post, Carousel, Story, Deck, and Reel."
-        >
-          <ActionForm action={onboardBrandAction} submitLabel="Create brand & open Brand Kit">
+        <Card title="About the brand" description="You can change all of this later.">
+          <ActionForm
+            action={onboardBrandAction}
+            submitLabel="Create brand"
+            pendingLabel="Creating, this can take a minute…"
+          >
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Brand name" name="name">
                 <input
@@ -43,7 +42,7 @@ export default async function OnboardBrandPage() {
                   className={inputClass}
                 />
               </Field>
-              <Field label="Primary website URL" name="primaryUrl">
+              <Field label="Website address" name="primaryUrl">
                 <input
                   id="primaryUrl"
                   name="primaryUrl"
@@ -56,9 +55,9 @@ export default async function OnboardBrandPage() {
             </div>
 
             <Field
-              label="Palette hex colors"
+              label="Colors"
               name="paletteColors"
-              hint="1 to 6 comma-separated hex codes (first is primary)."
+              hint="1 to 6 color codes like #2563eb, separated by commas. The first is the main color."
             >
               <input
                 id="paletteColors"
@@ -71,13 +70,23 @@ export default async function OnboardBrandPage() {
 
             <div className="grid gap-3 sm:grid-cols-4">
               <Field label="Heading font" name="headingFont">
-                <input id="headingFont" name="headingFont" defaultValue="Inter" className={inputClass} />
+                <input
+                  id="headingFont"
+                  name="headingFont"
+                  defaultValue="Inter"
+                  className={inputClass}
+                />
               </Field>
               <Field label="Body font" name="bodyFont">
                 <input id="bodyFont" name="bodyFont" defaultValue="Inter" className={inputClass} />
               </Field>
-              <Field label="Languages" name="languages">
-                <input id="languages" name="languages" defaultValue="en, ar" className={inputClass} />
+              <Field label="Languages" name="languages" hint="Codes, like en, fr, ar">
+                <input
+                  id="languages"
+                  name="languages"
+                  defaultValue="en, ar"
+                  className={inputClass}
+                />
               </Field>
               <Field label="Timezone" name="timezone">
                 <input id="timezone" name="timezone" defaultValue="UTC" className={inputClass} />
@@ -93,7 +102,7 @@ export default async function OnboardBrandPage() {
                   className={inputClass}
                 />
               </Field>
-              <Field label="Primary audience" name="audience">
+              <Field label="Audience" name="audience">
                 <input
                   id="audience"
                   name="audience"
@@ -103,7 +112,7 @@ export default async function OnboardBrandPage() {
               </Field>
             </div>
 
-            <Field label="Brand context summary" name="contextSummary">
+            <Field label="What the brand does" name="contextSummary">
               <textarea
                 id="contextSummary"
                 name="contextSummary"
@@ -115,16 +124,26 @@ export default async function OnboardBrandPage() {
 
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Instagram handle" name="handleInstagram">
-                <input id="handleInstagram" name="handleInstagram" placeholder="@brand" className={inputClass} />
+                <input
+                  id="handleInstagram"
+                  name="handleInstagram"
+                  placeholder="@brand"
+                  className={inputClass}
+                />
               </Field>
               <Field label="LinkedIn handle" name="handleLinkedin">
-                <input id="handleLinkedin" name="handleLinkedin" placeholder="company/brand" className={inputClass} />
+                <input
+                  id="handleLinkedin"
+                  name="handleLinkedin"
+                  placeholder="company/brand"
+                  className={inputClass}
+                />
               </Field>
             </div>
 
             <label className="flex items-center gap-2 text-xs text-muted">
               <input type="checkbox" name="runExtraction" defaultChecked />
-              Run best-effort website extraction into pending BrandKitSuggestions (never auto-applied)
+              Also read the website and suggest fonts, colors and facts. You decide what to keep.
             </label>
           </ActionForm>
         </Card>

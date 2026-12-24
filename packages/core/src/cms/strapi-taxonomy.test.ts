@@ -31,7 +31,10 @@ describe('resolveDocumentIdsBySlug', () => {
   ];
 
   it('maps slugs to documentIds in order, dropping unknown slugs', () => {
-    expect(resolveDocumentIdsBySlug(entries, ['etfs', 'missing', 'investing'])).toEqual(['d2', 'd1']);
+    expect(resolveDocumentIdsBySlug(entries, ['etfs', 'missing', 'investing'])).toEqual([
+      'd2',
+      'd1',
+    ]);
   });
 
   it('returns an empty array when nothing matches', () => {
@@ -75,6 +78,20 @@ describe('fetchStrapiCollection', () => {
     );
   });
 
+  it('refuses a private address instead of calling it', async () => {
+    await expect(
+      fetchStrapiCollection({
+        baseUrl: 'https://x.example.com',
+        credentials: { ...credentials, apiBaseUrl: 'http://127.0.0.1:1337' },
+        pluralApiId: 'tags',
+      }),
+    ).rejects.toMatchObject({
+      name: 'StrapiTaxonomyError',
+      message: expect.stringMatching(/private or local address/),
+      permanent: true,
+    });
+  });
+
   it('throws on a non-ok response', async () => {
     const fetchFn = vi.fn(async () => ({
       ok: false,
@@ -84,8 +101,13 @@ describe('fetchStrapiCollection', () => {
       json: async () => ({}),
     }));
     await expect(
-      fetchStrapiCollection({ baseUrl: 'https://x.example.com', credentials, pluralApiId: 'tags', fetchFn }),
-    ).rejects.toThrow();
+      fetchStrapiCollection({
+        baseUrl: 'https://x.example.com',
+        credentials,
+        pluralApiId: 'tags',
+        fetchFn,
+      }),
+    ).rejects.toMatchObject({ name: 'StrapiTaxonomyError', permanent: true });
   });
 
   it('reports an unreachable CMS as a taxonomy error', async () => {

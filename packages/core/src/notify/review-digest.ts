@@ -68,7 +68,7 @@ export function buildReviewDigest(input: {
     '',
     ...lines.map((line) => `- ${line.title}\n  ${line.meta}\n  ${line.url}`),
     '',
-    'Approving an article publishes it to the CMS as a draft.',
+    'Nothing is published until someone approves it.',
   ].join('\n');
 
   const html = [
@@ -80,7 +80,7 @@ export function buildReviewDigest(input: {
         `<small>${escapeHtml(line.meta)}</small></li>`,
     ),
     '</ul>',
-    '<p>Approving an article publishes it to the CMS as a draft.</p>',
+    '<p>Nothing is published until someone approves it.</p>',
   ].join('\n');
 
   return { subject, text, html };

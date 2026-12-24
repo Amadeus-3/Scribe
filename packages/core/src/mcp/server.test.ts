@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import type { PrismaClient } from '@prisma/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Prisma, type PrismaClient } from '@prisma/client';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { UserFacingError } from '../domain/user-facing-error';
+import { logger } from '../observability/logger';
+import { CrossTenantAccessError } from '../tenancy/scope';
 import { createScribeMcpServer, MCP_RESOURCE_URIS, MCP_TOOL_NAMES } from './server';
 
 describe('createScribeMcpServer (unit)', () => {
@@ -70,5 +73,64 @@ describe('createScribeMcpServer (unit)', () => {
       await client.close();
       await server.close();
     }
+  });
+});
+
+describe('errors shown to a connected AI app', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  /** What the app reads when the database call behind a tool throws `error`. */
+  async function toolErrorText(error: unknown): Promise<string> {
+    const fakeDb = {
+      brand: { findMany: () => Promise.reject(error) },
+    } as unknown as PrismaClient;
+    const server = createScribeMcpServer(
+      fakeDb,
+      { id: 'u-admin', role: 'ADMIN', organizationId: 'org_default' },
+      { appBaseUrl: 'http://localhost:4000' },
+    );
+    const client = new Client({ name: 'test-client', version: '1.0.0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    try {
+      const result = await client.callTool({ name: 'list_brands', arguments: {} });
+      expect(result.isError).toBe(true);
+      return JSON.stringify(result.content);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  }
+
+  it.each([
+    [
+      'a database error',
+      new Prisma.PrismaClientKnownRequestError('The column `User.internal` does not exist', {
+        code: 'P2022',
+        clientVersion: '6',
+      }),
+    ],
+    [
+      'a connection error',
+      Object.assign(new Error('connect ECONNREFUSED internal-db:5432'), { code: 'ECONNREFUSED' }),
+    ],
+    ['a bug', new TypeError("Cannot read properties of undefined (reading 'internal')")],
+    ['something that is not an error', 'internal'],
+  ])('hides %s and logs it', async (_what, error) => {
+    const log = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+    const text = await toolErrorText(error);
+    expect(text).toContain('Something went wrong');
+    expect(text).not.toContain('internal');
+    expect(log).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['a message written for people', new UserFacingError('Choose a brand first.')],
+    ['a not-found answer', new CrossTenantAccessError('Brand not found.')],
+    ['a rule the tool enforces', new Error('Archived articles cannot be edited.')],
+  ])('passes on %s, so the app can correct itself', async (_what, error) => {
+    const log = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+    expect(await toolErrorText(error)).toContain(error.message);
+    expect(log).not.toHaveBeenCalled();
   });
 });

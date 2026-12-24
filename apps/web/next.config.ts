@@ -34,7 +34,6 @@ const securityHeaders: Array<{ key: string; value: string }> = [
   { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
   ...(isProd
     ? [
-        { key: 'Content-Security-Policy', value: contentSecurityPolicy },
         {
           key: 'Strict-Transport-Security',
           value: 'max-age=63072000; includeSubDomains; preload',
@@ -43,12 +42,20 @@ const securityHeaders: Array<{ key: string; value: string }> = [
     : []),
 ];
 
+// A form carries a little more than the file in it, so this sits just above the
+// 20 MB per file the dashboard allows (MAX_UPLOAD_BYTES in @scribe/core) and
+// below the 25 MB nginx allows. Next cuts a longer request off before any of
+// our code runs, so people would see a crash instead of a message.
+const requestBodyLimit = '21mb';
+
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   experimental: {
     serverActions: {
-      bodySizeLimit: '7mb',
+      bodySizeLimit: requestBodyLimit,
     },
+    // The sign-in check runs in middleware, which has its own, lower, limit.
+    middlewareClientMaxBodySize: requestBodyLimit,
   },
   // @scribe/core and @scribe/templates are consumed as TypeScript source; Next must transpile them.
   transpilePackages: ['@scribe/core', '@scribe/templates'],
@@ -61,6 +68,16 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       { source: '/(.*)', headers: securityHeaders },
+      // Not for stored files: they set a stricter policy of their own, which this
+      // one would replace (see serve-bytes.ts).
+      ...(isProd
+        ? [
+            {
+              source: '/((?!api/media/|api/client/).*)',
+              headers: [{ key: 'Content-Security-Policy', value: contentSecurityPolicy }],
+            },
+          ]
+        : []),
       // The address of a client link is its password: never pass it on to other
       // sites, let a search engine list it, or keep the page in a shared cache.
       ...['/client/:path*', '/api/client/:path*'].map((source) => ({

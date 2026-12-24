@@ -24,12 +24,9 @@ describe('renderBasicMarkdownToHtml', () => {
   });
 
   it('renders GFM pipe tables with inline formatting', () => {
-    const md = [
-      '| Bucket | Target |',
-      '|---|---|',
-      '| **Needs** | 50% |',
-      '| Wants | 30% |',
-    ].join('\n');
+    const md = ['| Bucket | Target |', '|---|---|', '| **Needs** | 50% |', '| Wants | 30% |'].join(
+      '\n',
+    );
     expect(renderBasicMarkdownToHtml(md)).toBe(
       '<table>\n<thead><tr><th>Bucket</th><th>Target</th></tr></thead>\n<tbody><tr><td><strong>Needs</strong></td><td>50%</td></tr><tr><td>Wants</td><td>30%</td></tr></tbody>\n</table>',
     );
@@ -43,5 +40,33 @@ describe('renderBasicMarkdownToHtml', () => {
     expect(out).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(out).not.toContain('href=');
     expect(out).not.toContain('<img');
+  });
+
+  it('publishes the same structure the review screen shows', () => {
+    const html = (markdown: string) => renderBasicMarkdownToHtml(markdown);
+    expect(html('1. One\n\n2. Two')).toBe('<ol>\n<li>One</li>\n<li>Two</li>\n</ol>');
+    expect(html('1. One\n   - a\n2. Two')).toBe(
+      '<ol>\n<li>One\n<ul>\n<li>a</li>\n</ul></li>\n<li>Two</li>\n</ol>',
+    );
+    // A paragraph between two steps must not restart the numbering.
+    expect(html('1. One\n\nNote.\n\n2. Two')).toContain('<ol start="2">');
+    expect(html('One\ntwo')).toBe('<p>One two</p>');
+    expect(html('> Quote\n> more')).toBe('<blockquote><p>Quote more</p></blockquote>');
+    expect(html('Run `a < b`, _now_, __really__')).toBe(
+      '<p>Run <code>a &lt; b</code>, <em>now</em>, <strong>really</strong></p>',
+    );
+    expect(html('```\n# <b>\n```')).toBe('<pre><code># &lt;b&gt;</code></pre>');
+    expect(html('[x](https://a.test/F_(b) "T")')).toBe(
+      '<p><a href="https://a.test/F_(b)">x</a></p>',
+    );
+    expect(html('| A |\n|---|\n| x \\| y |')).toContain('<td>x | y</td>');
+  });
+
+  it('escapes quotes in addresses and image descriptions', () => {
+    const out = renderBasicMarkdownToHtml(
+      '![a" onerror="x](https://a.test/i.png) [b](https://a.test/"onclick="x)',
+    );
+    expect(out).not.toMatch(/"\s*on(?:error|click)=/);
+    expect(out).toContain('alt="a&quot; onerror=&quot;x"');
   });
 });
