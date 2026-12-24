@@ -196,11 +196,15 @@ function SocialPiece({
           className="flex snap-x gap-3 overflow-x-auto pb-2 focus-visible:outline-2 focus-visible:outline-accent"
         >
           {images.map((id, index) => (
-            <li key={id} className={images.length > 1 ? 'shrink-0 snap-start' : 'mx-auto'}>
+            <li
+              key={id}
+              // Never wider than a phone, with the edge of the next one in sight.
+              className={images.length > 1 ? 'max-w-[92%] shrink-0 snap-start' : 'mx-auto'}
+            >
               <img
                 src={media(id)}
                 alt={images.length > 1 ? `${title}, image ${index + 1} of ${images.length}` : title}
-                className="h-[min(440px,110vw)] w-auto rounded-[4px] border border-border"
+                className="h-auto max-h-[440px] w-auto max-w-full rounded-[4px] border border-border"
               />
             </li>
           ))}
