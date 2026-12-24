@@ -64,6 +64,16 @@ function fakeWordPress(routes: Record<string, (call: Call) => Response | Promise
   };
 }
 
+/** Our own post as WordPress lists it, unless told otherwise. */
+const post = (extra: Record<string, unknown> = {}) => ({
+  id: 42,
+  status: 'publish',
+  slug: 'tea-and-coffee',
+  title: { raw: 'Tea & Coffee' },
+  date_gmt: '2026-12-20T08:00:00',
+  ...extra,
+});
+
 const refusal =
   (code: string, status: number, message = 'No.') =>
   () =>
@@ -173,7 +183,7 @@ describe('publishToWordPress', () => {
 
     it('is updated in place', async () => {
       const wp = fakeWordPress({
-        'GET /posts/42': () => Response.json({ id: 42, status: 'publish' }),
+        'GET /posts/42': () => Response.json(post()),
       });
       await publish(wp.fetchFn, { existingPostId });
       expect(wp.saves().map((call) => call.path)).toEqual(['/posts/42']);
@@ -181,7 +191,7 @@ describe('publishToWordPress', () => {
 
     it('is found again when only http, https or www changed in the address', async () => {
       const wp = fakeWordPress({
-        'GET /posts/42': () => Response.json({ id: 42, status: 'publish' }),
+        'GET /posts/42': () => Response.json(post()),
       });
       await publish(wp.fetchFn, { existingPostId: 'https://www.client.example/?p=42' });
       expect(wp.saves().map((call) => call.path)).toEqual(['/posts/42']);
@@ -195,6 +205,36 @@ describe('publishToWordPress', () => {
       }
     });
 
+    it('is not confused with a post that got the same number on a rebuilt website', async () => {
+      const wp = fakeWordPress({
+        'GET /posts/42': () =>
+          Response.json(post({ slug: 'our-team', title: { raw: 'Our team' }, date_gmt: null })),
+      });
+      await publish(wp.fetchFn, { existingPostId });
+      expect(wp.saves().map((call) => call.path)).toEqual(['/posts']);
+    });
+
+    it('is still recognised when its title and address both changed since', async () => {
+      const wp = fakeWordPress({
+        'GET /posts/42': () =>
+          Response.json(post({ slug: 'old-slug', title: { raw: 'Old title' }, date_gmt: null })),
+      });
+      await publish(wp.fetchFn, {
+        existingPostId,
+        lastSent: { title: 'Old title', slug: 'old-slug' },
+      });
+      expect(wp.saves().map((call) => call.path)).toEqual(['/posts/42']);
+    });
+
+    it("does not move to an address that somebody else's post uses", async () => {
+      const wp = fakeWordPress({
+        'GET /posts/42': () => Response.json(post({ slug: 'old-slug' })),
+        'GET /posts': () => Response.json([post({ id: 8 })]),
+      });
+      await expect(publish(wp.fetchFn, { existingPostId })).rejects.toThrow(/already has a post/);
+      expect(wp.saves()).toEqual([]);
+    });
+
     it('is created again when it was deleted for good in WordPress', async () => {
       const wp = fakeWordPress({ 'GET /posts/42': refusal('rest_post_invalid_id', 404) });
       await publish(wp.fetchFn, { existingPostId });
@@ -203,7 +243,7 @@ describe('publishToWordPress', () => {
 
     it('is left alone when it is live and the site is set to drafts', async () => {
       const wp = fakeWordPress({
-        'GET /posts/42': () => Response.json({ id: 42, status: 'publish' }),
+        'GET /posts/42': () => Response.json(post()),
       });
       await expect(
         publish(wp.fetchFn, {
@@ -219,7 +259,7 @@ describe('publishToWordPress', () => {
     const startedAt = new Date('2026-12-24T10:00:00Z');
     const taken = (title: string, date_gmt: string) =>
       fakeWordPress({
-        'GET /posts': () => Response.json([{ id: 8, title: { raw: title }, date_gmt }]),
+        'GET /posts': () => Response.json([post({ id: 8, title: { raw: title }, date_gmt })]),
       });
 
     it("is never overwritten when it is somebody else's post", async () => {
@@ -235,6 +275,29 @@ describe('publishToWordPress', () => {
       const wp = taken('Tea &amp; Coffee', '2026-12-24T10:00:20');
       await publish(wp.fetchFn, { earlierAttempts: [startedAt] });
       expect(wp.saves().map((call) => call.path)).toEqual(['/posts/8']);
+    });
+
+    it('is seen even when the post is hidden from an Author, who may not edit it', async () => {
+      // WordPress leaves such posts out of the list but still counts them.
+      const wp = fakeWordPress({
+        'GET /posts': () => Response.json([], { headers: { 'X-WP-Total': '1' } }),
+      });
+      await expect(publish(wp.fetchFn)).rejects.toMatchObject({
+        message: expect.stringMatching(/already has a post/),
+        permanent: true,
+      });
+      expect(wp.saves()).toEqual([]);
+    });
+
+    it('does not take our own live post offline when the site switched to drafts', async () => {
+      const wp = taken('Tea & Coffee', '2026-12-24T10:00:20');
+      await expect(
+        publish(wp.fetchFn, {
+          earlierAttempts: [startedAt],
+          credentials: { ...credentials, publicationStatus: 'DRAFT' },
+        }),
+      ).rejects.toThrow(/already live/);
+      expect(wp.saves()).toEqual([]);
     });
 
     it('is checked before any picture is uploaded', async () => {

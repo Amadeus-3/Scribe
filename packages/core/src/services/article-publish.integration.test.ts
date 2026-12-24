@@ -706,7 +706,15 @@ describe('WordPress sites', () => {
     const fetchFn = vi.fn(async (url: string, init?: { method?: string; body?: unknown }) => {
       const path = new URL(url).pathname.replace('/wp-json/wp/v2', '');
       if (init?.method !== 'POST') {
-        if (path === '/posts/42') return Response.json({ id: 42, status: 'publish' });
+        if (path === '/posts/42') {
+          return Response.json({
+            id: 42,
+            status: 'publish',
+            slug: 'a-title',
+            title: { raw: 'A Title' },
+            date_gmt: null,
+          });
+        }
         if (path === '/categories')
           return Response.json([{ id: 3, slug: 'guides', name: 'Guides' }]);
         return Response.json([]);
@@ -730,10 +738,10 @@ describe('WordPress sites', () => {
       publicationStatus,
     });
 
-  const rename = (title: string) =>
+  const rename = (title: string, slug = 'a-title') =>
     updateArticleDraft(db, admin, articleId, {
       title,
-      slug: 'a-title',
+      slug,
       metaDescription: 'Short.',
       contentMarkdown: 'Body.',
     });
@@ -776,12 +784,12 @@ describe('WordPress sites', () => {
       url: 'https://blog.example.com/2026/12/a-title/',
     });
 
-    await rename('A Better Title');
+    await rename('A Better Title', 'a-better-title');
     await approveArticle(db, admin, articleId);
     await send();
     expect(wp.saves.at(-1)).toMatchObject({
       path: '/posts/42',
-      body: { title: 'A Better Title' },
+      body: { title: 'A Better Title', slug: 'a-better-title' },
     });
   });
 
@@ -836,6 +844,46 @@ describe('WordPress sites', () => {
     await expect(
       listSiteTaxonomy(db, admin, siteId, { fetchFn: wordPress().fetchFn }),
     ).resolves.toEqual({ categories: [{ name: 'Guides', slug: 'guides' }], tags: [] });
+  });
+
+  it('need an address for the article, or a lost answer could post it twice', async () => {
+    await connect('PUBLISHED');
+    await db.article.update({ where: { id: articleId }, data: { slug: '' } });
+    await approveArticle(db, admin, articleId);
+    await expect(getArticlePublishStatus(db, admin, articleId)).resolves.toMatchObject({
+      phase: 'not_sent',
+      reason: expect.stringMatching(/slug/),
+    });
+    const wp = wordPress();
+    await expect(
+      publishArticleToCms(db, { id: admin.id }, articleId, { fetchFn: wp.fetchFn }),
+    ).rejects.toMatchObject({ message: expect.stringMatching(/slug/), permanent: true });
+    expect(wp.fetchFn).not.toHaveBeenCalled();
+  });
+
+  it('never offer an article a link to itself or to a website the client left', async () => {
+    await connect('DRAFT');
+    await db.styleGuide.create({ data: { siteId, systemPrompt: 'Write plainly.' } });
+    // Published by hand from our draft, then found in the sitemap.
+    await db.sitePost.create({
+      data: {
+        siteId,
+        url: 'https://blog.example.com/2026/12/a-title',
+        slug: 'a-title',
+        title: 'A Title',
+        source: 'sitemap',
+      },
+    });
+    const own = await getArticleWritingBrief(db, admin, { articleId });
+    expect(own.internalLinks).toEqual([]);
+
+    await db.sitePost.deleteMany();
+    await connect('PUBLISHED');
+    await approveArticle(db, admin, articleId);
+    await publishArticleToCms(db, { id: admin.id }, articleId, { fetchFn: wordPress().fetchFn });
+    await db.site.update({ where: { id: siteId }, data: { baseUrl: 'https://new.example.com' } });
+    const other = await getArticleWritingBrief(db, admin, { siteId, keyword: 'another keyword' });
+    expect(other.internalLinks).toEqual([]);
   });
 
   it('are linked to by the address WordPress gave the post', async () => {

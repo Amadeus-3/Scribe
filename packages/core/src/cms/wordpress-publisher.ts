@@ -53,7 +53,7 @@ type ImageInput = Omit<StrapiInlineImageInput, 'placement'>;
 
 export interface WordPressArticleInput {
   title: string;
-  slug?: string | null;
+  slug: string;
   metaDescription?: string | null;
   contentMarkdown?: string | null;
   contentHtml?: string | null;
@@ -84,14 +84,14 @@ const SavedPostSchema = z.object({
   status: z.string(),
   link: WebAddressSchema,
 });
-const ExistingPostSchema = SavedPostSchema.pick({ id: true, status: true });
-const PostsAtAddressSchema = z.array(
-  z.object({
-    id: z.number().int().positive(),
-    title: z.object({ raw: z.string() }),
-    date_gmt: z.string().nullable(),
-  }),
-);
+const ExistingPostSchema = z.object({
+  id: z.number().int().positive(),
+  status: z.string(),
+  slug: z.string(),
+  title: z.object({ raw: z.string() }),
+  date_gmt: z.string().nullable(),
+});
+type ExistingPost = z.infer<typeof ExistingPostSchema>;
 const UploadSchema = z.object({
   id: z.number().int().positive(),
   source_url: WebAddressSchema,
@@ -108,6 +108,9 @@ function decodeEntities(value: string): string {
     .replace(/&#0?39;/g, "'")
     .replace(/&(?:amp|#0?38);/g, '&');
 }
+
+/** WordPress leaves the "Z" off its UTC times. */
+const utc = (date: string | null) => `${date}Z`;
 
 const LIVE_STATUSES = ['publish', 'future', 'private'];
 
@@ -154,17 +157,18 @@ function connect({ baseUrl, credentials, fetchFn = wordPressFetch }: Connection)
       /** Present on anything that saves. */
       body?: Record<string, unknown> | FormData;
     },
-  ): Promise<T> {
+  ): Promise<{ data: T; /** Of a list: how many there are, seen or not. */ total: number }> {
     const url = new URL(`${install}/wp-json/wp/v2/${request.path}`);
     for (const [name, value] of Object.entries(request.query)) url.searchParams.set(name, value);
     const { body } = request;
+    let total = 0;
     const raw = await requestCms({
       cms: WORDPRESS,
       action: request.action,
       authorization: `Basic ${login.toString('base64')}`,
       timeoutMs: request.timeoutMs,
-      send: ({ headers, ...init }) =>
-        fetchFn(url.toString(), {
+      send: async ({ headers, ...init }) => {
+        const response = await fetchFn(url.toString(), {
           ...init,
           method: body ? 'POST' : 'GET',
           headers:
@@ -172,7 +176,10 @@ function connect({ baseUrl, credentials, fetchFn = wordPressFetch }: Connection)
               ? { ...headers, 'Content-Type': 'application/json' }
               : headers,
           ...(body ? { body: body instanceof FormData ? body : JSON.stringify(body) } : {}),
-        }),
+        });
+        total = Number(response.headers?.get('X-WP-Total')) || 0;
+        return response;
+      },
     });
     const parsed = schema.safeParse(raw);
     if (!parsed.success) {
@@ -180,7 +187,7 @@ function connect({ baseUrl, credentials, fetchFn = wordPressFetch }: Connection)
         `${request.action} got an answer Scribe does not understand. Check the WordPress address in the site's setup.`,
       );
     }
-    return parsed.data;
+    return { data: parsed.data, total };
   }
 
   return { install, call };
@@ -188,62 +195,87 @@ function connect({ baseUrl, credentials, fetchFn = wordPressFetch }: Connection)
 
 type Call = ReturnType<typeof connect>['call'];
 
-/**
- * The post at this address if an earlier attempt of ours created it and the
- * answer got lost, or null when the address is free. Refuses anything else:
- * WordPress would quietly add "-2" to the address, or we would overwrite
- * somebody's work.
- */
-async function findOwnPost(
-  call: Call,
-  article: WordPressArticleInput,
-  slug: string,
-  earlierAttempts: Date[],
-): Promise<number | null> {
-  const posts = await call(PostsAtAddressSchema, {
-    action: 'WordPress post check',
-    path: 'posts',
-    query: { slug, status: 'any', context: 'edit', per_page: '2', _fields: 'id,title,date_gmt' },
-    timeoutMs: LOOKUP_TIMEOUT_MS,
-  });
-  const [post] = posts;
-  if (!post) return null;
-  if (
-    posts.length === 1 &&
-    decodeEntities(post.title.raw) === decodeEntities(article.title) &&
-    // WordPress leaves the "Z" off its UTC times.
-    createdDuringAttempt(`${post.date_gmt}Z`, earlierAttempts)
-  ) {
-    return post.id;
-  }
+const POST_FIELDS = 'id,status,slug,title,date_gmt';
+
+const sameTitle = (a: string, b: string) => decodeEntities(a) === decodeEntities(b);
+
+/** WordPress has one version per post, so saving a "draft" would take it offline. */
+function refuseTakingOffline(post: ExistingPost, goesLive: boolean): void {
+  if (goesLive || !LIVE_STATUSES.includes(post.status)) return;
   throw new CmsRequestError(
-    `WordPress already has a post with the address "${slug}", and Scribe will not overwrite it. Give this article another slug, or remove the other post in WordPress.`,
+    'This post is already live in WordPress, and saving it as a draft would take it offline. Set "When you approve an article" to publish live in the site\'s setup, then send it again.',
     { permanent: true },
   );
 }
 
-/** The post sent before, or null when it was deleted for good in WordPress. */
-async function findSentPost(call: Call, id: number, goesLive: boolean): Promise<number | null> {
-  let post: z.infer<typeof ExistingPostSchema>;
+/**
+ * The post sent before, or null when there is none to update: it was deleted for
+ * good, or the website was rebuilt and its number now belongs to another post.
+ */
+async function findSentPost(
+  call: Call,
+  id: number,
+  versions: Array<{ title: string; slug: string }>,
+  attempts: Date[],
+): Promise<ExistingPost | null> {
   try {
-    post = await call(ExistingPostSchema, {
+    const { data: post } = await call(ExistingPostSchema, {
       action: 'WordPress post check',
       path: `posts/${id}`,
-      query: { context: 'edit', _fields: 'id,status' },
+      query: { context: 'edit', _fields: POST_FIELDS },
       timeoutMs: LOOKUP_TIMEOUT_MS,
     });
+    const isOurs =
+      createdDuringAttempt(utc(post.date_gmt), attempts) ||
+      versions.some((sent) => sent.slug === post.slug || sameTitle(sent.title, post.title.raw));
+    return isOurs ? post : null;
   } catch (e) {
     if (e instanceof CmsRequestError && e.code === 'rest_post_invalid_id') return null;
     throw e;
   }
-  // WordPress has one version per post, so a "draft" would take it offline.
-  if (!goesLive && LIVE_STATUSES.includes(post.status)) {
-    throw new CmsRequestError(
-      'This post is already live in WordPress, and saving it as a draft would take it offline. Set "When you approve an article" to publish live in the site\'s setup, then send it again.',
-      { permanent: true },
-    );
+}
+
+/**
+ * The post at the article's address: `own`, or one that an earlier attempt of
+ * ours created before its answer got lost, or null when the address is free.
+ * Refuses anything else, because WordPress would quietly add "-2" to the address.
+ */
+async function claimAddress(
+  call: Call,
+  article: WordPressArticleInput,
+  own: ExistingPost | null,
+  attempts: Date[],
+): Promise<ExistingPost | null> {
+  const { data: posts, total } = await call(z.array(ExistingPostSchema), {
+    action: 'WordPress post check',
+    path: 'posts',
+    query: {
+      slug: article.slug,
+      status: 'any',
+      context: 'edit',
+      per_page: '2',
+      _fields: POST_FIELDS,
+    },
+    timeoutMs: LOOKUP_TIMEOUT_MS,
+  });
+  const [post] = posts;
+  // An Author does not get to see posts of others here, but they are counted.
+  const count = Math.max(posts.length, total);
+  if (count === 0) return own;
+  if (count === 1 && post) {
+    if (post.id === own?.id) return own;
+    if (
+      !own &&
+      sameTitle(post.title.raw, article.title) &&
+      createdDuringAttempt(utc(post.date_gmt), attempts)
+    ) {
+      return post;
+    }
   }
-  return post.id;
+  throw new CmsRequestError(
+    `WordPress already has a post with the address "${article.slug}", and Scribe will not overwrite it. Give this article another slug, or remove the other post in WordPress.`,
+    { permanent: true },
+  );
 }
 
 async function uploadImage(call: Call, image: ImageInput): Promise<z.infer<typeof UploadSchema>> {
@@ -257,13 +289,14 @@ async function uploadImage(call: Call, image: ImageInput): Promise<z.infer<typeo
   form.append('title', mediaNameFromFilename(filename));
   const alt = image.alt?.trim();
   if (alt) form.append('alt_text', alt);
-  return call(UploadSchema, {
+  const { data } = await call(UploadSchema, {
     action: 'WordPress image upload',
     path: 'media',
     query: { _fields: 'id,source_url' },
     timeoutMs: UPLOAD_TIMEOUT_MS,
     body: form,
   });
+  return data;
 }
 
 /** The numbers WordPress knows these by. Ones it does not have are left out. */
@@ -273,7 +306,7 @@ async function termIds(
   slugs: string[],
 ): Promise<number[]> {
   if (slugs.length === 0) return [];
-  const terms = await call(TermIdsSchema, {
+  const { data: terms } = await call(TermIdsSchema, {
     action: `WordPress ${taxonomy} check`,
     path: taxonomy,
     query: { slug: slugs.join(','), per_page: '100', _fields: 'id,slug' },
@@ -285,12 +318,15 @@ async function termIds(
 export async function publishToWordPress({
   article,
   existingPostId,
+  lastSent,
   earlierAttempts = [],
   ...connection
 }: Connection & {
   article: WordPressArticleInput;
   /** The `cmsPostId` of the last time this article was sent. */
   existingPostId?: string | null;
+  /** What it was called then, to recognise it by. */
+  lastSent?: { title: string; slug: string } | null;
   /** When earlier attempts to send this article started; one may have created the post. */
   earlierAttempts?: Date[];
 }): Promise<WordPressPublishResult> {
@@ -299,9 +335,17 @@ export async function publishToWordPress({
 
   // Settled before any upload, so a refusal leaves no pictures behind.
   const sentId = postIdOnInstall(existingPostId, install);
-  const postId =
-    (sentId === null ? null : await findSentPost(call, sentId, goesLive)) ??
-    (article.slug ? await findOwnPost(call, article, article.slug, earlierAttempts) : null);
+  const sent =
+    sentId === null
+      ? null
+      : await findSentPost(
+          call,
+          sentId,
+          [article, ...(lastSent ? [lastSent] : [])],
+          earlierAttempts,
+        );
+  const existing = await claimAddress(call, article, sent, earlierAttempts);
+  if (existing) refuseTakingOffline(existing, goesLive);
 
   const categories = await termIds(
     call,
@@ -323,16 +367,16 @@ export async function publishToWordPress({
   }
   const markdown = embedInlineImagesIntoMarkdown(article.contentMarkdown ?? '', embedded);
 
-  const saved = await call(SavedPostSchema, {
-    action: postId ? 'WordPress update' : 'WordPress publish',
-    path: postId ? `posts/${postId}` : 'posts',
+  const { data: saved } = await call(SavedPostSchema, {
+    action: existing ? 'WordPress update' : 'WordPress publish',
+    path: existing ? `posts/${existing.id}` : 'posts',
     query: { _fields: 'id,status,link' },
     timeoutMs: SAVE_TIMEOUT_MS,
     body: {
       title: article.title,
+      slug: article.slug,
       content: markdown ? renderBasicMarkdownToHtml(markdown) : (article.contentHtml ?? ''),
       status: goesLive ? 'publish' : 'draft',
-      ...(article.slug ? { slug: article.slug } : {}),
       ...(article.metaDescription ? { excerpt: article.metaDescription } : {}),
       ...(heroId ? { featured_media: heroId } : {}),
       ...(categories.length > 0 ? { categories } : {}),
@@ -359,7 +403,7 @@ export async function fetchWordPressTaxonomy({
   taxonomy: 'categories' | 'tags';
   timeoutMs?: number;
 }): Promise<Array<{ name: string; slug: string }>> {
-  const terms = await connect(connection).call(TermNamesSchema, {
+  const { data: terms } = await connect(connection).call(TermNamesSchema, {
     action: `WordPress ${taxonomy} fetch`,
     path: taxonomy,
     query: { per_page: '100', orderby: 'count', order: 'desc', _fields: 'name,slug' },

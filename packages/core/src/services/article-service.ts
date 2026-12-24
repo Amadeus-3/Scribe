@@ -417,6 +417,9 @@ function canonicalLinkKey(url: string): string {
   return url.replace(/\/+$/, '').toLowerCase();
 }
 
+/** The part of an `article.published` audit row that names what was sent. */
+const SentPostSchema = z.object({ title: z.string(), slug: z.string() });
+
 /** Publish records of WordPress posts; Strapi ones hold a document id instead. */
 const WORDPRESS_POST_ID = { startsWith: 'https://' };
 
@@ -436,17 +439,19 @@ async function listInternalLinkTargets(
     take: 1,
     select: { url: true },
   } satisfies Prisma.PublishRecordFindManyArgs;
+  const withoutWww = (url: string) => new URL(url).host.replace(/^www\./, '');
   // WordPress decides the address itself, often with the date in it, so only
-  // the one it answered with is right.
+  // the one it answered with is right, and only while the site is still there.
   const addressOf = (post: {
     slug: string | null;
     publishRecords: Array<{ url: string | null }>;
-  }) =>
-    site.cmsType === 'WORDPRESS'
-      ? (post.publishRecords[0]?.url ?? null)
-      : post.slug
-        ? buildArticleUrl(site.baseUrl, site.articlePathPrefix, post.slug)
-        : null;
+  }) => {
+    if (site.cmsType === 'WORDPRESS') {
+      const url = post.publishRecords[0]?.url;
+      return url && withoutWww(url) === withoutWww(site.baseUrl) ? url : null;
+    }
+    return post.slug ? buildArticleUrl(site.baseUrl, site.articlePathPrefix, post.slug) : null;
+  };
 
   const [posts, syncedPosts, excludedArticle] = await Promise.all([
     db.article.findMany({
@@ -462,7 +467,7 @@ async function listInternalLinkTargets(
     }),
     db.sitePost.findMany({
       where: { siteId: site.id },
-      select: { title: true, url: true },
+      select: { title: true, url: true, slug: true },
       orderBy: [{ syncedAt: 'desc' }, { title: 'asc' }],
       take: 200,
     }),
@@ -492,6 +497,8 @@ async function listInternalLinkTargets(
   }
 
   for (const synced of syncedPosts) {
+    // A draft that was published in the CMS by hand: its address is not on record.
+    if (excludedArticle?.slug && synced.slug === excludedArticle.slug) continue;
     const key = canonicalLinkKey(synced.url);
     if (key === excludedKey || seen.has(key)) continue;
     seen.add(key);
@@ -1901,10 +1908,15 @@ function resolvePublishTarget(
   }
 }
 
+// Without one the post has no page of its own, and a retry could not find it.
+const MISSING_SLUG_MESSAGE =
+  'Add a slug before publishing, using the letters a to z and numbers. It is the address of the post.';
+
 function contentPublishBlocker(
-  article: Pick<Article, 'title' | 'contentMarkdown' | 'contentHtml'>,
+  article: Pick<Article, 'title' | 'slug' | 'contentMarkdown' | 'contentHtml'>,
 ): string | null {
   if (!article.title?.trim()) return 'Add an article title before publishing.';
+  if (!article.slug) return MISSING_SLUG_MESSAGE;
   if (!article.contentMarkdown?.trim() && !article.contentHtml?.trim()) {
     return 'Add article content before publishing.';
   }
@@ -1952,6 +1964,7 @@ export async function getArticlePublishStatus(
     select: {
       id: true,
       title: true,
+      slug: true,
       status: true,
       currentVersion: true,
       contentMarkdown: true,
@@ -2333,6 +2346,9 @@ export async function publishArticleToCms(
   if (!article.title?.trim()) {
     throw refuse('Add an article title before publishing.');
   }
+  if (!article.slug) {
+    throw refuse(MISSING_SLUG_MESSAGE);
+  }
   if (!article.contentMarkdown?.trim() && !article.contentHtml?.trim()) {
     throw refuse('Add article content before publishing.');
   }
@@ -2358,6 +2374,18 @@ export async function publishArticleToCms(
     orderBy: { createdAt: 'desc' },
   });
   const existingPostId = priorPublish?.cmsPostId ?? null;
+  const lastSent = existingPostId
+    ? await db.auditLog.findFirst({
+        where: {
+          action: 'article.published',
+          entityType: 'Article',
+          entityId: id,
+          metadata: { path: ['cmsPostId'], equals: existingPostId },
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { metadata: true },
+      })
+    : null;
   // An attempt whose answer got lost may have created the post all the same.
   const earlierAttempts = await db.auditLog.findMany({
     where: { action: 'article.publishing', entityType: 'Article', entityId: id },
@@ -2486,6 +2514,7 @@ export async function publishArticleToCms(
             baseUrl: article.site.baseUrl,
             credentials,
             existingPostId,
+            lastSent: SentPostSchema.safeParse(lastSent?.metadata).data ?? null,
             earlierAttempts: attempts,
             article: {
               ...content,
@@ -2532,6 +2561,8 @@ export async function publishArticleToCms(
           cmsType: credentials.cmsType,
           cmsPostId: result.cmsPostId,
           url: result.url,
+          title: article.title,
+          slug: article.slug,
           updated: Boolean(existingPostId),
         },
       });
