@@ -1,10 +1,5 @@
 import { findDisallowedInternalLinks } from '../domain/internal-links';
-import {
-  type SeoCheck,
-  type SeoCheckStatus,
-  type SeoReport,
-  SeoReportSchema,
-} from './seo-report';
+import { type SeoCheck, type SeoCheckStatus, type SeoReport, SeoReportSchema } from './seo-report';
 
 /**
  * Deterministic, people-first SEO scorer.
@@ -64,6 +59,12 @@ export interface ScoreArticleSeoInput {
 
 function normalizeForExactMatch(text: string): string {
   return stripMarkdown(text).replace(/\s+/g, ' ').trim();
+}
+
+/** Whether `markdown` holds the site's required disclaimer word for word. */
+export function includesDisclaimer(markdown: string, disclaimer: string): boolean {
+  const expected = normalizeForExactMatch(disclaimer);
+  return expected.length > 0 && normalizeForExactMatch(markdown).includes(expected);
 }
 
 const VERIFY_MARKER_RE = /\[VERIFY(?::[^\]]*)?\]/gi;
@@ -239,8 +240,7 @@ function firstParagraph(md: string): string {
   const buf: string[] = [];
   for (const raw of md.split(/\r?\n/)) {
     const line = raw.trim();
-    const boundary =
-      line === '' || line.startsWith('#') || /^([-*+]\s|\d+\.\s|\|)/.test(line);
+    const boundary = line === '' || line.startsWith('#') || /^([-*+]\s|\d+\.\s|\|)/.test(line);
     if (boundary) {
       if (buf.length > 0) break;
       continue;
@@ -517,7 +517,8 @@ export function scoreArticleSeo(input: ScoreArticleSeoInput): SeoReport {
     ),
   });
 
-  const introOk = intro.length > 0 && !GENERIC_OPENERS.some((p) => intro.toLowerCase().startsWith(p));
+  const introOk =
+    intro.length > 0 && !GENERIC_OPENERS.some((p) => intro.toLowerCase().startsWith(p));
   const introWords = words(intro).length;
   checks.push({
     id: 'direct-answer',
@@ -620,7 +621,8 @@ export function scoreArticleSeo(input: ScoreArticleSeoInput): SeoReport {
     });
   } else {
     const phraseHits = countPhrase(contentLower, keyword.toLowerCase());
-    const density = totalWords > 0 ? (phraseHits * Math.max(1, keywordCore.length)) / totalWords : 0;
+    const density =
+      totalWords > 0 ? (phraseHits * Math.max(1, keywordCore.length)) / totalWords : 0;
     const densityPct = (density * 100).toFixed(1);
     const stuffed = density > 0.03;
     const sparse = totalWords > 0 && density < 0.003;
@@ -738,10 +740,7 @@ export function scoreArticleSeo(input: ScoreArticleSeoInput): SeoReport {
 
   const exactDisclaimer = input.requiredDisclaimer?.trim();
   if (exactDisclaimer) {
-    const normalizedBody = normalizeForExactMatch(md);
-    const normalizedExpected = normalizeForExactMatch(exactDisclaimer);
-    const hasExactDisclaimer =
-      normalizedExpected.length > 0 && normalizedBody.includes(normalizedExpected);
+    const hasExactDisclaimer = includesDisclaimer(md, exactDisclaimer);
     checks.push({
       id: 'disclaimer-present',
       label: 'Required disclaimer',
@@ -830,9 +829,10 @@ export function scoreArticleSeo(input: ScoreArticleSeoInput): SeoReport {
   });
 
   const externalLinks = links.filter((l) => l.external).length;
-  const hasClaims = /\b\d+(\.\d+)?\s?%|\baccording to\b|\bstudy\b|\bresearch\b|\bsurvey\b|\bstatistics?\b/i.test(
-    plain,
-  );
+  const hasClaims =
+    /\b\d+(\.\d+)?\s?%|\baccording to\b|\bstudy\b|\bresearch\b|\bsurvey\b|\bstatistics?\b/i.test(
+      plain,
+    );
   checks.push({
     id: 'external-links',
     label: 'Sources for claims',
@@ -895,7 +895,8 @@ export function scoreArticleSeo(input: ScoreArticleSeoInput): SeoReport {
   );
   const score = totalWeight > 0 ? Math.round((earned / totalWeight) * 100) : 0;
   const criticalFail = checks.some((c) => c.critical && c.status === 'fail');
-  const verdict: SeoCheckStatus = criticalFail || score < 60 ? 'fail' : score < 80 ? 'warn' : 'pass';
+  const verdict: SeoCheckStatus =
+    criticalFail || score < 60 ? 'fail' : score < 80 ? 'warn' : 'pass';
   const flags = checks.filter((c) => c.status === 'fail').map((c) => c.detail);
 
   return SeoReportSchema.parse({

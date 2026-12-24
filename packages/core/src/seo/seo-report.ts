@@ -63,6 +63,18 @@ export const SeoReportSchema = z.object({
 export type SeoReport = z.infer<typeof SeoReportSchema>;
 
 /**
+ * What a reviewer still has to deal with: the failed checks, and any [VERIFY]
+ * marker. Markers only lower the score a little, but approval is refused while
+ * one is left, so a draft with markers must not read "0 flags".
+ */
+export function openReviewFlags(report: SeoReport): string[] {
+  const markers = report.checks.filter(
+    (check) => check.id === 'unresolved-verify-markers' && check.status === 'warn',
+  );
+  return [...report.flags, ...markers.map((check) => check.detail)];
+}
+
+/**
  * Safely parse a stored `qaReport` Json value back into a typed report.
  * Returns null for missing or legacy/invalid values so callers can render
  * "not scored yet" rather than throw.
