@@ -174,6 +174,13 @@ describe('words the designs add themselves', () => {
   });
 });
 
+describe('the brand handle', () => {
+  it('keeps its @ in front on right-to-left artwork', () => {
+    const html = draw('post.tip.v1', 'ar', { headline: 'H' }, { handle: '@acme' });
+    expect(html).toMatch(/<span dir="ltr"[^>]*>@acme<\/span>/);
+  });
+});
+
 describe('carousel slides', () => {
   it('starts the closing slide on the reading side in both directions', () => {
     const cta = { layout: 'cta', headline: 'Go', ctaText: 'Book' };
