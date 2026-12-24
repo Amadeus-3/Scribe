@@ -76,7 +76,9 @@ export default async function SitesPage() {
                         <StatusBadge status={s.status} />
                       </td>
                       <td>
-                        {s.hasCredentials ? (
+                        {s.cmsType === 'WORDPRESS' ? (
+                          <Badge tone="warn">can&apos;t publish yet</Badge>
+                        ) : s.hasCredentials ? (
                           <Badge tone="ok">configured</Badge>
                         ) : (
                           <Badge tone="warn">missing</Badge>
@@ -169,7 +171,9 @@ export default async function SitesPage() {
                 <Field label="Article CMS" name="cmsType">
                   <select id="cmsType" name="cmsType" defaultValue="STRAPI" className={inputClass}>
                     <option value="STRAPI">Strapi</option>
-                    <option value="WORDPRESS">WordPress</option>
+                    <option value="WORDPRESS" disabled>
+                      WordPress (coming later)
+                    </option>
                   </select>
                 </Field>
                 <Field label="Default author" name="defaultAuthor" hint="Optional CMS author">

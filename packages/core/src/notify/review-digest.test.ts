@@ -62,6 +62,18 @@ describe('buildReviewDigest', () => {
     expect(digest?.html).toContain('Blog · autopilot · SEO 82');
   });
 
+  it('promises nothing about approving, which each site sets for itself', () => {
+    const digest = buildReviewDigest({
+      articles: [article()],
+      appBaseUrl: 'https://app.test',
+      minArticles: 1,
+    });
+    for (const body of [digest?.text, digest?.html]) {
+      expect(body).toContain('Nothing is published until someone approves it.');
+      expect(body).not.toMatch(/as a draft/);
+    }
+  });
+
   it('does not double up slashes when the base URL has a trailing one', () => {
     const digest = buildReviewDigest({
       articles: [article()],
