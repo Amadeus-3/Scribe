@@ -1,13 +1,35 @@
+import { inflateRawSync } from 'node:zlib';
 import sharp from 'sharp';
 import type { PrismaClient } from '@prisma/client';
 import { describe, expect, it, vi } from 'vitest';
 import { MemoryMediaStorage } from '../media/storage';
 import { CrossTenantAccessError } from '../tenancy/scope';
 import { applyDraftWatermark } from './watermark';
-import { buildAssetExportBundle, buildPostingPlanCsv } from './bundle';
+import {
+  buildAssetExportBundle,
+  buildCampaignExportBundle,
+  buildPostingPlanCsv,
+  contentDisposition,
+} from './bundle';
 import { listZipEntryPaths } from './zip';
 
 const editorActor = { id: 'usr_ed', role: 'EDITOR' as const, organizationId: 'org_1' };
+
+/** The text of one file inside a ZIP made by our own builder. */
+function readZipEntryText(zip: Buffer, target: string): string {
+  let at = 0;
+  while (zip.readUInt32LE(at) === 0x04034b50) {
+    const size = zip.readUInt32LE(at + 18);
+    const nameEnd = at + 30 + zip.readUInt16LE(at + 26);
+    const start = nameEnd + zip.readUInt16LE(at + 28);
+    if (zip.subarray(at + 30, nameEnd).toString('utf8') === target) {
+      const body = zip.subarray(start, start + size);
+      return (zip.readUInt16LE(at + 8) === 8 ? inflateRawSync(body) : body).toString('utf8');
+    }
+    at = start + size;
+  }
+  throw new Error(`${target} is not in the ZIP`);
+}
 
 describe('export/bundle & watermark', () => {
   it('applyDraftWatermark returns a valid PNG buffer matching input dimensions', async () => {
@@ -235,5 +257,121 @@ describe('export/bundle & watermark', () => {
     expect(lines[2]).toBe(
       '2027-01-12,instagram tiktok,second,"Say ""hi"", twice",REEL,APPROVED,true,a.zip',
     );
+  });
+});
+
+describe('campaign export', () => {
+  /** A campaign whose assets have no files yet: names and the plan are what matters. */
+  const exportCampaign = async (
+    assets: Array<{ id: string; title: string; status: string }>,
+    campaignTitle = 'Spring',
+  ) => {
+    const rows = new Map(
+      assets.map((asset) => [
+        asset.id,
+        {
+          kind: 'POST',
+          brandId: 'brd_1',
+          brand: { organizationId: 'org_1' },
+          language: 'en',
+          formatProfiles: ['instagram_feed'],
+          spec: { layout: 'tip', headline: 'H' },
+          copy: {},
+          currentVersion: 1,
+          costUsd: 0,
+          aiDisclosure: {},
+          qaReport: null,
+          scheduledOn: null,
+          postedAt: null,
+          revisions: [],
+          outputs: [],
+          reviews: [],
+          ...asset,
+        },
+      ]),
+    );
+    const db = {
+      mediaAsset: {
+        findUnique: vi.fn(async ({ where }: { where: { id: string } }) => rows.get(where.id)),
+      },
+      assetReview: { findFirst: vi.fn().mockResolvedValue(null) },
+      auditLog: { create: vi.fn().mockResolvedValue({ id: 'aud_1' }) },
+    } as unknown as PrismaClient;
+    const bundle = await buildCampaignExportBundle(
+      db,
+      new MemoryMediaStorage(),
+      editorActor,
+      campaignTitle,
+      assets.map(({ id }) => id),
+    );
+    const files = listZipEntryPaths(bundle.bytes);
+    const csv = readZipEntryText(bundle.bytes, 'posting-plan.csv');
+    return {
+      ...bundle,
+      files,
+      csv,
+      listed: csv
+        .split('\n')
+        .slice(1)
+        .map((l) => l.split(',').pop()),
+    };
+  };
+
+  it('names each file in the plan as it is named in the ZIP', async () => {
+    const { files, listed } = await exportCampaign([
+      { id: 'a', title: 'First', status: 'PENDING_REVIEW' },
+      { id: 'b', title: 'Second', status: 'PENDING_REVIEW' },
+    ]);
+    expect(listed).toEqual(['01-first-DRAFT.zip', '02-second-DRAFT.zip']);
+    for (const name of listed) expect(files).toContain(`assets/${name}`);
+  });
+
+  it('leaves out what will not be posted', async () => {
+    const { files, listed } = await exportCampaign([
+      { id: 'a', title: 'Rejected', status: 'REJECTED' },
+      { id: 'b', title: 'Archived', status: 'ARCHIVED' },
+      { id: 'c', title: 'Not written', status: 'GENERATION_FAILED' },
+      { id: 'd', title: 'Not drawn', status: 'RENDER_FAILED' },
+      { id: 'e', title: 'Only an idea', status: 'PLANNED' },
+      { id: 'f', title: 'In review', status: 'PENDING_REVIEW' },
+    ]);
+    expect(listed).toEqual(['01-in-review-DRAFT.zip']);
+    expect(files).toEqual(['assets/01-in-review-DRAFT.zip', 'posting-plan.csv']);
+  });
+
+  it('keeps Arabic and accented titles readable in file names', async () => {
+    const { files, filename } = await exportCampaign(
+      [
+        { id: 'a', title: 'دليل الفرامل', status: 'PENDING_REVIEW' },
+        { id: 'b', title: 'Été : prêt ?', status: 'PENDING_REVIEW' },
+        { id: 'c', title: '!!!', status: 'PENDING_REVIEW' },
+        { id: 'd', title: 'ش'.repeat(200), status: 'PENDING_REVIEW' },
+      ],
+      'حملة الربيع',
+    );
+    expect(filename).toBe('حملة-الربيع-campaign-bundle.zip');
+    expect(files.slice(0, 3)).toEqual([
+      'assets/01-دليل-الفرامل-DRAFT.zip',
+      'assets/02-été-prêt-DRAFT.zip',
+      'assets/03-asset-DRAFT.zip',
+    ]);
+    // Most systems refuse names longer than 255 bytes.
+    expect(Buffer.byteLength(files[3] ?? '')).toBeLessThan(200);
+  });
+
+  it('marks the plan as UTF-8, or Excel garbles Arabic and accents', async () => {
+    const { csv } = await exportCampaign([{ id: 'a', title: 'Été', status: 'PENDING_REVIEW' }]);
+    expect(csv.startsWith('\uFEFFdate,channels')).toBe(true);
+  });
+});
+
+describe('contentDisposition', () => {
+  it('carries any file name in a header that only allows ASCII', () => {
+    const value = contentDisposition('دليل-DRAFT.zip');
+    expect(() => new Headers({ 'Content-Disposition': value })).not.toThrow();
+    expect(value).toContain(`filename*=UTF-8''${encodeURIComponent('دليل-DRAFT.zip')}`);
+    expect(contentDisposition('spring.zip')).toContain('filename="spring.zip"');
+    expect(contentDisposition('a"b\r\nX: y.zip')).not.toMatch(/[\r\n]|a"b/);
+    expect(contentDisposition("l'été (1).zip")).toContain("UTF-8''l%27%C3%A9t%C3%A9%20%281%29.zip");
   });
 });

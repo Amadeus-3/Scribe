@@ -4,16 +4,14 @@ import {
   CrossTenantAccessError,
   authorize,
   buildAssetExportBundle,
+  contentDisposition,
   createMediaStorageFromEnv,
   prisma,
 } from '@scribe/core';
 import { getActor } from '@/lib/session';
 import { getActiveBrandContext } from '@/lib/brand-context';
 
-export async function GET(
-  request: NextRequest,
-  context: { params: Promise<{ id: string }> },
-) {
+export async function GET(request: NextRequest, context: { params: Promise<{ id: string }> }) {
   const actor = await getActor();
   if (!actor) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -35,7 +33,7 @@ export async function GET(
       status: 200,
       headers: {
         'Content-Type': result.mimeType,
-        'Content-Disposition': `attachment; filename="${result.filename}"`,
+        'Content-Disposition': contentDisposition(result.filename),
         'X-Scribe-Export-Clean': result.isClean ? 'true' : 'false',
         'X-Content-Type-Options': 'nosniff',
         'Cache-Control': 'no-store',
