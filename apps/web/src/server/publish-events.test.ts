@@ -17,9 +17,10 @@ vi.mock('@scribe/core', async (importOriginal) => ({
   ...(await importOriginal<typeof core>()),
   prisma: {},
   releaseKeyword: vi.fn(async () => true),
+  failArticleRegeneration: vi.fn(),
 }));
 
-const { requestArticleWork } = await import('./publish-events');
+const { requestArticleWork, requestRegenerationWork } = await import('./publish-events');
 
 const keyword = { id: 'kw', term: 'savings, 2026', siteId: 's', source: null };
 const request = { organizationId: 'org', from: 'dashboard' as const, instructions: 'Be brief.' };
@@ -42,5 +43,16 @@ describe('requestArticleWork', () => {
     send.mockRejectedValueOnce(new Error('ECONNREFUSED'));
     await expect(requestArticleWork(keyword, request)).rejects.toBeInstanceOf(core.UserFacingError);
     expect(core.releaseKeyword).toHaveBeenCalledWith({}, 'kw', 'QUEUED', 'org');
+  });
+});
+
+describe('requestRegenerationWork', () => {
+  it('does not leave the article waiting when the worker cannot be reached', async () => {
+    const actor = { id: 'u', role: 'EDITOR' as const, organizationId: 'org' };
+    send.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+    await expect(requestRegenerationWork(actor, { articleId: 'a' })).rejects.toBeInstanceOf(
+      core.UserFacingError,
+    );
+    expect(core.failArticleRegeneration).toHaveBeenCalledWith({}, actor, 'a', expect.any(String));
   });
 });

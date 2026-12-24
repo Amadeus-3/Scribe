@@ -84,6 +84,7 @@ import {
   setUserStatus,
   deleteInvitation,
   OpenRouterError,
+  PAGE_TIMEOUT_MS,
   StyleGuideSuggestionError,
   ArticleDraftError,
   StrapiTaxonomyError,
@@ -98,7 +99,7 @@ import {
   claimArticleRequest,
   updateArticleDraft,
   updateArticleKeyword,
-  regenerateArticleDraft,
+  requestArticleRegeneration,
   autoAssignArticleTaxonomy,
   suggestArticleInlineImages,
   approveReviewedArticle,
@@ -134,6 +135,7 @@ import {
   emitAssetApproved,
   emitTickRequested,
   requestArticleWork,
+  requestRegenerationWork,
   requestAssetWork,
   requestCampaignWork,
 } from './publish-events';
@@ -142,6 +144,7 @@ import { forgetFailedSignIns } from '@/lib/auth-limits';
 import { requireActor } from '@/lib/session';
 import { BRAND_COOKIE_NAME, getActiveBrandContext } from '@/lib/brand-context';
 import { absoluteUrl, appHost } from '@/lib/app-url';
+import { fetchWithin } from '@/lib/fetch-within';
 import { toState, str, type FormState } from './form-state';
 
 export type { FormState };
@@ -470,16 +473,23 @@ export async function discoverKeywordsAction(
   try {
     const actor = await requireActor();
     const siteId = str(formData.get('siteId'));
-    const result = await runSiteDiscovery(prisma, actor, siteId);
+    // It asks several sources and the AI, one after the other. What was found
+    // before the time is up is kept.
+    const result = await runSiteDiscovery(prisma, actor, siteId, {
+      fetchFn: fetchWithin(PAGE_TIMEOUT_MS),
+    });
     revalidatePath(`/sites/${siteId}`);
     const sourcesNote =
       Object.entries(result.bySource)
         .map(([source, n]) => `${source.replaceAll('_', ' ')}: ${n}`)
         .join(', ') || 'no sources active';
-    const errorNote = result.errors.length > 0 ? ` (${result.errors.length} source error[s])` : '';
+    const errorNote =
+      result.errors.length > 0
+        ? ` ${result.errors.length} of the sources did not answer in time or failed, so try again later for more.`
+        : '';
     return {
       ok: true,
-      message: `Discovered ${result.candidates} candidate${result.candidates === 1 ? '' : 's'}; queued ${result.created} new (${sourcesNote})${errorNote}.`,
+      message: `Discovered ${result.candidates} candidate${result.candidates === 1 ? '' : 's'}; queued ${result.created} new (${sourcesNote}).${errorNote}`,
     };
   } catch (e) {
     if (e instanceof OpenRouterError || e instanceof ArticleDraftError) {
@@ -558,7 +568,12 @@ export async function suggestStyleGuideAction(
     const settings = await getSettingsForActor(prisma, actor);
     const model = settings.models.brief;
     const apiKey = await getOpenRouterApiKey(prisma, actor);
-    const context = await collectPublicSiteContext({ baseUrl: site.baseUrl });
+    // A slow website must leave the AI enough of the time a page request has.
+    const readingMs = 30_000;
+    const context = await collectPublicSiteContext({
+      baseUrl: site.baseUrl,
+      fetchFn: fetchWithin(readingMs),
+    });
 
     await assertWithinBudget(prisma, { organizationId: actor.organizationId });
     const suggestion = await suggestStyleGuideWithOpenRouter({
@@ -568,6 +583,7 @@ export async function suggestStyleGuideAction(
       siteUrl: site.baseUrl,
       siteText: context.combinedText,
       notes,
+      timeoutMs: PAGE_TIMEOUT_MS - readingMs,
       onUsage: (usage) =>
         recordUsage(prisma, {
           organizationId: actor.organizationId,
@@ -698,11 +714,17 @@ export async function autoAssignTaxonomyAction(
   try {
     const actor = await requireActor();
     const id = str(formData.get('id'));
-    await autoAssignArticleTaxonomy(prisma, actor, id, {
+    const article = await autoAssignArticleTaxonomy(prisma, actor, id, {
       apiKey: await getOpenRouterApiKeyForArticles(prisma, actor),
     });
     revalidatePath(`/articles/${id}`);
-    return { ok: true, message: 'Category & tags assigned by AI.' };
+    return {
+      ok: true,
+      message:
+        article.categorySlug || article.tagSlugs.length > 0
+          ? 'The AI checked the category and tags.'
+          : 'None of your categories or tags fit this article.',
+    };
   } catch (e) {
     if (e instanceof ArticleDraftError) {
       logger.warn(
@@ -749,21 +771,15 @@ export async function regenerateArticleAction(
   try {
     const actor = await requireActor();
     const id = str(formData.get('id'));
-    await regenerateArticleDraft(
-      prisma,
-      actor,
-      id,
-      { comments: optStr(formData.get('comments')) },
-      { apiKey: await getOpenRouterApiKeyForArticles(prisma, actor) },
-    );
-    revalidatePath('/articles');
-    revalidatePath(`/articles/${id}`);
-    return { ok: true, message: 'Article regenerated.' };
-  } catch (e) {
-    if (e instanceof ArticleDraftError) {
-      logger.warn({ action: 'article.regenerate', errorMessage: e.message }, 'regenerate failed');
-      return { ok: false, error: e.message };
+    const comments = optStr(formData.get('comments'));
+    if (comments && comments.length > 4000) {
+      return { ok: false, error: 'Keep the comments under 4,000 characters.' };
     }
+    await requestArticleRegeneration(prisma, actor, id);
+    await requestRegenerationWork(actor, { articleId: id, comments });
+    revalidatePath(`/articles/${id}`);
+    return { ok: true, message: 'The rewrite has started. The new text appears here by itself.' };
+  } catch (e) {
     return toState('article.regenerate', e);
   }
 }
