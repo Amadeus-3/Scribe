@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import sharp from 'sharp';
+import sharp, { type OutputInfo } from 'sharp';
 import { z } from 'zod';
 import { sanitizeSvg } from './svg-sanitizer';
 import { MediaUploadValidationError } from './upload-error';
@@ -292,7 +292,7 @@ export async function processUploadedMedia(
   ) {
     try {
       const pipeline = sharp(rawBytes).rotate();
-      let result: { data: Buffer; info: sharp.OutputInfo };
+      let result: { data: Buffer; info: OutputInfo };
       let outMime: SniffedMediaMime = sniffed;
 
       if (sniffed === 'image/jpeg') {
