@@ -327,6 +327,30 @@ export default async function ArticleDetailPage({
       )}
       {rewriting ? <AutoRefresh /> : null}
 
+      {/* Above the text: below it, nobody would notice that sending failed. */}
+      {showSendStatus || showPublishButton ? (
+        <section className="mb-6 grid gap-3 rounded-[4px] border border-border bg-panel p-[18px]">
+          <h2 className="text-[15px] font-bold text-fg">Publishing</h2>
+          {showSendStatus ? (
+            <SendStatus
+              key={`${sendStatus.phase}:${sendStatus.reason ?? ''}`}
+              initial={sendStatus}
+              onArticlePage
+            />
+          ) : null}
+          {showPublishButton ? (
+            <ActionForm
+              action={publishArticleAction}
+              submitLabel={publishLabel}
+              pendingLabel="Publishing…"
+              submitVariant="primary"
+            >
+              <input type="hidden" name="id" value={article.id} />
+            </ActionForm>
+          ) : null}
+        </section>
+      ) : null}
+
       <div className="flex flex-wrap items-start gap-6">
         <ArticleReviewEditor
           key={`${article.id}:${article.regenAttempts}`}
@@ -373,30 +397,6 @@ export default async function ArticleDetailPage({
               <p className="text-xs leading-5 text-muted">
                 You can still approve. Open flags are listed in the confirmation and the audit log.
               </p>
-            </section>
-          ) : null}
-
-          {/* Progress, failure and recovery once the article is signed */}
-          {showSendStatus || showPublishButton ? (
-            <section className="grid gap-3 rounded-[4px] border border-border bg-panel p-[18px]">
-              <h2 className="text-[15px] font-bold text-fg">Publishing</h2>
-              {showSendStatus ? (
-                <SendStatus
-                  key={`${sendStatus.phase}:${sendStatus.reason ?? ''}`}
-                  initial={sendStatus}
-                  onArticlePage
-                />
-              ) : null}
-              {showPublishButton ? (
-                <ActionForm
-                  action={publishArticleAction}
-                  submitLabel={publishLabel}
-                  pendingLabel="Publishing…"
-                  submitVariant="primary"
-                >
-                  <input type="hidden" name="id" value={article.id} />
-                </ActionForm>
-              ) : null}
             </section>
           ) : null}
 
