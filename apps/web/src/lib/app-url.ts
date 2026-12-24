@@ -10,11 +10,22 @@ export function appHost(): string {
 }
 
 /**
- * Only same-origin relative paths may be used as a post-login destination;
- * anything else (absolute URLs, protocol-relative `//evil`) falls back to `/`.
+ * Reduce a post-login destination to a path on this instance. The auth
+ * middleware sends the full URL of the page that was asked for, so a
+ * same-origin absolute URL is accepted; anything else falls back to `/`.
+ * Parsing first means disguised forms (`/\evil`, `/<tab>/evil`) are judged the
+ * way a browser would read them.
  */
 export function safeRedirectPath(candidate: unknown): string {
   if (typeof candidate !== 'string') return '/';
-  if (!candidate.startsWith('/') || candidate.startsWith('//')) return '/';
-  return candidate;
+  const { origin } = new URL(getEnv().APP_BASE_URL);
+  let url: URL;
+  try {
+    url = new URL(candidate, origin);
+  } catch {
+    return '/';
+  }
+  // A path starting with `//` would be read as another host once it stands alone.
+  if (url.origin !== origin || url.pathname.startsWith('//')) return '/';
+  return `${url.pathname}${url.search}${url.hash}`;
 }
