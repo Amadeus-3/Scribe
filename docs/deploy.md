@@ -21,7 +21,7 @@ The VPS never builds anything. CI builds the image on GitHub, the VPS pulls it.
 
 ## Requirements
 
-- Ubuntu 22.04 or 24.04, **2 GB RAM minimum** (4 GB comfortable), 20 GB disk.
+- Ubuntu 22.04 or 24.04, **4 GB RAM minimum** (8 GB comfortable), 40 GB disk.
 - A domain (or subdomain) you control, e.g. `scribe.example.com`.
 - Optional: an SMTP provider (Resend, Postmark, Mailgun, SES, your mail host)
   so invitations, password resets and the review digest can be emailed. Set it
