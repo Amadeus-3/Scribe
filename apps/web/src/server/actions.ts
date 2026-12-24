@@ -2286,7 +2286,8 @@ export async function repurposeArticleAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
+    // The article page opens any brand's article, so its button must work there too.
+    const scope = scopeFor(actor);
     const { campaign, createdAssetIds } = await repurposeArticleIntoCampaign(
       prisma,
       actor,
