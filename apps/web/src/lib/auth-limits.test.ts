@@ -21,6 +21,22 @@ describe('clientIp', () => {
     expect(clientIp(new Headers({ 'x-forwarded-for': '1.2.3.4' }))).toBe('unknown');
   });
 
+  it('looks behind Cloudflare, or every visitor would share one count', () => {
+    const visitor = { 'cf-connecting-ip': '198.51.100.9' };
+    expect(clientIp(from('188.114.97.5', visitor))).toBe('198.51.100.9');
+    expect(clientIp(from('2a06:98c1:3121::2', visitor))).toBe('198.51.100.9');
+    expect(clientIp(from('172.70.1.1', { 'cf-connecting-ip': '2001:db8:1:2::9' }))).toBe(
+      '2001:db8:1:2',
+    );
+    // Cloudflare always sends the header; without it, its own address is all we know.
+    expect(clientIp(from('188.114.97.5'))).toBe('188.114.97.5');
+  });
+
+  it('ignores a Cloudflare header from anyone who is not Cloudflare', () => {
+    expect(clientIp(from('203.0.113.7', { 'cf-connecting-ip': '1.2.3.4' }))).toBe('203.0.113.7');
+    expect(clientIp(from('nonsense', { 'cf-connecting-ip': '1.2.3.4' }))).toBe('nonsense');
+  });
+
   it('counts an IPv6 visitor by network, because one customer owns the whole /64', () => {
     expect(clientIp(from('2001:db8:1:2:aaaa:bbbb:cccc:dddd'))).toBe('2001:db8:1:2');
     expect(clientIp(from('2001:db8:1:2::9'))).toBe('2001:db8:1:2');

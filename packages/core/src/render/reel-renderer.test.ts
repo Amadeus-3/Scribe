@@ -68,9 +68,9 @@ describe('render/reel-renderer', () => {
 
   it('delivers 48 kHz sound, with and without music', () => {
     // loudnorm raises the rate to 192 kHz, and social networks expect 48 kHz.
-    expect(filterOf({})).toMatch(/loudnorm=[^\[]*,aresample=48000\[aout\]/);
+    expect(filterOf({})).toMatch(/loudnorm=[^[]*,aresample=48000\[aout\]/);
     expect(filterOf({ musicTrackPath: '/tmp/m.mp3' })).toMatch(
-      /loudnorm=[^\[]*,aresample=48000\[aout\]/,
+      /loudnorm=[^[]*,aresample=48000\[aout\]/,
     );
   });
 

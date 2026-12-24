@@ -10,8 +10,11 @@ import {
   type MediaFetch,
 } from './openrouter-http';
 
-/** Below the proxy's 180 s, so a slow model gives a message and not a gateway error. */
-const IMAGE_TIMEOUT_MS = 170_000;
+/**
+ * Article images are made while the person waits, and Cloudflare drops a page
+ * request after 125 s. Stopping before that gives a message, not its error page.
+ */
+const IMAGE_TIMEOUT_MS = 110_000;
 
 /** Ratios every major model takes. Models clamp to the nearest one they support. */
 const ASPECT_RATIOS = new Set([
