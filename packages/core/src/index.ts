@@ -43,6 +43,7 @@ export * from './pipeline/inngest-server';
 
 // Notifications
 export * from './notify/review-digest';
+export * from './notify/failure-alert';
 export * from './notify/mailer';
 export * from './notify/email-config';
 export * from './notify/test-email';

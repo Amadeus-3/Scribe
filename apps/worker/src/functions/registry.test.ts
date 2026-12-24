@@ -9,6 +9,7 @@ import { CAMPAIGN_BRIEF_CONFIG } from './campaign-brief';
 import { ASSET_GENERATE_CONFIG } from './asset-generate';
 import { ASSET_QA_CONFIG } from './asset-qa';
 import { ASSET_EXPORT_CONFIG } from './asset-export';
+import { FAILURE_ALERT_CONFIG } from './failure-alert';
 
 /**
  * Wiring tests, not logic tests. The logic lives in pure functions in
@@ -21,7 +22,11 @@ import { ASSET_EXPORT_CONFIG } from './asset-export';
  */
 
 /** The event names the client registers schemas for. */
-const REGISTERED_EVENTS = new Set<string>(Object.values(PIPELINE_EVENTS));
+const REGISTERED_EVENTS = new Set<string>([
+  ...Object.values(PIPELINE_EVENTS),
+  // Sent by Inngest itself.
+  'inngest/function.failed',
+]);
 
 interface TriggerLike {
   event?: string;
@@ -50,6 +55,7 @@ describe('function registry', () => {
         ASSET_GENERATE_CONFIG.id,
         ASSET_QA_CONFIG.id,
         ASSET_EXPORT_CONFIG.id,
+        FAILURE_ALERT_CONFIG.id,
       ]),
     );
   });

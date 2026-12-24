@@ -9,6 +9,7 @@ import { campaignBriefFn } from './campaign-brief';
 import { assetGenerateFn } from './asset-generate';
 import { assetQaFn } from './asset-qa';
 import { assetExportFn } from './asset-export';
+import { failureAlert } from './failure-alert';
 
 type ScribeFunction = ReturnType<typeof inngest.createFunction>;
 
@@ -36,4 +37,5 @@ export const functions: ScribeFunction[] = [
   assetGenerateFn,
   assetQaFn,
   assetExportFn,
+  failureAlert,
 ];

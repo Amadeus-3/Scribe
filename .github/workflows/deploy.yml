@@ -4,7 +4,8 @@ name: Deploy
 #
 #   push to main ──▶ CI (lint/typecheck/test/build) ──▶ this workflow
 #                                                        ├─ build image → GHCR
-#                                                        └─ ssh VPS: pull + up -d
+#                                                        └─ ssh VPS: pull, back up, migrate,
+#                                                           up -d, health check
 #
 # Chaining on `workflow_run` (not `push`) means a red CI never ships. The image
 # is built here, not on the VPS, so a small box never runs `next build`.
@@ -46,7 +47,11 @@ jobs:
   preflight:
     name: Should deploy?
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    # `event == 'push'`: a pull request from a fork whose branch is called `main`
+    # also matches the branch filter above, and must never ship.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     outputs:
       deploy: ${{ steps.check.outputs.deploy }}
     steps:
@@ -147,20 +152,52 @@ jobs:
             mv -f .incoming/deploy/Caddyfile Caddyfile
             rm -rf .incoming
 
-            # Pin this release in .env so a later manual `docker compose up -d`
-            # restarts the same image instead of drifting to :latest.
+            # IMAGE and IMAGE_TAG come from this job's environment, which wins over
+            # .env. The old release keeps serving until the migration has worked.
+            echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+            docker compose pull --quiet web renderer inngest
+            docker logout ghcr.io
+
+            echo "--- backup ---"
+            docker compose up -d --wait postgres
+            mkdir -p backups
+            dump="backups/before-$IMAGE_TAG.sql.gz"
+            (umask 077 && docker compose exec -T postgres pg_dump -U scribe scribe | gzip > "$dump.partial")
+            mv -f "$dump.partial" "$dump"
+            ls -t backups/before-*.sql.gz | tail -n +6 | xargs -r rm -f
+            ls -lh "$dump"
+
+            echo "--- migrate ---"
+            docker compose run --rm -T migrate | tail -n 5
+
+            docker compose up -d --remove-orphans
+
+            echo "--- health ---"
+            for service in web worker renderer; do
+              for _ in $(seq 1 60); do
+                health="$(docker inspect -f '{{.State.Health.Status}}' "scribe-$service" 2>/dev/null || echo missing)"
+                [ "$health" = healthy ] && break
+                sleep 3
+              done
+              echo "$service: $health"
+              if [ "$health" != healthy ]; then
+                docker compose logs --tail=40 "$service"
+                echo "$service did not start. .env still names the previous release: run 'docker compose up -d' in $STACK_DIR to go back to it."
+                exit 1
+              fi
+            done
+
+            # Pin this release in .env, now that it works, so a later manual
+            # `docker compose up -d` restarts it instead of drifting to :latest.
             sed -i '/^IMAGE=/d;/^IMAGE_TAG=/d' .env
             printf 'IMAGE=%s\nIMAGE_TAG=%s\n' "$IMAGE" "$IMAGE_TAG" >> .env
 
-            echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
-            docker compose pull --quiet web renderer
-            # migrate runs first (depends_on: service_completed_successfully),
-            # then web/worker/inngest/caddy are recreated on the new image.
-            docker compose up -d --remove-orphans
-            docker logout ghcr.io
+            # Each release is several GB. Keep the newest three to roll back to;
+            # Docker refuses to remove one that is running.
+            for repo in "$IMAGE" "$IMAGE-renderer"; do
+              docker image ls "$repo" --format '{{.Repository}}:{{.Tag}}' | grep ':sha-' | grep -v ":$IMAGE_TAG$" | tail -n +3 | xargs -r docker image rm || true
+            done
             docker image prune -f >/dev/null
 
             echo "--- services ---"
             docker compose ps
-            echo "--- migrate ---"
-            docker compose logs --no-log-prefix migrate | tail -n 5
