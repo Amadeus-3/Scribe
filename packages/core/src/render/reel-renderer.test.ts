@@ -66,6 +66,14 @@ describe('render/reel-renderer', () => {
     expect(filter).toContain('[voice][ducked]amix=inputs=2');
   });
 
+  it('delivers 48 kHz sound, with and without music', () => {
+    // loudnorm raises the rate to 192 kHz, and social networks expect 48 kHz.
+    expect(filterOf({})).toMatch(/loudnorm=[^[]*,aresample=48000\[aout\]/);
+    expect(filterOf({ musicTrackPath: '/tmp/m.mp3' })).toMatch(
+      /loudnorm=[^[]*,aresample=48000\[aout\]/,
+    );
+  });
+
   it('plays each clip behind the frames of its own scene', () => {
     const args = {
       clips: [{ path: '/tmp/c0.mp4', startMs: 3000, durationMs: 4000 }],

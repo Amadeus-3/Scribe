@@ -1,5 +1,6 @@
 import { exchangeOAuthAuthorizationCode, McpAuthError, prisma } from '@scribe/core';
-import { mcpCorsHeaders } from '@/lib/oauth-metadata';
+import { authLimiter, tokenExchangeRules } from '@/lib/auth-limits';
+import { mcpCorsHeaders, tooManyOAuthRequests } from '@/lib/oauth-metadata';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,9 +24,14 @@ export async function OPTIONS(): Promise<Response> {
 }
 
 export async function POST(request: Request): Promise<Response> {
+  const rules = tokenExchangeRules(request.headers);
+  const waitMs = authLimiter.take(rules);
+  if (waitMs > 0) return tooManyOAuthRequests(waitMs);
+
   try {
     const body = await parseTokenRequestBody(request);
     const tokenResponse = await exchangeOAuthAuthorizationCode(prisma, body);
+    authLimiter.refund(rules);
     return Response.json(tokenResponse, {
       status: 200,
       headers: {

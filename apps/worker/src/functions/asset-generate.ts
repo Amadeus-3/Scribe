@@ -11,6 +11,7 @@ import {
   generateReelMusic,
   getAsset,
   getOpenRouterApiKey,
+  isTemporaryMediaError,
   logger,
   markAssetFailed,
   prisma,
@@ -19,6 +20,7 @@ import {
   synthesizeReelVoiceover,
   transitionAsset,
   type ReelClipJob,
+  type ReelClipResult,
   type ReelSpec,
 } from '@scribe/core';
 import { inngest } from '../inngest/client';
@@ -27,18 +29,34 @@ import { eventTenant, eventTenantForFailure, tenantScope } from './tenant';
 export const ASSET_GENERATE_CONFIG = {
   id: 'asset-generate',
   retries: 2 as const,
-  concurrency: [{ key: 'event.data.brandId', limit: 2 }] as [{ key: string; limit: number }],
+  concurrency: [
+    { key: 'event.data.brandId', limit: 2 },
+    // A second click while a reel is being made would buy its voice and music
+    // twice. One at a time, the second run finds the first one's files.
+    { key: 'event.data.assetId', limit: 1 },
+  ] as [{ key: string; limit: number }, { key: string; limit: number }],
 };
+
+const LAST_ATTEMPT = ASSET_GENERATE_CONFIG.retries;
 
 /** Clips usually take one to five minutes. After ten, the reel goes out without them. */
 const CLIP_CHECK_INTERVAL = '30s';
 const MAX_CLIP_CHECKS = 20;
 
-/** Music and moving pictures are extras: a reel is worth more than either. */
-async function optionalExtra<T>(what: string, fallback: T, run: () => Promise<T>): Promise<T> {
+/**
+ * Music and moving pictures are extras: a reel is worth more than either.
+ * `canRetry` is only for calls that are never billed twice.
+ */
+export async function optionalExtra<T>(
+  what: string,
+  fallback: T,
+  run: () => Promise<T>,
+  { canRetry = false }: { canRetry?: boolean } = {},
+): Promise<T> {
   try {
     return await run();
   } catch (e) {
+    if (canRetry && isTemporaryMediaError(e)) throw e;
     logger.warn(
       { what, error: e instanceof Error ? e.message : 'unknown' },
       'reel extra failed; continuing without it',
@@ -87,7 +105,7 @@ export const assetGenerateFn = inngest.createFunction(
     },
   },
   { event: PIPELINE_EVENTS.assetGenerateRequested },
-  async ({ event, step }) => {
+  async ({ event, step, attempt }) => {
     const payload = AssetGenerateRequestedDataSchema.parse(event.data);
     const tenant = await step.run('resolve-tenant', async () => {
       const found = await eventTenant(
@@ -179,18 +197,24 @@ export const assetGenerateFn = inngest.createFunction(
       );
 
       const jobs: ReelClipJob[] = await step.run('start-clips', () =>
-        optionalExtra('clips', [], () =>
-          withKey(
-            (apiKey) =>
-              startReelClips(
-                prisma,
-                createMediaStorageFromEnv(),
-                actor,
-                { assetId, sceneDurationsMs: voiceover.map(({ durationMs }) => durationMs) },
-                { apiKey, scope },
-              ),
-            [],
-          ),
+        optionalExtra(
+          'clips',
+          [],
+          () =>
+            withKey(
+              (apiKey) =>
+                startReelClips(
+                  prisma,
+                  createMediaStorageFromEnv(),
+                  actor,
+                  { assetId, sceneDurationsMs: voiceover.map(({ durationMs }) => durationMs) },
+                  { apiKey, scope },
+                ),
+              [],
+            ),
+          // Safe to repeat: the same clip is asked for under the same key, so a
+          // job that did start is found again instead of being lost or billed twice.
+          { canRetry: attempt < LAST_ATTEMPT },
         ),
       );
       clips = jobs.flatMap(({ sceneIndex, mediaFileId }) =>
@@ -200,12 +224,15 @@ export const assetGenerateFn = inngest.createFunction(
       for (let check = 1; waiting.length > 0 && check <= MAX_CLIP_CHECKS; check += 1) {
         await step.sleep(`wait-for-clips-${check}`, CLIP_CHECK_INTERVAL);
         const round = waiting;
-        const results = await step.run(`check-clips-${check}`, () =>
-          Promise.all(
-            round.map((job) =>
+        const results = await step.run(`check-clips-${check}`, async () => {
+          const found: ReelClipResult[] = [];
+          // One after the other: two scenes can share one clip, and the second
+          // must see the file the first one stored.
+          for (const job of round) {
+            found.push(
               // A hiccup while asking is not a failed clip: ask again next round.
-              optionalExtra('clip check', { state: 'running' as const }, () =>
-                withKey(
+              await optionalExtra<ReelClipResult>('clip check', { state: 'running' }, () =>
+                withKey<ReelClipResult>(
                   (apiKey) =>
                     collectReelClip(
                       prisma,
@@ -214,12 +241,13 @@ export const assetGenerateFn = inngest.createFunction(
                       { assetId, job },
                       { apiKey, scope },
                     ),
-                  { state: 'failed' as const, reason: 'No OpenRouter API key.' },
+                  { state: 'failed', reason: 'No OpenRouter API key.' },
                 ),
               ),
-            ),
-          ),
-        );
+            );
+          }
+          return found;
+        });
         waiting = round.filter((job, i) => {
           const result = results[i];
           if (result?.state === 'ready') {
@@ -231,7 +259,8 @@ export const assetGenerateFn = inngest.createFunction(
       if (waiting.length > 0) {
         const abandoned = waiting;
         await step.run('give-up-on-clips', async () => {
-          for (const job of abandoned) {
+          const billed = new Map(abandoned.map((job) => [job.cacheTag, job]));
+          for (const job of billed.values()) {
             await recordReelClipCost(prisma, actor, { assetId, job }, job.estimatedUsd, scope);
           }
         });

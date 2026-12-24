@@ -1,7 +1,9 @@
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
+import { buildArticleUrl } from '../domain/internal-links';
 import { renderBasicMarkdownToHtml } from '../domain/markdown';
 import type { StrapiCredentials } from '../domain/site';
+import { StrapiRequestError, requestStrapi, strapiFetch } from './strapi-http';
 
 interface HttpResponseLike {
   ok: boolean;
@@ -17,8 +19,15 @@ type FetchLike = (
     method?: string;
     headers?: Record<string, string>;
     body?: string | FormData;
+    redirect?: 'follow' | 'manual' | 'error';
+    signal?: AbortSignal;
   },
 ) => Promise<HttpResponseLike>;
+
+/** Strapi resizes pictures before it answers, so an upload may take a while. */
+const UPLOAD_TIMEOUT_MS = 60_000;
+const SAVE_TIMEOUT_MS = 30_000;
+const LOOKUP_TIMEOUT_MS = 10_000;
 
 export interface StrapiInlineImageInput {
   mimeType: string;
@@ -56,14 +65,19 @@ export interface StrapiArticleInput {
 export interface StrapiPublishResult {
   cmsPostId: string;
   documentId: string | null;
+  /** The public address, or null when it was sent as a draft nobody can open. */
   url: string | null;
   raw: unknown;
 }
 
 export class StrapiPublishError extends Error {
-  constructor(message: string) {
+  /** True when trying again cannot help until somebody changes something. */
+  readonly permanent: boolean;
+
+  constructor(message: string, options: { permanent?: boolean } = {}) {
     super(message);
     this.name = 'StrapiPublishError';
+    this.permanent = options.permanent ?? false;
   }
 }
 
@@ -73,11 +87,16 @@ const StrapiCreateResponseSchema = z
       .object({
         id: z.union([z.string(), z.number()]).optional(),
         documentId: z.string().optional(),
-        slug: z.string().optional().nullable(),
       })
       .passthrough(),
   })
   .passthrough();
+
+const StrapiEntriesSchema = z.object({
+  data: z.array(
+    z.object({ documentId: z.string(), createdAt: z.string().optional() }).passthrough(),
+  ),
+});
 
 const StrapiUploadResponseSchema = z
   .array(
@@ -114,7 +133,11 @@ function contentForFormat(
       }));
   }
 
-  return article.contentHtml ?? article.contentMarkdown ?? '';
+  // The stored HTML can predate the current parser; the Markdown is what the
+  // reviewer saw rendered.
+  return article.contentMarkdown
+    ? renderBasicMarkdownToHtml(article.contentMarkdown)
+    : (article.contentHtml ?? '');
 }
 
 export function buildStrapiArticlePayload(
@@ -169,10 +192,6 @@ export function buildStrapiArticlePayload(
     };
   }
 
-  if (credentials.locale) {
-    data.locale = credentials.locale;
-  }
-
   return { data };
 }
 
@@ -213,8 +232,9 @@ export function embedInlineImagesIntoMarkdown(
 ): string {
   if (images.length === 0) return markdown;
 
+  // Brackets in a description would end it early, and a line break the paragraph.
   const imageMarkdown = (img: { alt?: string | null; url: string }): string =>
-    `![${img.alt ?? ''}](${img.url})`;
+    `![${(img.alt ?? '').replace(/[\\[\]]/g, '\\$&').replace(/\s+/g, ' ')}](${img.url})`;
 
   let lines = markdown.split(/\r?\n/);
   let remaining = [...images];
@@ -311,15 +331,19 @@ export function embedInlineImagesIntoMarkdown(
   return lines.join('\n');
 }
 
-export function buildStrapiCreateUrl(baseUrl: string, credentials: StrapiCredentials): string {
-  const url = new URL(
-    joinUrl(credentials.apiBaseUrl ?? baseUrl, `/api/${credentials.collectionApiId}`),
-  );
+/** `status` and `locale` are query parameters in Strapi 5; in the body they are refused or ignored. */
+function buildEntryUrl(baseUrl: string, credentials: StrapiCredentials, path: string): string {
+  const url = new URL(joinUrl(credentials.apiBaseUrl ?? baseUrl, `/api/${path}`));
   url.searchParams.set(
     'status',
     credentials.publicationStatus === 'PUBLISHED' ? 'published' : 'draft',
   );
+  if (credentials.locale) url.searchParams.set('locale', credentials.locale);
   return url.toString();
+}
+
+export function buildStrapiCreateUrl(baseUrl: string, credentials: StrapiCredentials): string {
+  return buildEntryUrl(baseUrl, credentials, credentials.collectionApiId);
 }
 
 export function buildStrapiUpdateUrl(
@@ -327,14 +351,7 @@ export function buildStrapiUpdateUrl(
   credentials: StrapiCredentials,
   documentId: string,
 ): string {
-  const url = new URL(
-    joinUrl(credentials.apiBaseUrl ?? baseUrl, `/api/${credentials.collectionApiId}/${documentId}`),
-  );
-  url.searchParams.set(
-    'status',
-    credentials.publicationStatus === 'PUBLISHED' ? 'published' : 'draft',
-  );
-  return url.toString();
+  return buildEntryUrl(baseUrl, credentials, `${credentials.collectionApiId}/${documentId}`);
 }
 
 export function buildStrapiUploadUrl(baseUrl: string, credentials: StrapiCredentials): string {
@@ -374,47 +391,170 @@ async function uploadImageToStrapi({
   }
   formData.append('fileInfo', JSON.stringify(fileInfo));
 
-  const response = await fetchFn(buildStrapiUploadUrl(baseUrl, credentials), {
-    method: 'POST',
-    headers: {
-      Authorization: `bearer ${credentials.apiToken}`,
-      Accept: 'application/json',
-    },
-    body: formData,
+  const raw = await requestStrapi({
+    action: 'Strapi image upload',
+    apiToken: credentials.apiToken,
+    timeoutMs: UPLOAD_TIMEOUT_MS,
+    send: (init) =>
+      fetchFn(buildStrapiUploadUrl(baseUrl, credentials), {
+        method: 'POST',
+        ...init,
+        body: formData,
+      }),
   });
-
-  if (!response.ok) {
-    const body = await response.text();
-    throw new StrapiPublishError(
-      `Strapi image upload failed (${response.status} ${response.statusText}): ${body.slice(
-        0,
-        240,
-      )}`,
-    );
-  }
-
-  const parsed = StrapiUploadResponseSchema.parse(await response.json());
-  const uploaded = parsed[0];
+  const uploaded = StrapiUploadResponseSchema.parse(raw)[0];
   if (!uploaded) {
     throw new StrapiPublishError('Strapi upload response did not include a media id.');
   }
-  return { id: uploaded.id, url: uploaded.url ?? null };
+  return {
+    id: uploaded.id,
+    url: uploaded.url ? absoluteMediaUrl(credentials.apiBaseUrl ?? baseUrl, uploaded.url) : null,
+  };
 }
 
-export async function publishToStrapi({
+/**
+ * Strapi's own storage answers with `/uploads/...`, which only works on the
+ * Strapi address. The site is often on another one.
+ */
+function absoluteMediaUrl(strapiUrl: string, url: string): string {
+  const absolute = /^(?:https?:)?\/\//i.test(url)
+    ? new URL(url, strapiUrl)
+    : new URL(joinUrl(strapiUrl, url));
+  return absolute.toString().replace(/\(/g, '%28').replace(/\)/g, '%29');
+}
+
+/** An attempt never lasts longer than this; the recovery job uses the same limit. */
+export const PUBLISH_ATTEMPT_LIMIT_MS = 15 * 60_000;
+const CLOCK_SKEW_MS = 60_000;
+
+/**
+ * The post an earlier attempt of ours created when its answer got lost, or null
+ * when the address is free.
+ *
+ * It counts as ours only if it is the single post at this address, has this
+ * title, and appeared while one of our attempts was running. Anything else may
+ * be somebody's work, so this refuses rather than guess.
+ */
+async function findOwnEntry({
   baseUrl,
   credentials,
   article,
-  existingDocumentId,
-  fetchFn = fetch,
+  slug,
+  earlierAttempts,
+  fetchFn,
 }: {
   baseUrl: string;
   credentials: StrapiCredentials;
   article: StrapiArticleInput;
+  slug: string;
+  earlierAttempts: Date[];
+  fetchFn: FetchLike;
+}): Promise<string | null> {
+  const { title: titleField, slug: slugField } = credentials.fieldMap;
+  const url = new URL(
+    joinUrl(credentials.apiBaseUrl ?? baseUrl, `/api/${credentials.collectionApiId}`),
+  );
+  url.searchParams.set(`filters[${slugField}][$eq]`, slug);
+  // Every post has a draft version, published or not, so this finds them all.
+  url.searchParams.set('status', 'draft');
+  url.searchParams.set('fields[0]', titleField);
+  url.searchParams.set('fields[1]', 'createdAt');
+  url.searchParams.set('pagination[pageSize]', '2');
+  if (credentials.locale) url.searchParams.set('locale', credentials.locale);
+
+  let entries: z.infer<typeof StrapiEntriesSchema>['data'];
+  try {
+    const raw = await requestStrapi({
+      action: 'Strapi address check',
+      apiToken: credentials.apiToken,
+      timeoutMs: LOOKUP_TIMEOUT_MS,
+      send: (init) => fetchFn(url.toString(), init),
+    });
+    entries = StrapiEntriesSchema.parse(raw).data;
+  } catch (e) {
+    if (e instanceof StrapiRequestError && !e.permanent) throw e;
+    // The token may not read posts. That only matters when an earlier attempt
+    // could have created one; otherwise creating is as safe as it ever was.
+    if (earlierAttempts.length === 0) return null;
+    throw new StrapiPublishError(
+      `An earlier attempt may already have created this post, and Scribe could not check. ${
+        e instanceof StrapiRequestError ? e.message : 'Strapi sent an unexpected answer.'
+      } Allow the API token to read (find) posts, then send it again.`,
+      { permanent: true },
+    );
+  }
+
+  const [entry] = entries;
+  if (!entry) return null;
+  const createdAt = Date.parse(entry.createdAt ?? '');
+  const createdByUs = earlierAttempts.some((startedAt) => {
+    const elapsed = createdAt - startedAt.getTime();
+    return elapsed >= -CLOCK_SKEW_MS && elapsed <= PUBLISH_ATTEMPT_LIMIT_MS;
+  });
+  if (entries.length === 1 && entry[titleField] === article.title && createdByUs) {
+    return entry.documentId;
+  }
+  throw new StrapiPublishError(
+    `Strapi already has a post with the address "${slug}", and Scribe will not overwrite it. Give this article another slug, or remove the other post in Strapi.`,
+    { permanent: true },
+  );
+}
+
+interface PublishToStrapiInput {
+  baseUrl: string;
+  /** Where posts live on the public site, e.g. `/blog`. */
+  articlePathPrefix?: string | null;
+  credentials: StrapiCredentials;
+  article: StrapiArticleInput;
   /** When set, updates that existing Strapi entry in place instead of creating a new one. */
   existingDocumentId?: string | null;
+  /** When earlier attempts to send this article started; one may have created the post. */
+  earlierAttempts?: Date[];
   fetchFn?: FetchLike;
-}): Promise<StrapiPublishResult> {
+}
+
+export async function publishToStrapi(input: PublishToStrapiInput): Promise<StrapiPublishResult> {
+  try {
+    return await sendToStrapi(input);
+  } catch (e) {
+    if (e instanceof StrapiRequestError) {
+      throw new StrapiPublishError(e.message, { permanent: e.permanent });
+    }
+    if (e instanceof z.ZodError) {
+      throw new StrapiPublishError(
+        "Strapi sent an answer Scribe does not understand. Check the Strapi API URL and the collection API ID in the site's setup.",
+      );
+    }
+    throw e;
+  }
+}
+
+async function sendToStrapi({
+  baseUrl,
+  articlePathPrefix,
+  credentials,
+  article,
+  existingDocumentId,
+  earlierAttempts = [],
+  fetchFn = strapiFetch,
+}: PublishToStrapiInput): Promise<StrapiPublishResult> {
+  // Update the existing entry in place when this article was published before;
+  // otherwise create a new one. This keeps the enhance → republish loop clean
+  // (no duplicate CMS entries). Settled before any upload, so an address that is
+  // taken does not leave pictures behind in the media library.
+  const targetDocumentId =
+    existingDocumentId ??
+    (article.slug
+      ? await findOwnEntry({
+          baseUrl,
+          credentials,
+          article,
+          slug: article.slug,
+          earlierAttempts,
+          fetchFn,
+        })
+      : null);
+
   const uploadedImageId =
     article.image && credentials.fieldMap.image
       ? (await uploadImageToStrapi({ baseUrl, credentials, image: article.image, fetchFn })).id
@@ -423,7 +563,6 @@ export async function publishToStrapi({
   // Upload each in-body image to media, then embed it into the Markdown content
   // at its placement so it renders inline in the published article.
   let contentMarkdown = article.contentMarkdown ?? null;
-  let contentHtml = article.contentHtml ?? null;
   const inlineImages = article.inlineImages ?? [];
   if (inlineImages.length > 0) {
     const embedded: Array<{ placement?: string | null; alt?: string | null; url: string }> = [];
@@ -439,61 +578,52 @@ export async function publishToStrapi({
         },
         fetchFn,
       });
-      if (uploaded.url) {
-        embedded.push({ placement: image.placement, alt: image.alt, url: uploaded.url });
+      if (!uploaded.url) {
+        throw new StrapiPublishError('Strapi stored an in-body image without giving its address.');
       }
+      embedded.push({ placement: image.placement, alt: image.alt, url: uploaded.url });
     }
-    if (embedded.length > 0) {
-      contentMarkdown = embedInlineImagesIntoMarkdown(contentMarkdown ?? '', embedded);
-      if (credentials.contentFormat === 'HTML') {
-        contentHtml = renderBasicMarkdownToHtml(contentMarkdown);
-      }
-    }
+    contentMarkdown = embedInlineImagesIntoMarkdown(contentMarkdown ?? '', embedded);
   }
 
-  // Update the existing entry in place when this article was published before;
-  // otherwise create a new one. This keeps the enhance → republish loop clean
-  // (no duplicate CMS entries).
-  const isUpdate = Boolean(existingDocumentId);
-  const targetUrl = isUpdate
-    ? buildStrapiUpdateUrl(baseUrl, credentials, existingDocumentId as string)
-    : buildStrapiCreateUrl(baseUrl, credentials);
-
-  const response = await fetchFn(targetUrl, {
-    method: isUpdate ? 'PUT' : 'POST',
-    headers: {
-      Authorization: `bearer ${credentials.apiToken}`,
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify(
-      buildStrapiArticlePayload(
-        credentials,
-        { ...article, contentMarkdown, contentHtml },
-        uploadedImageId,
+  const raw = await requestStrapi({
+    action: targetDocumentId ? 'Strapi update' : 'Strapi publish',
+    apiToken: credentials.apiToken,
+    timeoutMs: SAVE_TIMEOUT_MS,
+    send: ({ headers, ...init }) =>
+      fetchFn(
+        targetDocumentId
+          ? buildStrapiUpdateUrl(baseUrl, credentials, targetDocumentId)
+          : buildStrapiCreateUrl(baseUrl, credentials),
+        {
+          method: targetDocumentId ? 'PUT' : 'POST',
+          ...init,
+          headers: { ...headers, 'Content-Type': 'application/json' },
+          body: JSON.stringify(
+            buildStrapiArticlePayload(
+              credentials,
+              { ...article, contentMarkdown },
+              uploadedImageId,
+            ),
+          ),
+        },
       ),
-    ),
   });
-
-  if (!response.ok) {
-    const body = await response.text();
-    throw new StrapiPublishError(
-      `Strapi ${isUpdate ? 'update' : 'publish'} failed (${response.status} ${response.statusText}): ${body.slice(0, 240)}`,
-    );
-  }
-
-  const raw = await response.json();
-  const parsed = StrapiCreateResponseSchema.parse(raw);
-  const id = parsed.data.documentId ?? parsed.data.id ?? existingDocumentId;
+  const { data } = StrapiCreateResponseSchema.parse(raw);
+  const id = data.documentId ?? data.id ?? targetDocumentId;
   if (id === undefined || id === null) {
     throw new StrapiPublishError('Strapi response did not include an id or documentId.');
   }
 
-  const slug = parsed.data.slug ?? article.slug;
+  const savedSlug = data[credentials.fieldMap.slug];
+  const slug = typeof savedSlug === 'string' && savedSlug ? savedSlug : article.slug;
   return {
     cmsPostId: String(id),
-    documentId: parsed.data.documentId ?? existingDocumentId ?? null,
-    url: slug ? joinUrl(baseUrl, slug) : null,
+    documentId: data.documentId ?? targetDocumentId ?? null,
+    url:
+      slug && credentials.publicationStatus === 'PUBLISHED'
+        ? buildArticleUrl(baseUrl, articlePathPrefix, slug)
+        : null,
     raw,
   };
 }

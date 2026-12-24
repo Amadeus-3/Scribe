@@ -116,7 +116,10 @@ describe('decidePacing', () => {
   });
 
   it('never grants more than one slot even with a large target and empty queue state', () => {
-    const decision = decidePacing(config({ articlesPerWeek: 100 }), inputs({ queuedKeywords: 500 }));
+    const decision = decidePacing(
+      config({ articlesPerWeek: 100 }),
+      inputs({ queuedKeywords: 500 }),
+    );
     expect(decision.slots).toBe(1);
   });
 

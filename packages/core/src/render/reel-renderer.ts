@@ -183,7 +183,8 @@ export function buildFfmpegReelArgs(options: {
     );
   }
 
-  const loudness = 'loudnorm=I=-14:TP=-1.5:LRA=11';
+  // loudnorm raises the rate to 192 kHz; players and social networks expect 48.
+  const loudness = 'loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000';
   if (options.musicTrackPath) {
     const vol = Math.max(0.05, Math.min(0.6, options.musicVolume ?? 0.18));
     args.push('-stream_loop', '-1', '-i', options.musicTrackPath);

@@ -1,6 +1,12 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
-import { McpAuthError, prisma, validateOAuthAuthorizeRequest } from '@scribe/core';
+import {
+  McpAuthError,
+  OAUTH_TOKEN_TTL_DAYS,
+  can,
+  prisma,
+  validateOAuthAuthorizeRequest,
+} from '@scribe/core';
 import { getActor } from '@/lib/session';
 import { AuthShell } from '@/components/auth-shell';
 import { CrossMark } from '@/components/brand';
@@ -98,10 +104,15 @@ export default async function OAuthAuthorizePage({
     );
   }
 
+  // Anyone can register an app under any name; the address the access is sent to
+  // is the one thing here the app cannot make up.
+  const { host, hostname } = new URL(params.redirect_uri);
+  const onThisComputer = ['localhost', '127.0.0.1', '[::1]'].includes(hostname);
+
   return (
     <AuthShell
       eyebrow="MCP client consent"
-      title={`${client.clientName} wants access to Scribe`}
+      title="Give an app access to Scribe?"
       footer={
         <span>
           Signed in as <span className="text-fg">{user.email}</span>{' '}
@@ -112,15 +123,29 @@ export default async function OAuthAuthorizePage({
       }
     >
       <div className="rounded-[4px] border border-border bg-panel p-5">
+        <div className="mb-4 border-b border-border pb-4">
+          <div className="text-[13px] text-muted">Access goes to</div>
+          <div className="mt-0.5 break-all text-xl font-bold text-fg">{host}</div>
+          <p className="mt-2 break-words text-[13px] leading-[1.45] text-fg-soft">
+            {onThisComputer ? 'This is an app on your own computer. ' : null}
+            It calls itself “{client.clientName}”, but any app can use any name. Only allow it if
+            you started this yourself and recognise the address above.
+          </p>
+        </div>
         <ul className="grid gap-2.5 text-[13px] leading-[1.45] text-fg-soft">
           <li className="flex gap-2.5">
             <span className="font-mono text-accent">+</span>
-            <span>Read articles, briefs, sites, style guides, and keywords</span>
+            <span>Read all your brands: articles, briefs, sites, style guides and keywords</span>
           </li>
-          <li className="flex gap-2.5">
-            <span className="font-mono text-accent">+</span>
-            <span>Queue keywords, run SEO scoring, and write or update drafts</span>
-          </li>
+          {can(user.role, 'article.edit') ? (
+            <li className="flex gap-2.5">
+              <span className="font-mono text-accent">+</span>
+              <span>
+                Write and change drafts, images and social posts, as far as your own role allows.
+                New social posts can use your AI budget.
+              </span>
+            </li>
+          ) : null}
           <li className="flex gap-2.5">
             <span className="font-mono text-danger">×</span>
             <span>
@@ -129,6 +154,10 @@ export default async function OAuthAuthorizePage({
             </span>
           </li>
         </ul>
+        <p className="mt-4 text-[13px] leading-[1.45] text-muted">
+          Access lasts {OAUTH_TOKEN_TTL_DAYS} days. You can end it sooner in Settings, under MCP
+          connections.
+        </p>
 
         <OAuthConsentForm clientName={client.clientName} params={params} />
       </div>

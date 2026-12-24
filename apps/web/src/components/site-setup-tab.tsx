@@ -37,6 +37,9 @@ export async function SiteSetupTab({ actor, site }: { actor: Actor; site: SiteDT
   const pillarsText = lines(guide?.topicPillars);
   const clustersText = lines(guide?.topicClusters);
   const excludedText = lines(guide?.excludedTopics);
+  // Only offered to a site that already uses it: Strapi would get plain text.
+  const usesStrapiBlocks =
+    credentialSummary?.cmsType === 'STRAPI' && credentialSummary.contentFormat === 'STRAPI_BLOCKS';
   const credentialStatus = site.hasCredentials ? (
     <Badge tone="ok">connected</Badge>
   ) : (
@@ -53,38 +56,14 @@ export async function SiteSetupTab({ actor, site }: { actor: Actor; site: SiteDT
         <SetupSection
           id="cms"
           title="CMS connection"
-          description="WordPress application password, stored encrypted and never shown back."
-          status={credentialStatus}
-          needsAttention={!site.hasCredentials}
+          description="Where approved articles are sent."
+          status={<Badge tone="warn">can&apos;t publish yet</Badge>}
+          needsAttention
         >
-          <ActionForm action={setCredentialsAction} submitLabel="Save credentials">
-            <input type="hidden" name="id" value={site.id} />
-            <input type="hidden" name="cmsType" value="WORDPRESS" />
-            <Field label="Username" name="username">
-              <input
-                id="username"
-                name="username"
-                required
-                defaultValue={credentialSummary.username ?? ''}
-                className={inputClass}
-                autoComplete="off"
-              />
-            </Field>
-            <Field
-              label="Application password"
-              name="applicationPassword"
-              hint={site.hasCredentials ? 'Leave blank to keep the current password.' : undefined}
-            >
-              <input
-                id="applicationPassword"
-                name="applicationPassword"
-                type="password"
-                required={!site.hasCredentials}
-                className={inputClass}
-                autoComplete="off"
-              />
-            </Field>
-          </ActionForm>
+          <p className="text-sm text-muted">
+            Scribe can&apos;t publish to WordPress yet. You can still write and review articles for
+            this site. To publish from Scribe, change Article CMS to Strapi under Site details.
+          </p>
         </SetupSection>
       ) : null}
 
@@ -229,9 +208,20 @@ export async function SiteSetupTab({ actor, site }: { actor: Actor; site: SiteDT
                 </Field>
               </div>
             </Disclosure>
+            {/* A saved form resets, and a select would go back to the value it first
+                loaded with: the key makes it start again from the saved one. */}
             <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="Content format" name="contentFormat">
+              <Field
+                label="Content format"
+                name="contentFormat"
+                hint={
+                  usesStrapiBlocks
+                    ? 'Strapi blocks sends plain text: headings, links and images show up as raw Markdown. Choose HTML or Markdown instead, with a text field for the content in Strapi.'
+                    : undefined
+                }
+              >
                 <select
+                  key={credentialSummary.contentFormat}
                   id="contentFormat"
                   name="contentFormat"
                   defaultValue={credentialSummary.contentFormat}
@@ -239,7 +229,9 @@ export async function SiteSetupTab({ actor, site }: { actor: Actor; site: SiteDT
                 >
                   <option value="HTML">HTML string</option>
                   <option value="MARKDOWN">Markdown string</option>
-                  <option value="STRAPI_BLOCKS">Strapi blocks</option>
+                  {usesStrapiBlocks ? (
+                    <option value="STRAPI_BLOCKS">Strapi blocks (plain text only)</option>
+                  ) : null}
                 </select>
               </Field>
               <Field
@@ -248,6 +240,7 @@ export async function SiteSetupTab({ actor, site }: { actor: Actor; site: SiteDT
                 hint="A draft still has to be published in Strapi."
               >
                 <select
+                  key={credentialSummary.publicationStatus}
                   id="publicationStatus"
                   name="publicationStatus"
                   defaultValue={credentialSummary.publicationStatus}
@@ -487,13 +480,20 @@ export async function SiteSetupTab({ actor, site }: { actor: Actor; site: SiteDT
             </Field>
             <Field label="Article CMS" name="cmsType">
               <select
+                key={site.cmsType}
                 id="cmsType"
                 name="cmsType"
                 defaultValue={site.cmsType}
                 className={inputClass}
               >
                 <option value="STRAPI">Strapi</option>
-                <option value="WORDPRESS">WordPress</option>
+                {/* A site already on WordPress must keep its own option, or saving
+                    any other detail would quietly change its CMS. */}
+                <option value="WORDPRESS" disabled={site.cmsType !== 'WORDPRESS'}>
+                  {site.cmsType === 'WORDPRESS'
+                    ? "WordPress (can't publish yet)"
+                    : 'WordPress (coming later)'}
+                </option>
               </select>
             </Field>
             <Field label="Default author" name="defaultAuthor">

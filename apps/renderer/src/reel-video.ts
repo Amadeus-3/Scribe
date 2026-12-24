@@ -82,15 +82,16 @@ export function buildFramePlaylist(
 export const encodeReelVideo: ReelEncoder = async ({ frames, scenes, music, clips = [] }) => {
   const dir = await mkdtemp(join(tmpdir(), 'scribe-reel-'));
   try {
-    const framePaths = await Promise.all(
-      frames.map(async (frame, i) => {
-        const path = join(dir, `frame-${i}.png`);
-        // Mixing pictures with and without transparency would restart ffmpeg's
-        // filters halfway, and the clips with them.
-        await writeFile(path, clips.length > 0 ? await toRgbaPng(frame.png) : frame.png);
-        return { path, durationMs: frame.durationMs };
-      }),
-    );
+    const framePaths: Array<{ path: string; durationMs: number }> = [];
+    // One at a time: a long reel has 150 frames, and converting them all at once
+    // needs more memory than the renderer is given.
+    for (const [i, frame] of frames.entries()) {
+      const path = join(dir, `frame-${i}.png`);
+      // Mixing pictures with and without transparency would restart ffmpeg's
+      // filters halfway, and the clips with them.
+      await writeFile(path, clips.length > 0 ? await toRgbaPng(frame.png) : frame.png);
+      framePaths.push({ path, durationMs: frame.durationMs });
+    }
     const scenePaths = await Promise.all(
       scenes.map(async (scene, i) => {
         if (!scene.audio) return { path: null, durationMs: scene.durationMs };

@@ -1,4 +1,3 @@
-import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { NonRetriableError } from 'inngest';
 import { serve } from 'inngest/node';
@@ -7,6 +6,7 @@ import {
   EventTenantMismatchError,
   FakeRenderer,
   PIPELINE_EVENTS,
+  createInngestServer,
   createMediaStorageFromEnv,
   logger,
   markAssetFailed,
@@ -107,7 +107,7 @@ const isEntrypoint =
 if (isEntrypoint) {
   const port = Number(process.env.RENDERER_PORT ?? 4200);
   const handler = serve({ client: rendererInngest, functions: rendererFunctions });
-  createServer(handler).listen(port, () => {
+  createInngestServer(handler).listen(port, () => {
     logger.info({ port }, 'Scribe media renderer listening (Inngest functions served)');
   });
 }

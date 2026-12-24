@@ -38,7 +38,7 @@ export default async function BrandDetailPage({ params }: { params: Promise<{ id
               href={`/brands/${brand.id}/kit`}
               className={buttonClass({ variant: 'primary', size: 'sm' })}
             >
-              Brand Kit & Preview
+              Brand kit
             </Link>
             <Link href="/brands" className={buttonClass({ variant: 'secondary', size: 'sm' })}>
               All brands
@@ -48,10 +48,7 @@ export default async function BrandDetailPage({ params }: { params: Promise<{ id
       />
 
       <div className="grid gap-4 lg:grid-cols-[1fr_380px]">
-        <Card
-          title="Brand settings"
-          description="Identity metadata and language defaults for this brand."
-        >
+        <Card title="Brand settings" description="The name, website and languages of this brand.">
           {canEdit ? (
             <ActionForm action={updateBrandAction.bind(null, brand.id)} submitLabel="Save brand">
               <Field label="Name" name="name">
@@ -63,7 +60,7 @@ export default async function BrandDetailPage({ params }: { params: Promise<{ id
                   className={inputClass}
                 />
               </Field>
-              <Field label="Primary website URL" name="primaryUrl">
+              <Field label="Website address" name="primaryUrl">
                 <input
                   id="primaryUrl"
                   name="primaryUrl"
@@ -73,7 +70,7 @@ export default async function BrandDetailPage({ params }: { params: Promise<{ id
                   className={inputClass}
                 />
               </Field>
-              <Field label="Slug" name="slug">
+              <Field label="Short name" name="slug" hint="Small letters and dashes.">
                 <input
                   id="slug"
                   name="slug"
@@ -85,7 +82,7 @@ export default async function BrandDetailPage({ params }: { params: Promise<{ id
               <Field
                 label="Languages"
                 name="languages"
-                hint="Comma-separated BCP-47 codes, e.g. en, ar"
+                hint="Codes separated by commas, like en, ar"
               >
                 <input
                   id="languages"
@@ -106,7 +103,7 @@ export default async function BrandDetailPage({ params }: { params: Promise<{ id
           ) : (
             <dl className="grid gap-3 text-sm sm:grid-cols-2">
               <div>
-                <dt className="text-xs text-muted">Slug</dt>
+                <dt className="text-xs text-muted">Short name</dt>
                 <dd className="mt-0.5 font-medium">{brand.slug}</dd>
               </div>
               <div>
@@ -155,7 +152,7 @@ export default async function BrandDetailPage({ params }: { params: Promise<{ id
 
         <Card
           title="Connected sites"
-          description="CMS publishing targets belonging to this brand."
+          description="Where this brand's articles are published."
           actions={
             <Link href="/sites" className={buttonClass({ variant: 'secondary', size: 'sm' })}>
               Manage sites

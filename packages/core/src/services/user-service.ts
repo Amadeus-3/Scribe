@@ -257,11 +257,30 @@ export async function deleteInvitation(
 export async function getUserAccess(
   db: PrismaClient,
   userId: string,
-): Promise<{ role: Role; status: UserStatus; organizationId: string } | null> {
+): Promise<{
+  role: Role;
+  status: UserStatus;
+  organizationId: string;
+  passwordChangedAt: Date | null;
+} | null> {
   return db.user.findUnique({
     where: { id: userId },
-    select: { role: true, status: true, organizationId: true },
+    select: { role: true, status: true, organizationId: true, passwordChangedAt: true },
   });
+}
+
+/**
+ * True when the password was set after this session began, so the session must
+ * end. `sessionStamp` is the passwordChangedAt (epoch ms, 0 for none) the
+ * session saved at sign-in. Sessions from before that was saved have none: they
+ * stay valid until the password changes, then count as older.
+ */
+export function sessionPredatesPassword(
+  sessionStamp: unknown,
+  passwordChangedAt: Date | null,
+): boolean {
+  if (!passwordChangedAt) return false;
+  return typeof sessionStamp !== 'number' || sessionStamp < passwordChangedAt.getTime();
 }
 
 export async function countUsers(db: PrismaClient): Promise<number> {

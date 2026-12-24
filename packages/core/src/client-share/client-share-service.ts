@@ -469,12 +469,19 @@ export async function loadClientAnswers(
   return answers;
 }
 
+export interface ClientRequest extends PieceAnswer {
+  brandId: string;
+  brandName: string;
+  /** The piece is also waiting for the team's own review, so it is in that list too. */
+  inReview: boolean;
+}
+
 /** Change requests from clients that nobody on the team has acted on yet. */
 export async function listOpenClientRequests(
   db: PrismaClient,
   actor: Actor,
   scope?: ScopeNarrowing,
-): Promise<PieceAnswer[]> {
+): Promise<ClientRequest[]> {
   const s = resolveScope(actor, scope);
   const answers = [...(await loadClientAnswers(db, actor, 'all', s)).values()];
   const requests = answers.filter((answer) => answer.decision === 'CHANGES_REQUESTED');
@@ -491,16 +498,52 @@ export async function listOpenClientRequests(
         ...mediaAssetWhere(s),
         status: { in: [...VISIBLE_ASSET] },
       },
-      select: { id: true },
+      select: { id: true, brand: { select: { id: true, name: true } } },
     }),
     db.article.findMany({
-      where: { id: { in: idsOf('article') }, ...articleWhere(s), status: 'PENDING_REVIEW' },
-      select: { id: true },
+      where: {
+        id: { in: idsOf('article') },
+        ...articleWhere(s),
+        status: { in: [...VISIBLE_ARTICLE] },
+      },
+      select: {
+        id: true,
+        status: true,
+        site: { select: { brand: { select: { id: true, name: true } } } },
+        reviews: {
+          where: { decision: 'APPROVED' },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: { createdAt: true },
+        },
+      },
     }),
   ]);
-  const open = new Set([...assets, ...articles].map((row) => row.id));
+  const pieces = new Map([
+    ...assets.map(
+      ({ id, brand }) => [id, { brand, inReview: false, approvedAt: undefined }] as const,
+    ),
+    ...articles.map(
+      ({ id, site, status, reviews }) =>
+        [
+          id,
+          {
+            brand: site.brand,
+            inReview: status === 'PENDING_REVIEW',
+            approvedAt: reviews[0]?.createdAt,
+          },
+        ] as const,
+    ),
+  ]);
   return requests
-    .filter((request) => open.has(request.pieceId))
+    .flatMap((request): ClientRequest[] => {
+      const piece = pieces.get(request.pieceId);
+      if (!piece) return [];
+      const { brand, inReview, approvedAt } = piece;
+      // The team saw this remark and approved the article as it was: decided.
+      if (!inReview && approvedAt && approvedAt > request.createdAt) return [];
+      return [{ ...request, brandId: brand.id, brandName: brand.name, inReview }];
+    })
     .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
 }
 
@@ -741,13 +784,16 @@ export const ClientFeedbackInputSchema = z
     message: 'Please say what should change.',
   });
 
-/** Store a client's answer. This is the only thing a link can write. */
+/**
+ * Store a client's answer. This is the only thing a link can write. The ids are
+ * for telling the team (see client-feedback-email.ts), never for the client.
+ */
 export async function submitClientFeedback(
   db: PrismaClient,
   token: string,
   rawInput: unknown,
   now: Date = new Date(),
-): Promise<void> {
+): Promise<{ shareId: string; feedbackId: string }> {
   const input = ClientFeedbackInputSchema.parse(rawInput);
   const share = await findOpenShare(db, token, now);
   if (!share) {
@@ -767,7 +813,7 @@ export async function submitClientFeedback(
     );
   }
 
-  await db.$transaction(async (tx) => {
+  return db.$transaction(async (tx) => {
     const saved = await tx.clientFeedback.create({
       data: {
         itemId: item.id,
@@ -787,5 +833,6 @@ export async function submitClientFeedback(
       brandId: share.brand.id,
       metadata: { shareId: share.id, feedbackId: saved.id, version: input.version },
     });
+    return { shareId: share.id, feedbackId: saved.id };
   });
 }

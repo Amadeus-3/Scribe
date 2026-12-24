@@ -366,3 +366,59 @@ describe('answers', () => {
     expect(await listOpenClientRequests(db, admin)).toEqual([]);
   });
 });
+
+describe('requests the team still has to handle', () => {
+  const askAbout = async (token: string, format: string, comment = 'Use our new slogan') =>
+    submitClientFeedback(db, token, answer(await pieceOf(token, format), { comment }));
+
+  it('lists every brand of the organisation and names it', async () => {
+    const other = await createTestBrand(db, { name: 'Other client' });
+    const foreign = await createAsset(other.id);
+    const { token } = await share();
+    const { token: otherToken } = await share({
+      brandId: other.id,
+      assetIds: [foreign.assetId],
+      articleIds: [],
+    });
+    await askAbout(token, 'POST');
+    await askAbout(otherToken, 'POST');
+
+    const requests = await listOpenClientRequests(db, admin);
+    expect(requests.map((r) => [r.pieceId, r.brandId, r.brandName, r.inReview])).toEqual([
+      [assetId, brandId, 'Acme', false],
+      [foreign.assetId, other.id, 'Other client', false],
+    ]);
+  });
+
+  it.each(['APPROVED', 'PUBLISH_FAILED', 'PUBLISHED'] as const)(
+    'also lists an article that is already %s',
+    async (status) => {
+      const { token } = await share();
+      await askAbout(token, 'ARTICLE');
+      expect(await listOpenClientRequests(db, admin)).toMatchObject([{ inReview: true }]);
+      await db.article.update({ where: { id: articleId }, data: { status } });
+      expect(await listOpenClientRequests(db, admin)).toMatchObject([
+        { pieceId: articleId, inReview: false },
+      ]);
+      // Sent back or rewritten: somebody has dealt with it.
+      await db.article.update({ where: { id: articleId }, data: { status: 'CHANGES_REQUESTED' } });
+      expect(await listOpenClientRequests(db, admin)).toEqual([]);
+      await db.article.update({ where: { id: articleId }, data: { status, currentVersion: 2 } });
+      expect(await listOpenClientRequests(db, admin)).toEqual([]);
+    },
+  );
+
+  it('closes a request when the team approved the article after reading it', async () => {
+    const { token } = await share();
+    await askAbout(token, 'ARTICLE');
+    await db.review.create({ data: { articleId, reviewerId: admin.id, decision: 'APPROVED' } });
+    await db.article.update({ where: { id: articleId }, data: { status: 'PUBLISHED' } });
+    expect(await listOpenClientRequests(db, admin)).toEqual([]);
+
+    // A new remark, after that approval, is open again.
+    await askAbout(token, 'ARTICLE', 'The price is wrong');
+    expect(await listOpenClientRequests(db, admin)).toMatchObject([
+      { comment: 'The price is wrong' },
+    ]);
+  });
+});

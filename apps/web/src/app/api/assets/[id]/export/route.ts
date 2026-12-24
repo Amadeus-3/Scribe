@@ -7,9 +7,9 @@ import {
   contentDisposition,
   createMediaStorageFromEnv,
   prisma,
+  scopeFor,
 } from '@scribe/core';
 import { getActor } from '@/lib/session';
-import { getActiveBrandContext } from '@/lib/brand-context';
 
 export async function GET(request: NextRequest, context: { params: Promise<{ id: string }> }) {
   const actor = await getActor();
@@ -19,7 +19,7 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
 
   const { id } = await context.params;
   const profileId = request.nextUrl.searchParams.get('profile') ?? undefined;
-  const { scope } = await getActiveBrandContext(actor);
+  const scope = scopeFor(actor);
 
   try {
     authorize(actor, 'asset.export', scope);

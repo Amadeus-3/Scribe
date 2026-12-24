@@ -37,7 +37,12 @@ import { listBrands } from '../services/brand-service';
 import { getOrDefaultBrandKitSnapshot } from '../brand/brand-kit-service';
 import { createAsset, getAsset, updateAssetSpec } from '../assets/asset-service';
 import { PlatformCopySchema } from '../assets/specs';
-import { articleWhere, scopeFor, siteWhere } from '../tenancy/scope';
+import { SitePostsSyncError } from '../cms/site-posts-sync';
+import { BudgetExceededError } from '../cost/usage';
+import { IllegalStateTransitionError } from '../domain/state-machine';
+import { UserFacingError } from '../domain/user-facing-error';
+import { logger } from '../observability/logger';
+import { CrossTenantAccessError, articleWhere, scopeFor, siteWhere } from '../tenancy/scope';
 
 export const MCP_TOOL_NAMES = [
   'list_sites',
@@ -122,17 +127,42 @@ function lintSummary(report: ArticleLintReport) {
   };
 }
 
+/** Errors whose message is written for the person, or the app acting for them. */
+const READABLE_ERRORS = [
+  AuthorizationError,
+  BudgetExceededError,
+  CrossTenantAccessError,
+  IllegalStateTransitionError,
+  SitePostsSyncError,
+  UserFacingError,
+] as const;
+
+/**
+ * True for a bare `new Error('…')`. The article and keyword services refuse this
+ * way ("Archived articles cannot be edited."), and the app needs those words to
+ * correct itself. Prisma, fetch and runtime errors all have a class of their
+ * own, and system errors carry a `code`, so none of them match.
+ */
+function isPlainRefusal(err: unknown): err is Error {
+  return err instanceof Error && Object.getPrototypeOf(err) === Error.prototype && !('code' in err);
+}
+
 function formatSafeToolError(err: unknown): string {
-  if (err instanceof AuthorizationError) {
-    return err.message;
-  }
   if (err instanceof ZodError) {
     return err.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ');
   }
-  if (err instanceof Error) {
-    return err.message;
+  if (READABLE_ERRORS.some((type) => err instanceof type) || isPlainRefusal(err)) {
+    return (err as Error).message;
   }
-  return 'Unexpected error executing MCP tool.';
+  // The rest can name tables, hosts or values: that belongs in our log only.
+  logger.error(
+    {
+      errorType: err instanceof Error ? err.name : typeof err,
+      errorMessage: err instanceof Error ? err.message : 'Unknown MCP tool failure',
+    },
+    'MCP tool failed',
+  );
+  return 'Something went wrong in Scribe. Please try again.';
 }
 
 function safeToolHandler<TArgs>(

@@ -13,7 +13,6 @@ import {
 } from '@scribe/core';
 import type { AspectRatio, TemplateBrandKit, TemplateKind } from '@scribe/templates';
 import { requireActor } from '@/lib/session';
-import { getActiveBrandContext } from '@/lib/brand-context';
 import { longDay } from '@/lib/calendar-days';
 import { FORMAT_LABELS } from '@/lib/format-labels';
 import {
@@ -39,7 +38,12 @@ import {
   updateAssetSpecAction,
 } from '@/server/actions';
 
-const CHECK_LABELS = { pass: 'All good', info: 'Note', warn: 'To check', fail: 'Problem' } as const;
+const CHECK_LABELS = {
+  pass: 'All good',
+  info: 'Note',
+  warn: 'Worth a look',
+  fail: 'Needs fixing',
+} as const;
 
 const REVIEW_LABELS: Record<AssetDetailDTO['reviews'][number]['decision'], string> = {
   APPROVED: 'Approved',
@@ -74,7 +78,9 @@ function filesToShare(asset: AssetDetailDTO): Array<{ url: string; name: string 
 export default async function AssetDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const actor = await requireActor();
-  const { scope } = await getActiveBrandContext(actor);
+  // Not narrowed to the brand picked in the menu: links in the inbox, in emails
+  // and on the calendar lead to every brand of the organisation.
+  const scope = scopeFor(actor);
   const asset = await getAsset(prisma, actor, id, scope);
   if (!asset) notFound();
 
@@ -155,7 +161,7 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
                 href={`/api/assets/${asset.id}/export`}
                 className={buttonClass({ variant: isClean ? 'primary' : 'secondary', size: 'sm' })}
               >
-                {isClean ? 'Download files (ZIP)' : 'Download draft (ZIP)'}
+                {isClean ? 'Download (ZIP)' : 'Download draft (ZIP)'}
               </a>
             ) : null}
           </div>
@@ -199,8 +205,8 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
 
       <div className="grid gap-4 lg:grid-cols-3">
         <Card
-          title="Your review"
-          description="Scribe never posts for you. Once you approve this version, you can download it without the draft watermark."
+          title="Your decision"
+          description="Scribe never posts for you. Approve this version to download it without the draft mark."
         >
           {canApprove ? (
             <div className="space-y-4">
@@ -256,19 +262,19 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
                 </>
               ) : (
                 <p className="text-xs text-muted">
-                  There is nothing to review right now. Saving a change above makes a new version,
-                  which then comes back here for review.
+                  Nothing to decide right now. If you edit the content above, a new version comes
+                  back here for review.
                 </p>
               )}
             </div>
           ) : (
-            <p className="text-xs text-muted">Your role cannot approve or reject this.</p>
+            <p className="text-xs text-muted">Only Admins and Editors can approve or reject.</p>
           )}
         </Card>
 
         <Card
           title="Automatic checks"
-          description="Length, readable colors, claims and facts. They help you review; you decide."
+          description="Sizes, readable colors, claims and facts. They help you decide; they do not block you."
         >
           {asset.qaReport ? (
             <div className="space-y-2 text-xs">
@@ -309,7 +315,7 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
 
         <Card
           title="Downloads and history"
-          description="Get the files for one platform, or see past reviews."
+          description="Download for one platform, or see who decided what."
         >
           <div className="space-y-3 text-xs">
             {canExport ? (
@@ -334,9 +340,9 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
             </div>
 
             <div className="border-t border-border pt-2">
-              <div className="mb-1 font-semibold text-fg">Reviews ({asset.reviews.length})</div>
+              <div className="mb-1 font-semibold text-fg">Decisions ({asset.reviews.length})</div>
               {asset.reviews.length === 0 ? (
-                <p className="text-muted">No reviews recorded yet.</p>
+                <p className="text-muted">No decisions yet.</p>
               ) : (
                 <ul className="space-y-1">
                   {asset.reviews.map((r) => (

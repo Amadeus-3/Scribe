@@ -6,10 +6,13 @@ import { asMcpActor } from '../auth/mcp-actor';
 import { constantTimeEquals, generateTokenSecret, hashTokenSecret } from '../auth/auth-token';
 import { auditActorFields } from '../auth/system-actor';
 import { recordAudit } from '../audit/audit-log';
+import type { Db } from '../db/types';
 
 const MCP_TOKEN_PREFIX = 'scr_';
 const OAUTH_CODE_TTL_MS = 5 * 60 * 1000;
-const OAUTH_TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60;
+/** How long an app connected through the consent page keeps access. Shown on that page. */
+export const OAUTH_TOKEN_TTL_DAYS = 90;
+const OAUTH_TOKEN_TTL_SECONDS = OAUTH_TOKEN_TTL_DAYS * 24 * 60 * 60;
 const LAST_USED_THROTTLE_MS = 60 * 1000;
 
 export type OAuthErrorCode =
@@ -236,6 +239,38 @@ export async function revokeMcpToken(
       } as Prisma.InputJsonValue,
     });
   });
+}
+
+/**
+ * Disconnect every AI app a person connected, and void consents not yet turned
+ * into a token. Runs inside the caller's transaction when their password
+ * changes: whoever knew the old one may have connected an app with it.
+ */
+export async function revokeMcpAccessOnPasswordChange(
+  tx: Db,
+  user: { id: string; organizationId: string },
+  now: Date,
+): Promise<void> {
+  await tx.oAuthAuthCode.updateMany({
+    where: { userId: user.id, usedAt: null },
+    data: { usedAt: now },
+  });
+  const active = await tx.mcpToken.findMany({
+    where: { userId: user.id, revokedAt: null },
+    select: { id: true, name: true },
+  });
+  for (const token of active) {
+    await tx.mcpToken.update({ where: { id: token.id }, data: { revokedAt: now } });
+    await recordAudit(tx, {
+      actorId: user.id,
+      actorType: 'human',
+      action: 'mcp.token.revoked',
+      entityType: 'McpToken',
+      entityId: token.id,
+      organizationId: user.organizationId,
+      metadata: { name: token.name, targetUserId: user.id, reason: 'password_changed' },
+    });
+  }
 }
 
 /**

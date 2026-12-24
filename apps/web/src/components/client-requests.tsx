@@ -1,9 +1,9 @@
 import Link from 'next/link';
-import type { PieceAnswer } from '@scribe/core';
+import type { ClientRequest } from '@scribe/core';
 import { buttonClass } from '@/components/ui';
 
 /** Clients waiting for a change. Shown above the review queue: they are outside the team. */
-export function ClientRequests({ requests }: { requests: PieceAnswer[] }) {
+export function ClientRequests({ requests }: { requests: ClientRequest[] }) {
   if (requests.length === 0) return null;
   return (
     <section
@@ -20,7 +20,10 @@ export function ClientRequests({ requests }: { requests: PieceAnswer[] }) {
             className="flex flex-wrap items-center justify-between gap-3 py-3"
           >
             <div className="min-w-0 flex-[1_1_300px] text-sm">
-              <p className="font-semibold text-fg">{request.title}</p>
+              <p className="font-semibold text-fg">
+                {request.title}{' '}
+                <span className="font-normal text-muted">for {request.brandName}</span>
+              </p>
               <p dir="auto" className="mt-0.5 line-clamp-3 break-words text-muted">
                 {request.clientName}: {request.comment}
               </p>

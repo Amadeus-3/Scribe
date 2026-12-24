@@ -9,6 +9,7 @@ import {
   formatVtt,
   getMediaFileBytes,
   loadRenderContext,
+  logger,
   saveRenderedOutputs,
   type AssetRenderedData,
   type AssetRenderRequestedData,
@@ -221,6 +222,27 @@ async function renderReelAsset(
 }
 
 /**
+ * Music and clips are extras. One that was deleted meanwhile, or that ffmpeg
+ * cannot read, would fail every try the same way, so the reel is made without
+ * them instead. The frames are drawn again: those made for a clip are see-through.
+ */
+async function renderReelWithExtras(
+  ...[context, fontCss, payload, deps, tenant]: Parameters<typeof renderReelAsset>
+): ReturnType<typeof renderReelAsset> {
+  try {
+    return await renderReelAsset(context, fontCss, payload, deps, tenant);
+  } catch (e) {
+    if (!payload.musicFileId && !payload.clips?.length) throw e;
+    logger.warn(
+      { assetId: payload.assetId, error: e instanceof Error ? e.message : 'unknown' },
+      'reel failed with its music and clips; making it without them',
+    );
+    const plain = { ...payload, musicFileId: null, clips: [] };
+    return renderReelAsset(context, fontCss, plain, deps, tenant);
+  }
+}
+
+/**
  * Draw one exact version of an asset and store the files. Returns null when the
  * asset is gone or has moved on since the request, so a stale job never
  * overwrites newer work.
@@ -258,7 +280,7 @@ export async function renderAsset(
   );
   const { outputs, files } =
     context.asset.kind === 'REEL'
-      ? await renderReelAsset(context, fontCss, payload, deps, { actor, scope })
+      ? await renderReelWithExtras(context, fontCss, payload, deps, { actor, scope })
       : await renderStillAsset(context, fontCss, deps.renderer);
 
   await saveRenderedOutputs(deps.db, deps.storage, actor, {

@@ -8,9 +8,9 @@ import {
   createMediaStorageFromEnv,
   getCampaign,
   prisma,
+  scopeFor,
 } from '@scribe/core';
 import { getActor } from '@/lib/session';
-import { getActiveBrandContext } from '@/lib/brand-context';
 
 export async function GET(_request: NextRequest, context: { params: Promise<{ id: string }> }) {
   const actor = await getActor();
@@ -19,7 +19,7 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ id
   }
 
   const { id } = await context.params;
-  const { scope } = await getActiveBrandContext(actor);
+  const scope = scopeFor(actor);
 
   try {
     authorize(actor, 'asset.export', scope);

@@ -1120,7 +1120,8 @@ describe('article draft generation', () => {
     expect(publishRecord).toMatchObject({
       status: 'success',
       cmsPostId: 'doc_123',
-      url: 'https://blog.example.com/how-to-build-wealth-safely',
+      // Sent as a draft, so there is no public page to link to.
+      url: null,
     });
 
     expect(await auditCount('article.updated')).toBe(1);

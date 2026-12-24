@@ -200,6 +200,34 @@ describe('renderAsset', () => {
     expect(input?.frames).toHaveLength(drawn.length - 1);
   });
 
+  it('still makes the reel, on still pictures, when an extra is broken or gone', async () => {
+    const extras = { musicFileId: 'music_1', clips: [{ sceneIndex: 0, mediaFileId: 'clip_1' }] };
+    // The music file was deleted from the library while the clip was being made.
+    const gone = makeDb('REEL');
+    const renderer = new RecordingRenderer();
+    const encodeVideo = vi.fn<ReelEncoder>().mockResolvedValue(Buffer.from('mp4'));
+    const deps = { storage: new MemoryMediaStorage(), renderer, loadFontCss, encodeVideo };
+    await renderAsset({ ...request, ...extras }, { db: gone.db, ...deps });
+    expect(gone.outputs.map((o) => o.role)).toContain('final_video');
+    expect(encodeVideo.mock.calls[0]?.[0]).toMatchObject({ music: null, clips: [] });
+    expect(renderer.jobs.at(-1)?.frames.some((frame) => frame.transparent)).toBe(false);
+  });
+
+  it('reports a failure that has nothing to do with the extras', async () => {
+    const { db } = makeDb('REEL');
+    const encodeVideo = vi.fn<ReelEncoder>().mockRejectedValue(new Error('disk full'));
+    await expect(
+      renderAsset(request, {
+        db,
+        storage: new MemoryMediaStorage(),
+        renderer: new FakeRenderer(),
+        loadFontCss,
+        encodeVideo,
+      }),
+    ).rejects.toThrow('disk full');
+    expect(encodeVideo).toHaveBeenCalledTimes(1);
+  });
+
   it('refuses a request naming another organisation or brand than the asset', async () => {
     for (const claim of [{ organizationId: 'org_2' }, { brandId: 'brd_2' }]) {
       const { db, outputs } = makeDb('CAROUSEL');

@@ -119,6 +119,11 @@ model User {
   mcpTokens      McpToken[]
   oauthAuthCodes OAuthAuthCode[]
 
+  // When the password was last set through a link or in Settings. A session that
+  // began earlier ends at its next check, so a stolen one does not outlive the
+  // change. Null until then.
+  passwordChangedAt DateTime?
+
   @@index([organizationId])
 }
 
@@ -523,6 +528,10 @@ model Review {
   decision   ReviewDecision
   reason     String?
   createdAt  DateTime       @default(now())
+
+  /// The article version this decision was made on. Publishing needs an approval
+  /// of exactly the version it sends.
+  articleVersion Int?
 
   @@index([articleId])
 }
