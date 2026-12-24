@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState, useMemo, useState } from 'react';
+import { useActionState, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   fitTextSlot,
   getCanvasDimensions,
@@ -14,6 +14,18 @@ import {
   type TemplateRenderData,
 } from '@scribe/templates';
 import type { FormState } from '@/server/form-state';
+import {
+  cleanStudioSpec,
+  findStudioProblem,
+  readField,
+  studioFields,
+  studioItemName,
+  studioItems,
+  withStudioItem,
+  writeField,
+  type StudioField,
+} from '@/lib/studio-fields';
+import { FitCanvas } from '@/components/fit-canvas';
 import { buttonClass, inputClass } from '@/components/ui';
 import { CrossMark, Spinner } from '@/components/brand';
 
@@ -36,11 +48,13 @@ interface Props {
   initialTemplateId: string;
   aspectRatio: AspectRatio;
   language: string;
-  formatProfiles: string[];
+  platforms: Array<{ id: string; label: string }>;
   brandKit: TemplateBrandKit;
   initialSpec: Record<string, unknown>;
   initialCopy: CopyMap;
   canEdit: boolean;
+  /** The finished files, once approved. Empty while there is nothing to post yet. */
+  shareFiles: Array<{ url: string; name: string }>;
   saveAction: (prev: FormState, formData: FormData) => Promise<FormState>;
 }
 
@@ -53,25 +67,37 @@ export function AssetStudio({
   initialTemplateId,
   aspectRatio,
   language,
-  formatProfiles,
+  platforms,
   brandKit,
   initialSpec,
   initialCopy,
   canEdit,
+  shareFiles,
   saveAction,
 }: Props) {
   const [spec, setSpec] = useState<Record<string, unknown>>(initialSpec);
   const [copy, setCopy] = useState<CopyMap>(initialCopy);
   const [title, setTitle] = useState(initialTitle);
-  const [templateId, setTemplateId] = useState(initialTemplateId);
+  const compatibleTemplates = useMemo(() => {
+    const all = listTemplates({ kind, language });
+    // The other designs would print the myth with nothing to say it is false.
+    return initialSpec.layout === 'myth_vs_fact'
+      ? all.filter((t) => t.layouts.includes('myth_vs_fact'))
+      : all;
+  }, [kind, language, initialSpec.layout]);
+  const [templateId, setTemplateId] = useState(
+    compatibleTemplates.some((t) => t.id === initialTemplateId)
+      ? initialTemplateId
+      : (compatibleTemplates[0]?.id ?? initialTemplateId),
+  );
   const [activeIndex, setActiveIndex] = useState(0);
   const [showSafeZones, setShowSafeZones] = useState(false);
-  const [activeProfile, setActiveProfile] = useState(formatProfiles[0] ?? 'instagram_feed');
-  const [copiedMsg, setCopiedMsg] = useState<string | null>(null);
+  const [activeProfile, setActiveProfile] = useState(platforms[0]?.id ?? 'instagram_feed');
+  const [notice, setNotice] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
   const [state, formAction, pending] = useActionState(saveAction, initialFormState);
 
-  const compatibleTemplates = useMemo(() => listTemplates({ kind, language }), [kind, language]);
-  const tpl = getTemplate(templateId) ?? compatibleTemplates[0] ?? listTemplates({ kind })[0];
+  const tpl = getTemplate(templateId) ?? listTemplates({ kind })[0];
 
   const colorScheme =
     spec.colorScheme === 'dark' || spec.colorScheme === 'brand'
@@ -79,74 +105,58 @@ export function AssetStudio({
       : ('light' as const);
 
   const dims = getCanvasDimensions(aspectRatio);
-  const previewScale = Math.min(340 / dims.width, 460 / dims.height);
+  // Tall formats are kept short enough to see whole.
+  const previewWidth = Math.round(dims.width * Math.min(340 / dims.width, 460 / dims.height));
 
-  // Extract editable slide / frame / scene list when multi-item
-  const arrayKey =
-    kind === 'CAROUSEL' || kind === 'SLIDES'
-      ? 'slides'
-      : kind === 'STORY'
-        ? 'frames'
-        : kind === 'REEL'
-          ? 'scenes'
-          : null;
-
-  const items = useMemo<Array<Record<string, unknown>>>(
-    () =>
-      arrayKey
-        ? Array.isArray(spec[arrayKey])
-          ? (spec[arrayKey] as Array<Record<string, unknown>>)
-          : []
-        : [spec],
-    [arrayKey, spec],
-  );
-
-  const clampedIdx = Math.max(0, Math.min(activeIndex, Math.max(0, items.length - 1)));
-  const currentItem = useMemo(() => items[clampedIdx] ?? {}, [items, clampedIdx]);
+  // `spec` holds the text exactly as typed; `cleanSpec` is what is drawn and saved.
+  const cleanSpec = useMemo(() => cleanStudioSpec(kind, spec), [kind, spec]);
+  const items = useMemo(() => studioItems(kind, spec), [kind, spec]);
+  const clampedIdx = Math.max(0, Math.min(activeIndex, items.length - 1));
+  const currentItem = items[clampedIdx] ?? {};
+  const fields = studioFields(kind, templateId, currentItem);
 
   const renderData: TemplateRenderData = useMemo(() => {
+    const item = studioItems(kind, cleanSpec)[clampedIdx] ?? {};
     return {
       ...specItemToRenderData(
-        currentItem,
+        item,
         { index: clampedIdx, count: items.length },
         (mediaFileId) => `/api/media/${mediaFileId}`,
       ),
       showSafeZones,
       captionWords:
-        typeof currentItem.voiceover === 'string'
-          ? currentItem.voiceover
+        typeof item.voiceover === 'string'
+          ? item.voiceover
               .split(/\s+/)
               .filter(Boolean)
               .slice(0, 5)
               .map((word, i) => ({ word, active: i === 1 }))
           : undefined,
     };
-  }, [currentItem, clampedIdx, items.length, showSafeZones]);
+  }, [kind, cleanSpec, clampedIdx, items.length, showSafeZones]);
 
-  const headlineFit = useMemo(() => {
-    const slot = tpl?.slots.headline ?? {
-      maxChars: 80,
-      maxLines: 3,
-      minFontPx: 32,
-      maxFontPx: 64,
-      boxWidthPx: 880,
-    };
-    return fitTextSlot(renderData.headline ?? '', slot);
-  }, [renderData.headline, tpl]);
+  const mainText =
+    renderData.layout === 'quote'
+      ? (renderData.quote ?? renderData.headline)
+      : (renderData.headline ?? renderData.quote);
+  const mainSlot = tpl?.slots.headline ?? tpl?.slots.onScreenText;
+  const mainTextTooLong = mainSlot ? fitTextSlot(mainText ?? '', mainSlot).overflow : false;
 
-  const updateCurrentItemField = (field: string, value: string) => {
-    if (!arrayKey) {
-      setSpec((prev) => ({ ...prev, [field]: value }));
-      return;
-    }
+  const editField = (field: StudioField, value: string) => {
+    setProblem(null);
     setSpec((prev) => {
-      const list = Array.isArray(prev[arrayKey])
-        ? [...(prev[arrayKey] as Array<Record<string, unknown>>)]
-        : [];
-      const existing = list[clampedIdx] ?? {};
-      list[clampedIdx] = { ...existing, [field]: value };
-      return { ...prev, [arrayKey]: list };
+      const item = studioItems(kind, prev)[clampedIdx] ?? {};
+      return withStudioItem(kind, prev, clampedIdx, writeField(item, field, value));
     });
+  };
+
+  /** The server would refuse these. Say which slide and field, and go there. */
+  const checkBeforeSave = (event: FormEvent) => {
+    const found = findStudioProblem(kind, templateId, spec);
+    setProblem(found?.message ?? null);
+    if (!found) return;
+    event.preventDefault();
+    setActiveIndex(found.index);
   };
 
   const currentCopy = copy[activeProfile] ?? { caption: '', hashtags: [] };
@@ -160,66 +170,55 @@ export function AssetStudio({
     }));
   };
 
+  const activeLabel = platforms.find((p) => p.id === activeProfile)?.label ?? activeProfile;
+  const captionText = [currentCopy.caption, currentCopy.hashtags.filter(Boolean).join(' ')]
+    .filter(Boolean)
+    .join('\n\n');
+
   const handleCopyText = async () => {
-    const full = `${currentCopy.caption}${
-      currentCopy.hashtags.length > 0 ? `\n\n${currentCopy.hashtags.join(' ')}` : ''
-    }`.trim();
-    if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      await navigator.clipboard.writeText(full);
-      setCopiedMsg(`Copied ${activeProfile} caption.`);
-      setTimeout(() => setCopiedMsg(null), 2500);
+    try {
+      await navigator.clipboard.writeText(captionText);
+      setNotice(`Copied the caption for ${activeLabel}.`);
+    } catch {
+      setNotice('Your browser did not allow copying. Select the caption and copy it yourself.');
     }
   };
 
-  const handleNativeShare = async () => {
-    const full = `${currentCopy.caption}\n${currentCopy.hashtags.join(' ')}`.trim();
-    if (typeof navigator !== 'undefined' && 'share' in navigator) {
-      try {
-        await navigator.share({ title, text: full, url: `/api/assets/${assetId}/export` });
-      } catch {
-        // User cancelled share sheet
-      }
-    } else {
-      await handleCopyText();
-    }
-  };
+  const savedCopy = Object.fromEntries(
+    Object.entries(copy).map(([id, entry]) => [
+      id,
+      { ...entry, hashtags: entry.hashtags.filter(Boolean) },
+    ]),
+  );
 
   const Component = tpl?.component;
 
   return (
     <div className="grid gap-5 xl:grid-cols-[380px_1fr]">
-      <div className="space-y-3.5 rounded-[4px] border border-border bg-panel p-5">
+      <div className="min-w-0 space-y-3.5 rounded-[4px] border border-border bg-panel p-5">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-accent">
-            Live preview ({clampedIdx + 1}/{items.length})
+            Preview{items.length > 1 ? ` (${clampedIdx + 1} of ${items.length})` : ''}
           </span>
-          <label className="flex min-h-11 cursor-pointer items-center gap-2 text-muted">
-            <input
-              type="checkbox"
-              checked={showSafeZones}
-              onChange={(e) => setShowSafeZones(e.target.checked)}
-              className="size-4 rounded-[3px] border-border-field accent-[#7CC8F0]"
-            />
-            <span>Safe zones</span>
-          </label>
+          {kind === 'STORY' || kind === 'REEL' ? (
+            <label className="flex min-h-11 cursor-pointer items-center gap-2 text-muted">
+              <input
+                type="checkbox"
+                checked={showSafeZones}
+                onChange={(e) => setShowSafeZones(e.target.checked)}
+                className="size-4 rounded-[3px] border-border-field accent-[#7CC8F0]"
+              />
+              <span>Show what the app’s buttons cover</span>
+            </label>
+          ) : null}
         </div>
 
         <div
-          className="relative mx-auto overflow-hidden rounded-[3px] border border-border bg-panel-2"
-          style={{
-            width: Math.round(dims.width * previewScale),
-            height: Math.round(dims.height * previewScale),
-          }}
+          className="mx-auto w-full overflow-hidden rounded-[3px] border border-border bg-panel-2"
+          style={{ maxWidth: previewWidth }}
         >
           {Component ? (
-            <div
-              style={{
-                width: dims.width,
-                height: dims.height,
-                transform: `scale(${previewScale})`,
-                transformOrigin: 'top left',
-              }}
-            >
+            <FitCanvas width={dims.width} height={dims.height}>
               <Component
                 brand={brandKit}
                 scheme={colorScheme}
@@ -227,7 +226,7 @@ export function AssetStudio({
                 language={language}
                 data={renderData}
               />
-            </div>
+            </FitCanvas>
           ) : null}
         </div>
 
@@ -240,6 +239,7 @@ export function AssetStudio({
                   key={idx}
                   type="button"
                   aria-current={active ? 'true' : undefined}
+                  aria-label={studioItemName(kind, idx)}
                   onClick={() => setActiveIndex(idx)}
                   className={`min-h-11 min-w-11 cursor-pointer rounded-[4px] border px-3 font-mono text-xs ${
                     active
@@ -254,24 +254,28 @@ export function AssetStudio({
           </div>
         ) : null}
 
-        {headlineFit.overflow ? (
-          <div className="rounded-[4px] border border-warn bg-warn/12 px-3 py-2 text-xs text-warn">
-            Headline may overflow template slot at minimum font size ({headlineFit.fittedFontPx}px).
+        {mainTextTooLong ? (
+          <div
+            role="status"
+            className="rounded-[4px] border border-warn bg-warn/12 px-3 py-2 text-xs text-warn"
+          >
+            The main text is too long for this design and may be cut off. Shorten it.
           </div>
         ) : null}
       </div>
 
       <form
         action={formAction}
-        className="space-y-5 rounded-[4px] border border-border bg-panel p-5"
+        onSubmit={checkBeforeSave}
+        className="min-w-0 space-y-5 rounded-[4px] border border-border bg-panel p-5"
       >
-        <input type="hidden" name="specJson" value={JSON.stringify(spec)} />
-        <input type="hidden" name="copyJson" value={JSON.stringify(copy)} />
+        <input type="hidden" name="specJson" value={JSON.stringify(cleanSpec)} />
+        <input type="hidden" name="copyJson" value={JSON.stringify(savedCopy)} />
 
         <div className="grid gap-3.5 sm:grid-cols-3">
           <div>
             <label htmlFor="asset-title" className="mb-1.5 block text-[13px] font-semibold text-fg">
-              Asset title
+              Title
             </label>
             <input
               id="asset-title"
@@ -287,7 +291,7 @@ export function AssetStudio({
               htmlFor="asset-template"
               className="mb-1.5 block text-[13px] font-semibold text-fg"
             >
-              Template
+              Design
             </label>
             <select
               id="asset-template"
@@ -309,7 +313,7 @@ export function AssetStudio({
               htmlFor="asset-scheme"
               className="mb-1.5 block text-[13px] font-semibold text-fg"
             >
-              Color scheme
+              Colors
             </label>
             <select
               id="asset-scheme"
@@ -325,7 +329,7 @@ export function AssetStudio({
                 Dark
               </option>
               <option value="brand" className="bg-panel text-fg">
-                Brand Accent
+                Brand color
               </option>
             </select>
           </div>
@@ -333,89 +337,43 @@ export function AssetStudio({
 
         <div className="space-y-3.5 rounded-[4px] border border-border bg-bg p-4">
           <div className="font-mono text-[11px] uppercase tracking-[0.08em] text-accent">
-            {arrayKey ? `Item ${clampedIdx + 1} content` : 'Asset content'}
+            {items.length > 1 ? `${studioItemName(kind, clampedIdx)} text` : 'Text'}
           </div>
-          <div>
-            <label
-              htmlFor="asset-headline"
-              className="mb-1.5 flex items-center justify-between text-[13px] font-semibold text-fg"
-            >
-              <span>Headline / Hook</span>
-              <span className="font-mono text-[11px] font-normal text-muted">
-                {(renderData.headline ?? '').length} chars
-              </span>
-            </label>
-            <input
-              id="asset-headline"
+          {fields.map((field) => (
+            <StudioInput
+              key={`${clampedIdx}-${field.path.join('-')}`}
+              id={`studio-${clampedIdx}-${field.path.join('-')}`}
+              field={field}
+              value={readField(currentItem, field)}
               disabled={!canEdit}
-              value={renderData.headline ?? ''}
-              onChange={(e) => {
-                const key =
-                  'headline' in currentItem
-                    ? 'headline'
-                    : 'heading' in currentItem
-                      ? 'heading'
-                      : 'onScreenText' in currentItem
-                        ? 'onScreenText'
-                        : 'title' in currentItem
-                          ? 'title'
-                          : 'headline';
-                updateCurrentItemField(key, e.target.value);
-              }}
-              className={inputClass}
+              onChange={(value) => editField(field, value)}
             />
-          </div>
-
-          <div>
-            <label htmlFor="asset-body" className="mb-1.5 block text-[13px] font-semibold text-fg">
-              Body / Voiceover / Subtitle
-            </label>
-            <textarea
-              id="asset-body"
-              rows={3}
-              disabled={!canEdit}
-              value={
-                typeof currentItem.voiceover === 'string'
-                  ? currentItem.voiceover
-                  : (renderData.body ?? '')
-              }
-              onChange={(e) => {
-                const key =
-                  'voiceover' in currentItem
-                    ? 'voiceover'
-                    : 'subtitle' in currentItem
-                      ? 'subtitle'
-                      : 'body';
-                updateCurrentItemField(key, e.target.value);
-              }}
-              className={inputClass}
-            />
-          </div>
+          ))}
         </div>
 
         <div className="space-y-3.5 rounded-[4px] border border-border bg-bg p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap gap-1.5">
-              {(formatProfiles.length > 0 ? formatProfiles : ['instagram_feed']).map((pid) => {
-                const active = activeProfile === pid;
+              {platforms.map(({ id, label }) => {
+                const active = activeProfile === id;
                 return (
                   <button
-                    key={pid}
+                    key={id}
                     type="button"
                     aria-pressed={active}
-                    onClick={() => setActiveProfile(pid)}
-                    className={`min-h-11 cursor-pointer rounded-[4px] border px-3 font-mono text-xs ${
+                    onClick={() => setActiveProfile(id)}
+                    className={`min-h-11 cursor-pointer rounded-[4px] border px-3 text-xs ${
                       active
                         ? 'border-accent bg-accent/10 font-semibold text-accent'
                         : 'border-border-field text-fg-soft hover:text-fg'
                     }`}
                   >
-                    {pid}
+                    {label}
                   </button>
                 );
               })}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={handleCopyText}
@@ -423,18 +381,19 @@ export function AssetStudio({
               >
                 Copy caption
               </button>
-              <button
-                type="button"
-                onClick={handleNativeShare}
-                className={buttonClass({ variant: 'secondary', size: 'sm' })}
-              >
-                Share
-              </button>
+              {shareFiles.length > 0 ? (
+                <ShareButton
+                  files={shareFiles}
+                  title={title}
+                  text={captionText}
+                  downloadHref={`/api/assets/${assetId}/export`}
+                />
+              ) : null}
             </div>
           </div>
-          {copiedMsg ? (
+          {notice ? (
             <div role="status" className="text-xs text-accent">
-              {copiedMsg}
+              {notice}
             </div>
           ) : null}
 
@@ -445,7 +404,7 @@ export function AssetStudio({
             >
               <span>Caption</span>
               <span className="font-mono text-[11px] font-normal text-muted">
-                {currentCopy.caption.length} chars
+                {currentCopy.caption.length} characters
               </span>
             </label>
             <textarea
@@ -462,7 +421,7 @@ export function AssetStudio({
               htmlFor="asset-hashtags"
               className="mb-1.5 block text-[13px] font-semibold text-fg"
             >
-              Hashtags (space/comma separated)
+              Hashtags, separated by spaces
             </label>
             <input
               id="asset-hashtags"
@@ -470,7 +429,9 @@ export function AssetStudio({
               value={currentCopy.hashtags.join(' ')}
               onChange={(e) =>
                 updateProfileCopy({
-                  hashtags: e.target.value.split(/[\s,]+/).filter(Boolean),
+                  // The empty entry after a space is kept while typing, or the space
+                  // would vanish. It is not saved.
+                  hashtags: e.target.value.split(/[\s,]+/),
                 })
               }
               className={inputClass}
@@ -482,7 +443,8 @@ export function AssetStudio({
           <div className="flex flex-wrap items-center gap-3">
             <input
               name="note"
-              placeholder="Revision note (optional)"
+              aria-label="What did you change? (optional)"
+              placeholder="What did you change? (optional)"
               className={`${inputClass} max-w-xs`}
             />
             <button
@@ -494,10 +456,10 @@ export function AssetStudio({
               {pending ? <Spinner size={14} /> : null}
               <span>{pending ? 'Saving…' : 'Save and draw new files'}</span>
             </button>
-            {state.error ? (
+            {problem || state.error ? (
               <span role="alert" className="inline-flex items-center gap-1.5 text-xs text-danger">
                 <CrossMark size={9} color="#FF6B57" />
-                <span>{state.error}</span>
+                <span>{problem ?? state.error}</span>
               </span>
             ) : null}
             {state.ok && state.message ? (
@@ -509,5 +471,136 @@ export function AssetStudio({
         ) : null}
       </form>
     </div>
+  );
+}
+
+function StudioInput({
+  id,
+  field,
+  value,
+  disabled,
+  onChange,
+}: {
+  id: string;
+  field: StudioField;
+  value: string;
+  disabled: boolean;
+  onChange: (value: string) => void;
+}) {
+  const hintId = field.hint ? `${id}-hint` : undefined;
+  const shared = {
+    id,
+    value,
+    disabled,
+    maxLength: field.maxLength,
+    'aria-required': field.required,
+    'aria-describedby': hintId,
+    className: inputClass,
+    // Follows the text, so Arabic can be typed from the right.
+    dir: 'auto',
+  };
+  const multiline = field.input === 'text' || field.input === 'lines';
+
+  return (
+    <div>
+      <label htmlFor={id} className="mb-1.5 block text-[13px] font-semibold text-fg">
+        {field.label}
+      </label>
+      {multiline ? (
+        <textarea
+          {...shared}
+          rows={field.input === 'lines' ? 4 : 3}
+          onChange={(e) => onChange(e.target.value)}
+        />
+      ) : (
+        <input
+          {...shared}
+          inputMode={field.input === 'number' ? 'decimal' : undefined}
+          onChange={(e) => onChange(e.target.value)}
+        />
+      )}
+      {field.hint ? (
+        <p id={hintId} className="mt-1 text-xs text-muted">
+          {field.hint}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Hands the finished files to the phone's share sheet. A link would be useless to
+ * whoever receives it: everything here needs a sign-in.
+ */
+function ShareButton({
+  files,
+  title,
+  text,
+  downloadHref,
+}: {
+  files: Array<{ url: string; name: string }>;
+  title: string;
+  text: string;
+  downloadHref: string;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  // Browsers only open the share sheet shortly after a press. If loading a video
+  // took too long, the next press finds the files here and opens it at once.
+  const loaded = useRef<File[] | null>(null);
+
+  const share = async () => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      loaded.current ??= await Promise.all(
+        files.map(async ({ url, name }) => {
+          const response = await fetch(url);
+          if (!response.ok) throw new Error('The file could not be loaded.');
+          const blob = await response.blob();
+          return new File([blob], name, { type: blob.type });
+        }),
+      );
+      const data = { files: loaded.current, title, text };
+      if (!navigator.canShare?.(data)) {
+        setMessage('This browser cannot share files.');
+        return;
+      }
+      await navigator.share(data);
+    } catch (e) {
+      const name = e instanceof DOMException ? e.name : '';
+      // The person closed the share sheet.
+      if (name === 'AbortError') return;
+      setMessage(
+        name === 'NotAllowedError' && loaded.current
+          ? 'The files are ready. Press Share again.'
+          : 'The files could not be shared.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={share}
+        disabled={busy}
+        aria-busy={busy}
+        className={buttonClass({ variant: 'secondary', size: 'sm' })}
+      >
+        {busy ? <Spinner size={14} /> : null}
+        <span>{busy ? 'Preparing…' : 'Share'}</span>
+      </button>
+      {message ? (
+        <span role="status" className="text-xs text-fg-soft">
+          {message}{' '}
+          <a href={downloadHref} className="text-accent underline">
+            Download instead
+          </a>
+        </span>
+      ) : null}
+    </>
   );
 }

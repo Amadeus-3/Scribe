@@ -4,15 +4,18 @@ import {
   can,
   getAsset,
   getBrand,
+  getFormatProfile,
   getOrDefaultBrandKitSnapshot,
   loadClientAnswers,
   prisma,
   scopeFor,
+  type AssetDetailDTO,
 } from '@scribe/core';
 import type { AspectRatio, TemplateBrandKit, TemplateKind } from '@scribe/templates';
 import { requireActor } from '@/lib/session';
 import { getActiveBrandContext } from '@/lib/brand-context';
 import { longDay } from '@/lib/calendar-days';
+import { FORMAT_LABELS } from '@/lib/format-labels';
 import {
   Badge,
   Card,
@@ -35,6 +38,38 @@ import {
   restartAssetAction,
   updateAssetSpecAction,
 } from '@/server/actions';
+
+const CHECK_LABELS = { pass: 'All good', info: 'Note', warn: 'To check', fail: 'Problem' } as const;
+
+const REVIEW_LABELS: Record<AssetDetailDTO['reviews'][number]['decision'], string> = {
+  APPROVED: 'Approved',
+  CHANGES_REQUESTED: 'Changes requested',
+  REJECTED: 'Rejected',
+};
+
+const AI_LABEL_ADVICE: Record<AssetDetailDTO['aiDisclosure']['recommendedPlatformLabel'], string> =
+  {
+    none: 'No AI label is needed when you post this.',
+    ai_assisted: 'Written with help from AI. Say so if the platform asks.',
+    made_with_ai: 'Turn on the platform’s “made with AI” label when you post this.',
+  };
+
+/** What a person posts: the video, the PDF of a deck, or the images. */
+function filesToShare(asset: AssetDetailDTO): Array<{ url: string; name: string }> {
+  const outputs = asset.outputs.filter((output) => output.version === asset.currentVersion);
+  const file = (output: (typeof outputs)[number], name: string) => ({
+    url: `/api/media/${output.mediaFileId}`,
+    name,
+  });
+  const video = outputs.find((output) => output.role === 'final_video');
+  if (video) return [file(video, 'reel.mp4')];
+  const pdf = asset.kind === 'SLIDES' ? outputs.find((output) => output.role === 'pdf') : undefined;
+  if (pdf) return [file(pdf, 'slides.pdf')];
+  return outputs
+    .filter((output) => output.role === 'slide' || output.role === 'cover')
+    .sort((a, b) => a.index - b.index)
+    .map((output, i) => file(output, `image-${i + 1}.png`));
+}
 
 export default async function AssetDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -88,12 +123,16 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
       : '4:5'
   ) as AspectRatio;
 
+  const platforms = (
+    asset.formatProfiles.length > 0 ? asset.formatProfiles : ['instagram_feed']
+  ).map((profile) => ({ id: profile, label: getFormatProfile(profile)?.label ?? profile }));
+
   const latestApproval = asset.reviews.find((r) => r.decision === 'APPROVED') ?? null;
 
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow={`${brand.name} · ${asset.kind} · v${asset.currentVersion}`}
+        eyebrow={`${brand.name} · ${FORMAT_LABELS[asset.kind]} · v${asset.currentVersion}`}
         title={asset.title}
         description={[
           asset.scheduledOn ? `Planned for ${longDay(asset.scheduledOn)}` : null,
@@ -109,14 +148,14 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
               <SignatureTab actor={latestApproval.reviewerEmail} />
             ) : null}
             <Link href="/assets" className={buttonClass({ variant: 'secondary', size: 'sm' })}>
-              All assets
+              All pieces
             </Link>
             {canExport ? (
               <a
                 href={`/api/assets/${asset.id}/export`}
                 className={buttonClass({ variant: isClean ? 'primary' : 'secondary', size: 'sm' })}
               >
-                {isClean ? 'Download clean bundle (ZIP)' : 'Download DRAFT preview (ZIP)'}
+                {isClean ? 'Download files (ZIP)' : 'Download draft (ZIP)'}
               </a>
             ) : null}
           </div>
@@ -148,19 +187,20 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
           initialTemplateId={asset.templateId}
           aspectRatio={aspectRatio}
           language={asset.language}
-          formatProfiles={asset.formatProfiles}
+          platforms={platforms}
           brandKit={templateBrand}
           initialSpec={asset.spec as unknown as Record<string, unknown>}
           initialCopy={asset.copy}
           canEdit={canEdit}
+          shareFiles={canExport && isClean ? filesToShare(asset) : []}
           saveAction={updateAssetSpecAction.bind(null, asset.id)}
         />
       )}
 
       <div className="grid gap-4 lg:grid-cols-3">
         <Card
-          title="Human Review Gate"
-          description="Scribe never posts social media. Approving unlocks clean (non-watermarked) downloads for this exact version."
+          title="Your review"
+          description="Scribe never posts for you. Once you approve this version, you can download it without the draft watermark."
         >
           {canApprove ? (
             <div className="space-y-4">
@@ -216,24 +256,24 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
                 </>
               ) : (
                 <p className="text-xs text-muted">
-                  Current status is <strong>{asset.status}</strong>. Editing the spec above opens a
-                  new version in review.
+                  There is nothing to review right now. Saving a change above makes a new version,
+                  which then comes back here for review.
                 </p>
               )}
             </div>
           ) : (
-            <p className="text-xs text-muted">Viewers cannot approve or reject assets.</p>
+            <p className="text-xs text-muted">Your role cannot approve or reject this.</p>
           )}
         </Card>
 
         <Card
-          title="Automated QA (Advisory)"
-          description="Deterministic checks against format profiles, contrast, claims, and facts."
+          title="Automatic checks"
+          description="Length, readable colors, claims and facts. They help you review; you decide."
         >
           {asset.qaReport ? (
             <div className="space-y-2 text-xs">
               <div className="flex items-center gap-2">
-                <span>Overall:</span>
+                <span>Result:</span>
                 <Badge
                   tone={
                     asset.qaReport.overall === 'pass'
@@ -243,11 +283,11 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
                         : 'danger'
                   }
                 >
-                  {asset.qaReport.overall.toUpperCase()}
+                  {CHECK_LABELS[asset.qaReport.overall]}
                 </Badge>
               </div>
               {asset.qaReport.issues.length === 0 ? (
-                <p className="text-muted">All automated QA checks passed.</p>
+                <p className="text-muted">No problems found.</p>
               ) : (
                 <ul className="space-y-1.5">
                   {asset.qaReport.issues.map((issue, idx) => (
@@ -255,44 +295,41 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
                       key={`${issue.code}-${idx}`}
                       className="rounded-[4px] border border-border p-2"
                     >
-                      <span className="font-mono font-semibold uppercase text-fg">
-                        {issue.severity}
-                      </span>
-                      : <span className="text-muted">{issue.message}</span>
+                      <span className="font-semibold text-fg">{CHECK_LABELS[issue.severity]}</span>:{' '}
+                      <span className="text-muted">{issue.message}</span>
                     </li>
                   ))}
                 </ul>
               )}
             </div>
           ) : (
-            <p className="text-xs text-muted">No QA report recorded yet.</p>
+            <p className="text-xs text-muted">Not checked yet.</p>
           )}
         </Card>
 
         <Card
-          title="Per-Platform Downloads & History"
-          description="Download individual platform packages or inspect review history."
+          title="Downloads and history"
+          description="Get the files for one platform, or see past reviews."
         >
           <div className="space-y-3 text-xs">
             {canExport ? (
               <div className="flex flex-wrap gap-2">
-                {asset.formatProfiles.map((pid) => (
+                {platforms.map(({ id: profile, label }) => (
                   <a
-                    key={pid}
-                    href={`/api/assets/${asset.id}/export?profile=${encodeURIComponent(pid)}`}
+                    key={profile}
+                    href={`/api/assets/${asset.id}/export?profile=${encodeURIComponent(profile)}`}
                     className={buttonClass({ variant: 'secondary', size: 'sm' })}
                   >
-                    {pid} {isClean ? '✓' : '(DRAFT)'}
+                    {label} {isClean ? '' : '(draft)'}
                   </a>
                 ))}
               </div>
             ) : null}
 
             <div className="border-t border-border pt-2">
-              <div className="mb-1 font-semibold text-fg">AI Disclosure</div>
+              <div className="mb-1 font-semibold text-fg">AI label</div>
               <p className="text-muted">
-                Platform label recommendation:{' '}
-                <strong>{asset.aiDisclosure.recommendedPlatformLabel}</strong>
+                {AI_LABEL_ADVICE[asset.aiDisclosure.recommendedPlatformLabel]}
               </p>
             </div>
 
@@ -304,7 +341,7 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
                 <ul className="space-y-1">
                   {asset.reviews.map((r) => (
                     <li key={r.id} className="font-mono text-[11px] text-muted">
-                      v{r.version} · {r.decision} by {r.reviewerEmail}
+                      v{r.version} · {REVIEW_LABELS[r.decision]} by {r.reviewerEmail}
                       {r.reason ? ` — ${r.reason}` : ''}
                     </li>
                   ))}

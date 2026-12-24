@@ -85,7 +85,7 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
 
       <Card
         title="Live Brand Check"
-        description="Deterministic @scribe/templates previews rendered directly from your Brand Kit tokens."
+        description="See how your colors, fonts and logo look on each format."
       >
         <BrandCheckPreview brand={templateBrand} languages={brand.languages} />
       </Card>
