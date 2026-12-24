@@ -246,6 +246,13 @@ describe('fonts and social handles found on a site', () => {
     ).toEqual(['Playfair Display', 'Inter']);
   });
 
+  it('survives a broken font address', () => {
+    const link = (family: string) => `https://fonts.googleapis.com/css2?family=${family}`;
+    expect(
+      extractFontFamiliesFromText(`"${link('%E0%A4%A')}" "${link('Playfair+Display:wght@400')}"`),
+    ).toEqual(['Playfair Display']);
+  });
+
   it('takes a handle from a profile link, never from a post or a share button', () => {
     expect(
       extractSocialHandlesFromHtml(`

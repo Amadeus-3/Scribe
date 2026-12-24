@@ -184,10 +184,11 @@ export function extractFontFamiliesFromText(text: string): string[] {
   for (const match of text.matchAll(
     /fonts\.googleapis\.com\/css2?\?[^"'\s>]*family=([^&"'\s>]+)/gi,
   )) {
-    const raw = decodeURIComponent(match[1] ?? '')
-      .split(':')[0]
-      ?.replaceAll('+', ' ')
-      .trim();
+    // Unlike decodeURIComponent, this does not throw on an address that is broken.
+    const raw = new URLSearchParams(`family=${match[1] ?? ''}`)
+      .get('family')
+      ?.split(':')[0]
+      ?.trim();
     if (raw && isTextFont(raw)) found.add(raw);
   }
 
