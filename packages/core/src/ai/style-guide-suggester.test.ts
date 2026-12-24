@@ -45,12 +45,14 @@ describe('suggestStyleGuideWithOpenRouter', () => {
       text: async () => '',
     }));
 
-    const { suggestion, usage } = await suggestStyleGuideWithOpenRouter({
+    const onUsage = vi.fn();
+    const suggestion = await suggestStyleGuideWithOpenRouter({
       apiKey: 'openrouter-key',
       model: 'openai/gpt-4o-mini',
       siteName: 'Wisely Rich',
       siteUrl: 'https://example.com',
       siteText: 'Finance education.',
+      onUsage,
       fetchFn,
     });
 
@@ -62,7 +64,11 @@ describe('suggestStyleGuideWithOpenRouter', () => {
       }),
     );
     expect(suggestion.imagePromptInstructions).toBe('Create clean editorial finance visuals.');
-    expect(usage).toEqual({ inputTokens: 500, outputTokens: 300, cachedTokens: 0 });
+    expect(onUsage).toHaveBeenCalledWith({
+      inputTokens: 500,
+      outputTokens: 300,
+      cachedTokens: 0,
+    });
   });
 
   it('requires an API key', async () => {
