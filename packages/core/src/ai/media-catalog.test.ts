@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { fetchMediaCatalog, normalizeVideoModel, videoUsdPerSecond } from './media-catalog';
-import { DEFAULT_MEDIA_CATALOG, RECOMMENDED_MODELS } from './media-models';
+import { DEFAULT_MEDIA_CATALOG, RECOMMENDED_MODELS, resolveVoice } from './media-models';
+import { OpenRouterMediaError, isTemporaryMediaError } from './openrouter-http';
 
 const video = {
   id: 'alibaba/happywan',
@@ -133,5 +134,37 @@ describe('recommended models', () => {
         RECOMMENDED_MODELS[kind].map(({ id }) => id),
       );
     }
+  });
+});
+
+describe('resolveVoice', () => {
+  const model = { voices: ['george', 'sarah'] };
+
+  it('accepts a listed voice however it is typed, and the default', () => {
+    expect(resolveVoice(model, ' Sarah ')).toBe('sarah');
+    expect(resolveVoice(model, '')).toBe('default');
+    expect(resolveVoice(model, 'default')).toBe('default');
+  });
+
+  it('refuses a voice the model does not have, which would fail every reel', () => {
+    expect(resolveVoice(model, 'georges')).toBeNull();
+  });
+
+  it('trusts the person when the model lists no voices', () => {
+    expect(resolveVoice({ voices: [] }, 'My-Clone')).toBe('My-Clone');
+  });
+});
+
+describe('isTemporaryMediaError', () => {
+  it('is true only when trying again can help', () => {
+    const temporary = [408, 409, 429, 500, 503].map((s) => new OpenRouterMediaError('x', s));
+    const timeout = new DOMException('The operation timed out.', 'TimeoutError');
+    for (const err of [...temporary, timeout, new TypeError('fetch failed')]) {
+      expect(isTemporaryMediaError(err)).toBe(true);
+    }
+    for (const status of [400, 401, 402, 404]) {
+      expect(isTemporaryMediaError(new OpenRouterMediaError('x', status))).toBe(false);
+    }
+    expect(isTemporaryMediaError(new Error('no clip'))).toBe(false);
   });
 });

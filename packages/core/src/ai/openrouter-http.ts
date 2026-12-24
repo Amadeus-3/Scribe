@@ -30,6 +30,18 @@ export class OpenRouterMediaError extends Error {
   }
 }
 
+/** True when the same request may work a moment later: busy, down, or no answer. */
+export function isTemporaryMediaError(err: unknown): boolean {
+  if (err instanceof OpenRouterMediaError) {
+    const { status } = err;
+    return (
+      status !== undefined && (status === 408 || status === 409 || status === 429 || status >= 500)
+    );
+  }
+  // What `fetch` throws on a dropped connection, and on our own time limit.
+  return err instanceof TypeError || (err instanceof Error && err.name === 'TimeoutError');
+}
+
 export async function openRouterMediaRequest(options: {
   apiKey: string | undefined;
   /** Path under /api/v1, or a full URL the caller has already checked. */

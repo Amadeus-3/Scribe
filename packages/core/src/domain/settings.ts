@@ -17,7 +17,8 @@ export const SettingsSchema = z.object({
   monthly_budget_usd: z.number().nonnegative().default(50),
   per_article_cost_ceiling_usd: z.number().nonnegative().default(2),
   per_campaign_cost_ceiling_usd: z.number().nonnegative().default(5),
-  per_asset_cost_ceiling_usd: z.number().nonnegative().default(1),
+  // Room for a reel with a moving picture (up to about $1) and two rewrites.
+  per_asset_cost_ceiling_usd: z.number().nonnegative().default(3),
   campaign_image_pool_size: z.number().int().min(1).max(16).default(6),
 
   // Multi-media campaign autopilot & rendering (Plan §14.4)

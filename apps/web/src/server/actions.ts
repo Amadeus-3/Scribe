@@ -112,6 +112,7 @@ import {
   SettingsSchema,
   fetchMediaCatalog,
   findMediaModel,
+  resolveVoice,
   setOpenRouterApiKey,
   logger,
   type AssetKind,
@@ -1120,10 +1121,20 @@ export async function saveModelSettingsAction(
         return { ok: false, error: `Sync the catalog to use ${media[kind].model}.` };
       }
     }
-    // Voices belong to one model: keeping the old one would make every reel fail.
+    // Voices belong to one model, and a wrong one would make every reel fail.
+    const voiceModel = findMediaModel(current.media_catalog, 'voice', media.voice.model);
+    const voice = resolveVoice(voiceModel ?? { voices: [] }, media.voice.voice);
     const previous = current.media_models.voice;
-    if (media.voice.model !== previous.model && media.voice.voice === previous.voice) {
+    if (voice !== null) {
+      media.voice.voice = voice;
+    } else if (media.voice.model !== previous.model && media.voice.voice === previous.voice) {
+      // The voice was left over from the old model, not chosen for this one.
       media.voice.voice = 'default';
+    } else {
+      return {
+        ok: false,
+        error: `${media.voice.model} has no voice called “${media.voice.voice}”. Pick one from the list, or leave it empty.`,
+      };
     }
 
     await updateSetting(prisma, actor, 'models', {

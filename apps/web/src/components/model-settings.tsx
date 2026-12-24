@@ -284,7 +284,7 @@ export function ModelSettings({ settings, canEdit }: { settings: Settings; canEd
           <Field
             label="Cost limit per social asset (USD)"
             name="per_asset_cost_ceiling_usd"
-            hint="A clip that would go over it is skipped, and the picture stays still."
+            hint="A clip that would go over it is skipped, and the picture stays still. 0 means no limit."
           >
             <input
               id="per_asset_cost_ceiling_usd"

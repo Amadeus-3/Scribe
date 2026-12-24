@@ -95,8 +95,6 @@ Working end to end for Strapi sites. Known gaps:
 
 - WordPress publisher not implemented.
 - No direct posting to social networks: download approved pieces and post them.
-- Reels are captions only until an ElevenLabs or OpenAI key is saved in
-  Settings.
 - Playwright end-to-end coverage of the review gate is pending.
 
 ## Contributing

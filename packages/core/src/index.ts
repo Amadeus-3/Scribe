@@ -39,6 +39,7 @@ export * from './tenancy/scope';
 // Pipeline (autopilot)
 export * from './pipeline/pacing';
 export * from './pipeline/events';
+export * from './pipeline/inngest-server';
 
 // Notifications
 export * from './notify/review-digest';
