@@ -524,6 +524,10 @@ model Review {
   reason     String?
   createdAt  DateTime       @default(now())
 
+  /// The article version this decision was made on. Publishing needs an approval
+  /// of exactly the version it sends.
+  articleVersion Int?
+
   @@index([articleId])
 }
 

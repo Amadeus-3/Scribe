@@ -520,6 +520,11 @@ export async function publishToStrapi(input: PublishToStrapiInput): Promise<Stra
     if (e instanceof StrapiRequestError) {
       throw new StrapiPublishError(e.message, { permanent: e.permanent });
     }
+    if (e instanceof z.ZodError) {
+      throw new StrapiPublishError(
+        "Strapi sent an answer Scribe does not understand. Check the Strapi API URL and the collection API ID in the site's setup.",
+      );
+    }
     throw e;
   }
 }
