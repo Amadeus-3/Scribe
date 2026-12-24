@@ -3,7 +3,6 @@ import {
   prisma,
   getSettings,
   logger,
-  BudgetExceededError,
   systemActorFor,
   autoAssignArticleTaxonomy,
   generateArticleDraft,
@@ -11,11 +10,16 @@ import {
   generateArticleInlineImage,
   getOpenRouterApiKeyForImages,
   getOpenRouterApiKey,
+  holdKeywordClaim,
   recordKeywordSkipped,
   releaseKeyword,
+  resumeAutopilot,
+  settleFailedDraft,
   suggestArticleInlineImages,
   KeywordClaimedDataSchema,
   PIPELINE_EVENTS,
+  UNEXPECTED_DRAFT_FAILURE_MESSAGE,
+  type Actor,
 } from '@scribe/core';
 import { inngest } from '../inngest/client';
 import { eventTenant, eventTenantForFailure } from './tenant';
@@ -54,15 +58,35 @@ export const ARTICLE_AUTODRAFT_CONFIG = {
   concurrency: AUTODRAFT_CONCURRENCY,
 } as const;
 
+/** Long drafts take minutes. Node gives up on an answer that has not begun at 300 s. */
+const DRAFT_TIMEOUT_MS = 280_000;
+
 type EnrichmentOutcome = 'ok' | 'skipped' | 'failed';
+
+/** A stored key that cannot be read is treated as missing: saving it again fixes both. */
+async function readApiKey(actor: Actor): Promise<string | undefined> {
+  try {
+    return await getOpenRouterApiKey(prisma, actor);
+  } catch (error) {
+    logger.error(
+      {
+        organizationId: actor.organizationId,
+        error: error instanceof Error ? error.name : 'unknown',
+      },
+      'stored OpenRouter key could not be read',
+    );
+    return undefined;
+  }
+}
 
 export const articleAutodraft = inngest.createFunction(
   {
     ...ARTICLE_AUTODRAFT_CONFIG,
     onFailure: async ({ event }) => {
-      // Release to SKIPPED, never QUEUED. SKIPPED means "attempted, failed,
-      // needs a human" — releasing to QUEUED would let the next tick re-claim
-      // a structurally undraftable keyword and loop forever, 96 times a day.
+      // Failures of the writing itself are settled inside the draft step (see
+      // settleFailedDraft). What reaches this handler is a bug or a crash, and
+      // it releases to SKIPPED, never QUEUED: QUEUED would let the next tick
+      // re-claim an undraftable keyword and loop forever, 96 times a day.
       const inner = KeywordClaimedDataSchema.safeParse(event.data.event?.data);
       if (!inner.success) return;
       // Act only in the keyword's own organisation, and not at all for a
@@ -73,17 +97,25 @@ export const articleAutodraft = inngest.createFunction(
         { siteId: inner.data.siteId },
       );
       if (!tenant) return;
-      await releaseKeyword(prisma, inner.data.keywordId, 'SKIPPED', tenant.organizationId);
-      await recordKeywordSkipped(
-        prisma,
-        systemActorFor(tenant.organizationId),
-        inner.data.keywordId,
-        event.data.error?.message ?? 'autodraft failed',
+      logger.error(
+        { keywordId: inner.data.keywordId, error: event.data.error?.message },
+        'article run failed',
       );
+      await prisma.$transaction(async (tx) => {
+        const { keywordId } = inner.data;
+        // Nothing to release means the article was written before the failure.
+        if (!(await releaseKeyword(tx, keywordId, 'SKIPPED', tenant.organizationId))) return;
+        await recordKeywordSkipped(
+          tx,
+          systemActorFor(tenant.organizationId),
+          keywordId,
+          UNEXPECTED_DRAFT_FAILURE_MESSAGE,
+        );
+      });
     },
   },
   { event: PIPELINE_EVENTS.keywordClaimed },
-  async ({ event, step }) => {
+  async ({ event, step, attempt }) => {
     const data = KeywordClaimedDataSchema.parse(event.data);
     // The organisation is the keyword's, read from the database. Acting as its
     // system actor makes the API keys, settings and budget below that
@@ -104,13 +136,20 @@ export const articleAutodraft = inngest.createFunction(
 
     // FATAL: without a draft there is nothing to review.
     const drafted = await step.run('draft', async () => {
-      const apiKey = await getOpenRouterApiKey(prisma, actor).catch(() => undefined);
+      if (!(await holdKeywordClaim(prisma, data.keywordId, tenant.organizationId))) {
+        return { stopped: 'This keyword no longer needs an article.' };
+      }
       try {
         const article = await generateArticleDraft(
           prisma,
           actor,
-          { siteId: data.siteId, keyword: data.term, keywordId: data.keywordId },
-          { apiKey: apiKey ?? undefined },
+          {
+            siteId: data.siteId,
+            keyword: data.term,
+            keywordId: data.keywordId,
+            instructions: data.instructions,
+          },
+          { apiKey: await readApiKey(actor), timeoutMs: DRAFT_TIMEOUT_MS },
         );
         // Never return the DTO: it carries imageDataBase64, which would persist
         // multi-megabyte blobs into Inngest step state on every attempt.
@@ -119,16 +158,30 @@ export const articleAutodraft = inngest.createFunction(
           title: article.title,
           wordCount: article.wordCount,
           seoScore: article.seoReport?.score ?? null,
+          hasTaxonomy: article.categorySlug !== null || article.tagSlugs.length > 0,
         };
-      } catch (e) {
-        // The budget will not change inside a retry backoff, so retrying burns
-        // four runs for one deterministic outcome.
-        if (e instanceof BudgetExceededError) {
-          throw new NonRetriableError(e.message, { cause: e });
-        }
-        throw e;
+      } catch (error) {
+        logger.warn(
+          {
+            keywordId: data.keywordId,
+            attempt,
+            error: error instanceof Error ? error.message : 'unknown',
+          },
+          'article draft failed',
+        );
+        const outcome = await settleFailedDraft(prisma, actor, {
+          keywordId: data.keywordId,
+          error,
+          attempt,
+        });
+        if (outcome.retry) throw error;
+        return { stopped: outcome.reason };
       }
     });
+    if ('stopped' in drafted) return drafted;
+
+    // Whatever autopilot was waiting for, writing works again.
+    await step.run('resume-autopilot', () => resumeAutopilot(prisma, actor));
 
     const articleId = drafted.articleId;
     let taxonomy: EnrichmentOutcome = 'skipped';
@@ -159,12 +212,12 @@ export const articleAutodraft = inngest.createFunction(
       }
     };
 
-    if (settings.autopilot_assign_taxonomy) {
+    // The writer is offered the same lists, so ask again only when it chose nothing.
+    if (settings.autopilot_assign_taxonomy && !drafted.hasTaxonomy) {
       taxonomy = await step.run('taxonomy', () =>
         bestEffort('taxonomy', async () => {
-          const apiKey = await getOpenRouterApiKey(prisma, actor).catch(() => undefined);
           await autoAssignArticleTaxonomy(prisma, actor, articleId, {
-            apiKey: apiKey ?? undefined,
+            apiKey: await readApiKey(actor),
           });
         }),
       );
@@ -186,9 +239,8 @@ export const articleAutodraft = inngest.createFunction(
         bestEffort('suggest-inline-images', async () => {
           const existing = await prisma.articleImage.count({ where: { articleId } });
           if (existing > 0) return;
-          const apiKey = await getOpenRouterApiKey(prisma, actor).catch(() => undefined);
           await suggestArticleInlineImages(prisma, actor, articleId, {
-            apiKey: apiKey ?? undefined,
+            apiKey: await readApiKey(actor),
           });
         }),
       );
