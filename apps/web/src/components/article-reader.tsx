@@ -1,5 +1,5 @@
 import { Fragment, useMemo, type ReactNode } from 'react';
-import { parseMarkdownBlocks, type Block, type Inline } from '@/lib/markdown-blocks';
+import { parseMarkdownBlocks, type Block, type Inline } from '@scribe/core/markdown';
 
 function renderInline(nodes: Inline[]): ReactNode {
   return nodes.map((node, index) => {
@@ -72,12 +72,26 @@ function renderBlock(block: Block, key: number): ReactNode {
           {renderInline(block.children)}
         </blockquote>
       );
+    case 'code':
+      return (
+        <pre
+          key={key}
+          className="overflow-x-auto rounded-[4px] border border-border bg-panel-2 px-4 py-3 font-mono text-sm leading-6"
+        >
+          <code>{block.text}</code>
+        </pre>
+      );
     case 'rule':
       return <hr key={key} className="my-2 border-0 border-t border-border" />;
     case 'list': {
       const items = block.items.map((item, index) => (
         <li key={index} className="pl-1">
-          {renderInline(item)}
+          {renderInline(item.children)}
+          {item.lists.map((list, nested) => (
+            <div key={nested} className="mt-1.5">
+              {renderBlock(list, nested)}
+            </div>
+          ))}
         </li>
       ));
       return block.ordered ? (

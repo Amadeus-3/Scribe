@@ -10,7 +10,8 @@
     ".": "./src/index.ts",
     "./env": "./src/config/env.ts",
     "./logger": "./src/observability/logger.ts",
-    "./db": "./src/db/client.ts"
+    "./db": "./src/db/client.ts",
+    "./markdown": "./src/domain/markdown.ts"
   },
   "scripts": {
     "build": "prisma generate",
