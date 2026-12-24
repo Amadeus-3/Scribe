@@ -23,6 +23,29 @@ import {
 const lines = (value: unknown): string =>
   Array.isArray(value) ? value.filter((v) => typeof v === 'string').join('\n') : '';
 
+/** A saved form resets, and a select would go back to the value it first loaded
+ *  with: the key makes it start again from the saved one. */
+function ApprovalModeField({ cms, value }: { cms: string; value: 'DRAFT' | 'PUBLISHED' }) {
+  return (
+    <Field
+      label="When you approve an article"
+      name="publicationStatus"
+      hint={`A draft still has to be published in ${cms}.`}
+    >
+      <select
+        key={value}
+        id="publicationStatus"
+        name="publicationStatus"
+        defaultValue={value}
+        className={inputClass}
+      >
+        <option value="PUBLISHED">Publish it live right away</option>
+        <option value="DRAFT">Save it as a draft in {cms}</option>
+      </select>
+    </Field>
+  );
+}
+
 /** Everything that is set once per site. Finished parts stay folded. */
 export async function SiteSetupTab({ actor, site }: { actor: Actor; site: SiteDTO }) {
   const canEdit = can(actor.role, 'site.update');
@@ -56,14 +79,66 @@ export async function SiteSetupTab({ actor, site }: { actor: Actor; site: SiteDT
         <SetupSection
           id="cms"
           title="CMS connection"
-          description="Where approved articles are sent."
-          status={<Badge tone="warn">can&apos;t publish yet</Badge>}
-          needsAttention
+          description="WordPress login, and whether approving goes live or saves a draft."
+          status={credentialStatus}
+          needsAttention={!site.hasCredentials}
         >
-          <p className="text-sm text-muted">
-            Scribe can&apos;t publish to WordPress yet. You can still write and review articles for
-            this site. To publish from Scribe, change Article CMS to Strapi under Site details.
-          </p>
+          <ActionForm action={setCredentialsAction} submitLabel="Save WordPress login">
+            <input type="hidden" name="id" value={site.id} />
+            <input type="hidden" name="cmsType" value="WORDPRESS" />
+            <p className="text-sm text-muted">
+              In WordPress, sign in as an Author or Editor (not an administrator), open Profile, and
+              add a password named Scribe under Application Passwords.
+            </p>
+            <Field
+              label="WordPress username"
+              name="username"
+              hint="Articles appear under this user's name."
+            >
+              <input
+                id="username"
+                name="username"
+                required
+                defaultValue={credentialSummary.username ?? ''}
+                className={inputClass}
+                autoComplete="off"
+              />
+            </Field>
+            <Field
+              label="Application password"
+              name="applicationPassword"
+              hint={
+                site.hasCredentials
+                  ? 'Leave blank to keep the current one.'
+                  : 'Not the password you sign in to WordPress with.'
+              }
+            >
+              <input
+                id="applicationPassword"
+                name="applicationPassword"
+                type="password"
+                required={!site.hasCredentials}
+                className={inputClass}
+                autoComplete="off"
+              />
+            </Field>
+            <Field
+              label="WordPress address"
+              name="apiBaseUrl"
+              hint={`Only if WordPress is not at ${site.baseUrl}. Must start with https://.`}
+            >
+              <input
+                id="apiBaseUrl"
+                name="apiBaseUrl"
+                type="url"
+                defaultValue={credentialSummary.apiBaseUrl ?? ''}
+                placeholder="https://example.com/blog"
+                className={inputClass}
+                autoComplete="off"
+              />
+            </Field>
+            <ApprovalModeField cms="WordPress" value={credentialSummary.publicationStatus} />
+          </ActionForm>
         </SetupSection>
       ) : null}
 
@@ -234,22 +309,7 @@ export async function SiteSetupTab({ actor, site }: { actor: Actor; site: SiteDT
                   ) : null}
                 </select>
               </Field>
-              <Field
-                label="When you approve an article"
-                name="publicationStatus"
-                hint="A draft still has to be published in Strapi."
-              >
-                <select
-                  key={credentialSummary.publicationStatus}
-                  id="publicationStatus"
-                  name="publicationStatus"
-                  defaultValue={credentialSummary.publicationStatus}
-                  className={inputClass}
-                >
-                  <option value="PUBLISHED">Publish it live right away</option>
-                  <option value="DRAFT">Save it as a draft in Strapi</option>
-                </select>
-              </Field>
+              <ApprovalModeField cms="Strapi" value={credentialSummary.publicationStatus} />
             </div>
           </ActionForm>
         </SetupSection>
@@ -478,7 +538,11 @@ export async function SiteSetupTab({ actor, site }: { actor: Actor; site: SiteDT
                 className={inputClass}
               />
             </Field>
-            <Field label="Article CMS" name="cmsType">
+            <Field
+              label="Article CMS"
+              name="cmsType"
+              hint="Changing this removes the saved login, so you enter the new one."
+            >
               <select
                 key={site.cmsType}
                 id="cmsType"
@@ -487,16 +551,10 @@ export async function SiteSetupTab({ actor, site }: { actor: Actor; site: SiteDT
                 className={inputClass}
               >
                 <option value="STRAPI">Strapi</option>
-                {/* A site already on WordPress must keep its own option, or saving
-                    any other detail would quietly change its CMS. */}
-                <option value="WORDPRESS" disabled={site.cmsType !== 'WORDPRESS'}>
-                  {site.cmsType === 'WORDPRESS'
-                    ? "WordPress (can't publish yet)"
-                    : 'WordPress (coming later)'}
-                </option>
+                <option value="WORDPRESS">WordPress</option>
               </select>
             </Field>
-            <Field label="Default author" name="defaultAuthor">
+            <Field label="Default author" name="defaultAuthor" hint="Optional, Strapi only">
               <input
                 id="defaultAuthor"
                 name="defaultAuthor"

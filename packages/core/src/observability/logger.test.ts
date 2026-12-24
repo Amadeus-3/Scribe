@@ -53,7 +53,13 @@ describe('logger redaction', () => {
     });
 
     log.info(
-      { password: 'hunter2', apiKey: 'sk-secret', nested: { token: 'tok-abc' }, safe: 'visible' },
+      {
+        password: 'hunter2',
+        apiKey: 'sk-secret',
+        nested: { token: 'tok-abc' },
+        credentials: { applicationPassword: 'wp-secret', apiToken: 'strapi-secret' },
+        safe: 'visible',
+      },
       'message',
     );
 
@@ -61,6 +67,8 @@ describe('logger redaction', () => {
     expect(output).not.toContain('hunter2');
     expect(output).not.toContain('sk-secret');
     expect(output).not.toContain('tok-abc');
+    expect(output).not.toContain('wp-secret');
+    expect(output).not.toContain('strapi-secret');
     expect(output).toContain('[REDACTED]');
     expect(output).toContain('visible');
   });

@@ -427,6 +427,15 @@ function absoluteMediaUrl(strapiUrl: string, url: string): string {
 export const PUBLISH_ATTEMPT_LIMIT_MS = 15 * 60_000;
 const CLOCK_SKEW_MS = 60_000;
 
+/** Whether a post appeared while one of our attempts to send it was running. */
+export function createdDuringAttempt(createdAt: string, attempts: Date[]): boolean {
+  const created = Date.parse(createdAt);
+  return attempts.some((startedAt) => {
+    const elapsed = created - startedAt.getTime();
+    return elapsed >= -CLOCK_SKEW_MS && elapsed <= PUBLISH_ATTEMPT_LIMIT_MS;
+  });
+}
+
 /**
  * The post an earlier attempt of ours created when its answer got lost, or null
  * when the address is free.
@@ -486,11 +495,7 @@ async function findOwnEntry({
 
   const [entry] = entries;
   if (!entry) return null;
-  const createdAt = Date.parse(entry.createdAt ?? '');
-  const createdByUs = earlierAttempts.some((startedAt) => {
-    const elapsed = createdAt - startedAt.getTime();
-    return elapsed >= -CLOCK_SKEW_MS && elapsed <= PUBLISH_ATTEMPT_LIMIT_MS;
-  });
+  const createdByUs = createdDuringAttempt(entry.createdAt ?? '', earlierAttempts);
   if (entries.length === 1 && entry[titleField] === article.title && createdByUs) {
     return entry.documentId;
   }

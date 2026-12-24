@@ -27,6 +27,7 @@ import {
   getSite,
   setSiteCredentials,
   getSiteCredentials,
+  getSiteCredentialsSummary,
   setSiteStatus,
 } from './site-service';
 import { upsertStyleGuide } from './style-guide-service';
@@ -144,7 +145,45 @@ describe('CMS credentials (Spec §10.3): round-trip + never returned to client',
 
     // Worker-side decrypt round-trips back to the original.
     const decrypted = await getSiteCredentials(db, admin, site.id);
-    expect(decrypted).toEqual({ cmsType: 'WORDPRESS', ...creds });
+    expect(decrypted).toEqual({
+      cmsType: 'WORDPRESS',
+      publicationStatus: 'DRAFT',
+      ...creds,
+    });
+  });
+
+  it('returns only non-secret WordPress metadata to the admin panel', async () => {
+    const site = await createSite(db, admin, siteInput);
+    await expect(getSiteCredentialsSummary(db, admin, site.id)).resolves.toMatchObject({
+      publicationStatus: 'DRAFT',
+      hasSecret: false,
+    });
+    await setSiteCredentials(db, admin, site.id, {
+      cmsType: 'WORDPRESS',
+      apiBaseUrl: 'https://cms.example.com',
+      username: 'wp-bot',
+      applicationPassword: 'abcd efgh',
+      publicationStatus: 'PUBLISHED',
+    });
+    await expect(getSiteCredentialsSummary(db, admin, site.id)).resolves.toEqual({
+      cmsType: 'WORDPRESS',
+      apiBaseUrl: 'https://cms.example.com',
+      username: 'wp-bot',
+      publicationStatus: 'PUBLISHED',
+      hasSecret: true,
+    });
+  });
+
+  it('refuses a WordPress login that would travel unencrypted', async () => {
+    const site = await createSite(db, admin, { ...siteInput, baseUrl: 'http://old.example.com' });
+    const login = { cmsType: 'WORDPRESS', username: 'wp-bot', applicationPassword: 'abcd efgh' };
+    await expect(setSiteCredentials(db, admin, site.id, login)).rejects.toThrow(/https/);
+    await expect(getSiteCredentials(db, admin, site.id)).resolves.toBeNull();
+    await setSiteCredentials(db, admin, site.id, {
+      ...login,
+      apiBaseUrl: 'https://old.example.com',
+    });
+    await expect(getSiteCredentials(db, admin, site.id)).resolves.not.toBeNull();
   });
 
   it('stores Strapi credentials and returns only non-secret metadata to the admin panel', async () => {

@@ -11,6 +11,9 @@ import {
   approveArticle,
   generateArticleImage,
   generateArticleInlineImage,
+  getArticlePublishStatus,
+  getArticleWritingBrief,
+  listSiteTaxonomy,
   publishArticleToCms,
   rejectArticle,
   updateArticleDraft,
@@ -18,6 +21,7 @@ import {
   uploadArticleInlineImage,
   ArticlePublishError,
 } from './article-service';
+import { setSiteCredentials } from './site-service';
 
 const db = getTestPrisma();
 
@@ -692,5 +696,154 @@ describe('publish idempotency', () => {
     const audit = await db.auditLog.findFirstOrThrow({ where: { action: 'article.published' } });
     expect(audit.actorId).toBe(admin.id);
     expect(audit.actorType).toBe('human');
+  });
+});
+
+describe('WordPress sites', () => {
+  /** A WordPress that accepts everything and remembers what was saved. */
+  function wordPress() {
+    const saves: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const fetchFn = vi.fn(async (url: string, init?: { method?: string; body?: unknown }) => {
+      const path = new URL(url).pathname.replace('/wp-json/wp/v2', '');
+      if (init?.method !== 'POST') {
+        if (path === '/posts/42') return Response.json({ id: 42, status: 'publish' });
+        if (path === '/categories')
+          return Response.json([{ id: 3, slug: 'guides', name: 'Guides' }]);
+        return Response.json([]);
+      }
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      saves.push({ path, body });
+      return Response.json({
+        id: 42,
+        status: body.status,
+        link: 'https://blog.example.com/2026/12/a-title/',
+      });
+    });
+    return { fetchFn, saves };
+  }
+
+  const connect = (publicationStatus: 'DRAFT' | 'PUBLISHED') =>
+    setSiteCredentials(db, admin, siteId, {
+      cmsType: 'WORDPRESS',
+      username: 'scribe',
+      applicationPassword: 'abcd efgh',
+      publicationStatus,
+    });
+
+  const rename = (title: string) =>
+    updateArticleDraft(db, admin, articleId, {
+      title,
+      slug: 'a-title',
+      metaDescription: 'Short.',
+      contentMarkdown: 'Body.',
+    });
+
+  it('need the same human approval, and nothing is sent without it', async () => {
+    await connect('PUBLISHED');
+    const wp = wordPress();
+    await expect(
+      publishArticleToCms(db, { id: admin.id }, articleId, { fetchFn: wp.fetchFn }),
+    ).rejects.toThrow(/Approve the article/);
+    await approveArticle(db, admin, articleId);
+    await expect(
+      publishArticleToCms(db, systemActorFor(admin.organizationId) as never, articleId, {
+        fetchFn: wp.fetchFn,
+      }),
+    ).rejects.toBeInstanceOf(HumanActorRequiredError);
+    expect(wp.fetchFn).not.toHaveBeenCalled();
+  });
+
+  it('get the approved article once, and later versions in the same post', async () => {
+    await connect('PUBLISHED');
+    await db.article.update({ where: { id: articleId }, data: { categorySlug: 'guides' } });
+    const wp = wordPress();
+    const send = () =>
+      publishArticleToCms(db, { id: admin.id }, articleId, { fetchFn: wp.fetchFn });
+
+    await approveArticle(db, admin, articleId);
+    await send();
+    await send();
+    expect(wp.saves).toEqual([
+      {
+        path: '/posts',
+        body: expect.objectContaining({ title: 'A Title', status: 'publish', categories: [3] }),
+      },
+    ]);
+    await expect(
+      db.publishRecord.findFirstOrThrow({ where: { articleId } }),
+    ).resolves.toMatchObject({
+      status: 'success',
+      url: 'https://blog.example.com/2026/12/a-title/',
+    });
+
+    await rename('A Better Title');
+    await approveArticle(db, admin, articleId);
+    await send();
+    expect(wp.saves.at(-1)).toMatchObject({
+      path: '/posts/42',
+      body: { title: 'A Better Title' },
+    });
+  });
+
+  it('record why WordPress refused, and do not retry by themselves', async () => {
+    await connect('PUBLISHED');
+    await approveArticle(db, admin, articleId);
+    const fetchFn = vi.fn(async () =>
+      Response.json({ code: 'incorrect_password', message: 'Wrong password.' }, { status: 401 }),
+    );
+    await expect(
+      publishArticleToCms(db, { id: admin.id }, articleId, { fetchFn }),
+    ).rejects.toMatchObject({ name: 'ArticlePublishError', permanent: true });
+    await expect(getArticlePublishStatus(db, admin, articleId)).resolves.toMatchObject({
+      phase: 'failed',
+      reason: expect.stringMatching(/application password/),
+    });
+  });
+
+  it('say whether approving goes live or saves a draft', async () => {
+    for (const [status, mode] of [
+      ['DRAFT', 'draft'],
+      ['PUBLISHED', 'live'],
+    ] as const) {
+      await connect(status);
+      await expect(getArticlePublishStatus(db, admin, articleId)).resolves.toMatchObject({
+        target: { mode, blocker: null },
+      });
+    }
+  });
+
+  it('do not mix up post numbers with a CMS the site used before', async () => {
+    await approveArticle(db, admin, articleId);
+    await publishArticleToCms(db, { id: admin.id }, articleId, { fetchFn: okFetch() });
+    await connect('PUBLISHED');
+    await rename('Moved to WordPress');
+    await approveArticle(db, admin, articleId);
+    const wp = wordPress();
+    await publishArticleToCms(db, { id: admin.id }, articleId, { fetchFn: wp.fetchFn });
+    expect(wp.saves.map((save) => save.path)).toEqual(['/posts']);
+
+    await setSiteCredentials(db, admin, siteId, { cmsType: 'STRAPI', apiToken: 't' });
+    await rename('Back to Strapi');
+    await approveArticle(db, admin, articleId);
+    const strapi = okFetch();
+    await publishArticleToCms(db, { id: admin.id }, articleId, { fetchFn: strapi });
+    const updates = strapi.mock.calls.filter(([, init]) => init?.method === 'PUT');
+    expect(updates.map(([url]) => url)).toEqual([expect.stringMatching(/\/doc_1(\?|$)/)]);
+  });
+
+  it('offer their own categories and tags', async () => {
+    await connect('DRAFT');
+    await expect(
+      listSiteTaxonomy(db, admin, siteId, { fetchFn: wordPress().fetchFn }),
+    ).resolves.toEqual({ categories: [{ name: 'Guides', slug: 'guides' }], tags: [] });
+  });
+
+  it('are linked to by the address WordPress gave the post', async () => {
+    await connect('PUBLISHED');
+    await approveArticle(db, admin, articleId);
+    await publishArticleToCms(db, { id: admin.id }, articleId, { fetchFn: wordPress().fetchFn });
+    await db.styleGuide.create({ data: { siteId, systemPrompt: 'Write plainly.' } });
+    const brief = await getArticleWritingBrief(db, admin, { siteId, keyword: 'another keyword' });
+    expect(JSON.stringify(brief)).toContain('https://blog.example.com/2026/12/a-title/');
   });
 });

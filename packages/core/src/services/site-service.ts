@@ -5,9 +5,9 @@ import { encryptSecret, decryptSecret } from '../crypto/encryption';
 import type { Db } from '../db/types';
 import { slugifyBrandName } from '../domain/brand';
 import { normalizeArticlePathPrefix } from '../domain/internal-links';
+import { UserFacingError } from '../domain/user-facing-error';
 import {
   CmsCredentialsSchema,
-  LegacyWordPressCredentialsSchema,
   SiteInputSchema,
   type CmsCredentials,
   type SiteCredentialsSummary,
@@ -73,11 +73,6 @@ function parseCmsCredentials(cmsType: CmsType, raw: unknown): CmsCredentials {
   const base = raw && typeof raw === 'object' ? raw : {};
   const candidate = 'cmsType' in base ? base : { cmsType, ...base };
 
-  if (cmsType === 'WORDPRESS') {
-    const legacy = LegacyWordPressCredentialsSchema.safeParse(raw);
-    if (legacy.success) return legacy.data;
-  }
-
   return CmsCredentialsSchema.parse(candidate);
 }
 
@@ -113,10 +108,13 @@ function toCredentialsSummary(
     };
   }
 
+  const wordPress = credentials?.cmsType === 'WORDPRESS' ? credentials : null;
   return {
     cmsType: 'WORDPRESS',
-    username: credentials?.cmsType === 'WORDPRESS' ? credentials.username : null,
-    hasSecret: credentials?.cmsType === 'WORDPRESS' && credentials.applicationPassword.length > 0,
+    apiBaseUrl: wordPress?.apiBaseUrl ?? null,
+    username: wordPress?.username ?? null,
+    publicationStatus: wordPress?.publicationStatus ?? 'DRAFT',
+    hasSecret: Boolean(wordPress?.applicationPassword),
   };
 }
 
@@ -359,6 +357,17 @@ export async function setSiteCredentials(
       organizationId: scoped.organizationId,
       brandId: scoped.brandId,
     });
+    if (parsed.cmsType === 'WORDPRESS' && !parsed.apiBaseUrl) {
+      const { baseUrl } = await tx.site.findUniqueOrThrow({
+        where: { id },
+        select: { baseUrl: true },
+      });
+      if (!baseUrl.startsWith('https://')) {
+        throw new UserFacingError(
+          "This site's own address is not https, so the password could be read on the way. Enter a WordPress address that starts with https://.",
+        );
+      }
+    }
     // Only after the scope check: encrypting needs the server key, and a caller
     // without access must get a 404, not a configuration error.
     const ciphertext = encryptSecret(JSON.stringify(parsed));
@@ -377,7 +386,12 @@ export async function setSiteCredentials(
       // Never record the secret itself.
       metadata:
         parsed.cmsType === 'WORDPRESS'
-          ? { cmsType: parsed.cmsType, username: parsed.username }
+          ? {
+              cmsType: parsed.cmsType,
+              apiBaseUrl: parsed.apiBaseUrl,
+              username: parsed.username,
+              publicationStatus: parsed.publicationStatus,
+            }
           : {
               cmsType: parsed.cmsType,
               apiBaseUrl: parsed.apiBaseUrl,

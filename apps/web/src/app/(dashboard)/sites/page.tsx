@@ -76,9 +76,7 @@ export default async function SitesPage() {
                         <StatusBadge status={s.status} />
                       </td>
                       <td>
-                        {s.cmsType === 'WORDPRESS' ? (
-                          <Badge tone="warn">can&apos;t publish yet</Badge>
-                        ) : s.hasCredentials ? (
+                        {s.hasCredentials ? (
                           <Badge tone="ok">configured</Badge>
                         ) : (
                           <Badge tone="warn">missing</Badge>
@@ -109,7 +107,7 @@ export default async function SitesPage() {
                   description: 'Name, public URL, CMS type.',
                   done: sites.length > 0,
                 },
-                { label: 'Connect CMS', description: 'Save the Strapi token and article fields.' },
+                { label: 'Connect CMS', description: 'Save the WordPress or Strapi login.' },
                 { label: 'Save style guide', description: 'Let AI suggest context, then edit it.' },
                 { label: 'Generate draft', description: 'Pick a keyword and review the result.' },
               ]}
@@ -171,12 +169,10 @@ export default async function SitesPage() {
                 <Field label="Article CMS" name="cmsType">
                   <select id="cmsType" name="cmsType" defaultValue="STRAPI" className={inputClass}>
                     <option value="STRAPI">Strapi</option>
-                    <option value="WORDPRESS" disabled>
-                      WordPress (coming later)
-                    </option>
+                    <option value="WORDPRESS">WordPress</option>
                   </select>
                 </Field>
-                <Field label="Default author" name="defaultAuthor" hint="Optional CMS author">
+                <Field label="Default author" name="defaultAuthor" hint="Optional, Strapi only">
                   <input id="defaultAuthor" name="defaultAuthor" className={inputClass} />
                 </Field>
               </ActionForm>

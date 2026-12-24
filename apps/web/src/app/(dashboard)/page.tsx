@@ -134,7 +134,7 @@ export default async function DashboardHome() {
                   label: 'Connect a site',
                   description: step1Done
                     ? `Done · ${configuredSites} site${configuredSites === 1 ? '' : 's'} with CMS credentials saved`
-                    : 'Add your website address and your Strapi key',
+                    : 'Add your website address and your WordPress or Strapi login',
                   href: '/sites',
                   done: step1Done,
                   actionLabel: step1Done ? 'Edit' : 'Connect site',

@@ -88,6 +88,7 @@ import {
   PAGE_TIMEOUT_MS,
   StyleGuideSuggestionError,
   ArticleDraftError,
+  CmsRequestError,
   StrapiTaxonomyError,
   assertWithinBudget,
   recordUsage,
@@ -395,12 +396,15 @@ export async function setCredentialsAction(
           }
         : {
             cmsType: 'WORDPRESS',
+            apiBaseUrl: optStr(formData.get('apiBaseUrl')),
             username: str(formData.get('username')),
             applicationPassword:
               enteredWordPressPassword ??
               (existingCredentials?.cmsType === 'WORDPRESS'
                 ? existingCredentials.applicationPassword
                 : ''),
+            publicationStatus:
+              str(formData.get('publicationStatus')) === 'PUBLISHED' ? 'PUBLISHED' : 'DRAFT',
           },
     );
     revalidatePath(`/sites/${id}`);
@@ -735,7 +739,7 @@ export async function autoAssignTaxonomyAction(
       );
       return { ok: false, error: e.message };
     }
-    if (e instanceof StrapiTaxonomyError) {
+    if (e instanceof StrapiTaxonomyError || e instanceof CmsRequestError) {
       logger.warn(
         { action: 'article.taxonomy.assign', errorMessage: e.message },
         'CMS lists unavailable',
