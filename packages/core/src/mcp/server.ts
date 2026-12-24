@@ -1108,7 +1108,10 @@ export function createScribeMcpServer(
         kind: z.enum(['POST', 'CAROUSEL', 'STORY', 'SLIDES', 'REEL']),
         title: z.string().min(1).max(200),
         templateId: z.string().min(1),
-        aspectRatio: z.enum(['4:5', '1:1', '9:16', '16:9']).default('4:5'),
+        aspectRatio: z
+          .enum(['4:5', '1:1', '9:16', '16:9'])
+          .optional()
+          .describe('Leave out to use the usual shape for the kind (a REEL or STORY is 9:16).'),
         language: z.string().min(2).max(16).default('en'),
         formatProfiles: z.array(z.string().min(1)).default([]),
         spec: z.unknown().optional(),
