@@ -1,6 +1,6 @@
 import { defineTemplate } from '../registry';
 import { fitTextSlot } from '../text-fit';
-import { TemplateCanvas, resolveFontStack } from './shared';
+import { BrandLogo, TemplateCanvas, resolveFontStack } from './shared';
 
 const REEL_SLOTS = {
   onScreenText: { maxChars: 90, maxLines: 4, minFontPx: 44, maxFontPx: 72, boxWidthPx: 820 },
@@ -55,6 +55,19 @@ export const ReelKineticTemplate = defineTemplate({
             }}
           />
         ) : null}
+
+        {/* Just below the strip the apps cover with their own controls. */}
+        <BrandLogo
+          brand={brand}
+          heightPx={hasBackdrop ? 88 : 64}
+          style={{
+            position: 'absolute',
+            top: 240,
+            insetInlineStart: 72,
+            boxSizing: 'border-box',
+            ...(hasBackdrop ? { ...panel, padding: '12px 20px' } : {}),
+          }}
+        />
 
         <div
           style={{
