@@ -105,6 +105,16 @@ describe('editing an asset', () => {
     expect((await read(id)).spec).toMatchObject(EDITED);
   });
 
+  it('shows why a piece failed before its writing even started, and lets it be restarted', async () => {
+    const id = await assetIn('QUEUED');
+    await markAssetFailed(db, SYSTEM, id, 'Add an OpenRouter API key in Settings.');
+    expect(await read(id)).toMatchObject({
+      status: 'GENERATION_FAILED',
+      renderError: 'Add an OpenRouter API key in Settings.',
+    });
+    expect((await requeueAsset(db, editor, id)).mode).toBe('generate');
+  });
+
   it('still only draws the edit after the drawing fails and is restarted', async () => {
     const id = await assetIn('GENERATION_FAILED');
     await updateAssetSpec(db, editor, id, { spec: EDITED });

@@ -314,7 +314,7 @@ export async function markAssetFailed(
   const scoped = await assertAssetInScope(db, assetId, resolveScope(actor, scope));
   const asset = await db.mediaAsset.findUniqueOrThrow({ where: { id: assetId } });
   const to =
-    asset.status === 'GENERATING'
+    asset.status === 'QUEUED' || asset.status === 'GENERATING'
       ? 'GENERATION_FAILED'
       : asset.status === 'RENDERING'
         ? 'RENDER_FAILED'

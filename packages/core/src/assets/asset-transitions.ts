@@ -40,6 +40,8 @@ export const ASSET_TRANSITIONS: Record<
   QUEUED: [
     { to: 'GENERATING', allow: 'system' },
     { to: 'RENDERING', allow: 'system' },
+    // A run can fail before it starts writing, e.g. without an AI key.
+    { to: 'GENERATION_FAILED', allow: 'system' },
     ...EDITED_EDGES,
     ARCHIVE_EDGE,
   ],

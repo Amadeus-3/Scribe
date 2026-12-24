@@ -12,6 +12,7 @@ import { STUDIO_ENABLED } from '@/lib/features';
 import { inboxCount } from '@/lib/inbox';
 import { signOutAction } from '@/server/auth-actions';
 import { BrandSwitcher } from '@/components/brand-switcher';
+import { PageSlot } from '@/components/page-slot';
 import { DashboardSidebar } from '@/components/dashboard-sidebar';
 import { Badge, buttonClass } from '@/components/ui';
 
@@ -78,7 +79,7 @@ export default async function DashboardLayout({ children }: { children: ReactNod
           </div>
         </header>
         <main className="mx-auto w-full max-w-[1240px] flex-1 min-w-0 px-4 py-6 sm:px-7 sm:py-8">
-          {children}
+          <PageSlot>{children}</PageSlot>
         </main>
       </div>
     </div>
