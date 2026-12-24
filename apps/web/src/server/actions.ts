@@ -24,6 +24,7 @@ import {
   createMediaStorageFromEnv,
   uploadMediaFile,
   deleteMediaFile,
+  findAssetUsingImage,
   requeueAsset,
   createCampaign,
   saveCampaignBrief,
@@ -114,6 +115,7 @@ import {
   findMediaModel,
   setOpenRouterApiKey,
   logger,
+  UserFacingError,
   type AssetKind,
   type BrandStatus,
   type SettingKey,
@@ -1848,8 +1850,15 @@ export async function deleteMediaAssetFileAction(
         // Deliberately not narrowed to the organisation: deleteMediaFile only
         // calls this after proving the file is in the actor's scope, and any
         // rendered output still pointing at the file must block the delete.
-        checkExtraReferences: async (fid) =>
-          (await prisma.assetOutput.count({ where: { mediaFileId: fid } })) > 0,
+        checkExtraReferences: async (fid) => {
+          const user = await findAssetUsingImage(prisma, actor, fid);
+          if (user) {
+            throw new UserFacingError(
+              `“${user.title}” uses this picture, so it cannot be deleted. Archive that piece first.`,
+            );
+          }
+          return (await prisma.assetOutput.count({ where: { mediaFileId: fid } })) > 0;
+        },
       },
       scope,
     );
