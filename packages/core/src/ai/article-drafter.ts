@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { LlmUsage } from '../cost/usage';
 import {
   OpenRouterChatError,
+  PAGE_TIMEOUT_MS,
   completeOpenRouterJson,
   type AiFailure,
   type ChatFetch,
@@ -308,6 +309,8 @@ export function buildArticleDraftMessages({
 const MAX_DRAFT_TOKENS = 16_000;
 /** Picking a category or proposing images takes a few hundred tokens. */
 const MAX_HELPER_TOKENS = 6_000;
+/** Short answers, and the CMS may need up to 20 s first to list its categories. */
+const HELPER_TIMEOUT_MS = 90_000;
 
 export async function draftArticleWithOpenRouter({
   apiKey,
@@ -323,7 +326,7 @@ export async function draftArticleWithOpenRouter({
   internalLinks,
   revision,
   onUsage,
-  timeoutMs,
+  timeoutMs = PAGE_TIMEOUT_MS,
   fetchFn,
 }: {
   apiKey?: string;
@@ -447,6 +450,7 @@ export async function classifyArticleTaxonomyWithOpenRouter({
     messages: buildArticleClassificationMessages({ title, contentMarkdown, keyword, taxonomy }),
     temperature: 0,
     maxTokens: MAX_HELPER_TOKENS,
+    timeoutMs: HELPER_TIMEOUT_MS,
     reasoningEffort: 'low',
     schema: ArticleClassificationSchema,
     onUsage,
@@ -529,6 +533,7 @@ export async function suggestInlineImagesWithOpenRouter({
     }),
     temperature: 0.2,
     maxTokens: MAX_HELPER_TOKENS,
+    timeoutMs: HELPER_TIMEOUT_MS,
     reasoningEffort: 'low',
     schema: SuggestedInlineImagesSchema,
     onUsage,

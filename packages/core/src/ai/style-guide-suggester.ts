@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { LlmUsage } from '../cost/usage';
 import {
   OpenRouterChatError,
+  PAGE_TIMEOUT_MS,
   completeOpenRouterJson,
   type AiFailure,
   type ChatFetch,
@@ -85,6 +86,7 @@ export async function suggestStyleGuideWithOpenRouter({
   siteText,
   notes,
   onUsage,
+  timeoutMs = PAGE_TIMEOUT_MS,
   fetchFn,
 }: {
   apiKey?: string;
@@ -95,6 +97,7 @@ export async function suggestStyleGuideWithOpenRouter({
   notes?: string;
   /** Runs once the answer is in and before it is checked: a rejected one costs money too. */
   onUsage?: (usage: LlmUsage) => void | Promise<void>;
+  timeoutMs?: number;
   fetchFn?: ChatFetch;
 }): Promise<SuggestedStyleGuide> {
   try {
@@ -107,6 +110,7 @@ export async function suggestStyleGuideWithOpenRouter({
       reasoningEffort: 'low',
       schema: SuggestedStyleGuideSchema,
       onUsage,
+      timeoutMs,
       fetchFn,
     });
   } catch (e) {

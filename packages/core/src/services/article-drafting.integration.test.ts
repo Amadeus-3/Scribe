@@ -1,7 +1,9 @@
+import type { Prisma, PrismaClient } from '@prisma/client';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTestBrand, createTestUser, getTestPrisma, truncateAll } from '../test/db';
 import type { Actor } from '../auth/authorize';
 import { AuthorizationError } from '../auth/authorize';
+import { asMcpActor } from '../auth/mcp-actor';
 import { systemActorFor } from '../auth/system-actor';
 import { ArticleDraftError } from '../ai/article-drafter';
 import { LOW_BALANCE_MESSAGE, NO_API_KEY_MESSAGE } from '../ai/openrouter-chat';
@@ -12,9 +14,14 @@ import { CrossTenantAccessError } from '../tenancy/scope';
 import {
   autoAssignArticleTaxonomy,
   claimArticleRequest,
+  failArticleRegeneration,
   generateArticleDraft,
+  getArticleRegeneration,
   regenerateArticleDraft,
+  requestArticleRegeneration,
+  updateArticleDraft,
   updateArticleKeyword,
+  updateExternalArticleDraft,
 } from './article-service';
 import {
   claimNextKeyword,
@@ -251,6 +258,7 @@ describe('autoAssignArticleTaxonomy', () => {
         keywordId: keyword.id,
         status: 'PENDING_REVIEW',
         title: 'Saving',
+        currentVersion: 1,
         contentMarkdown: 'Body',
         categorySlug: 'guides',
         tagSlugs: ['saving'],
@@ -268,12 +276,148 @@ describe('autoAssignArticleTaxonomy', () => {
     expect(saved).toMatchObject({ categorySlug: 'guides', tagSlugs: ['saving'] });
   });
 
+  it('sends a signed article back to review, because the site receives the choice', async () => {
+    const id = await chosenArticle();
+    await db.article.update({ where: { id }, data: { status: 'APPROVED' } });
+    const saved = await autoAssignArticleTaxonomy(db, editor, id, {
+      apiKey: 'k',
+      fetchFn: cmsThen('{"categorySlug":"saving","tagSlugs":[]}'),
+    });
+    expect(saved).toMatchObject({
+      status: 'PENDING_REVIEW',
+      currentVersion: 2,
+      categorySlug: 'saving',
+      tagSlugs: ['saving'],
+    });
+  });
+
+  it('leaves the approval alone when nothing changes', async () => {
+    const id = await chosenArticle();
+    await db.article.update({ where: { id }, data: { status: 'APPROVED' } });
+    const saved = await autoAssignArticleTaxonomy(db, editor, id, {
+      apiKey: 'k',
+      fetchFn: cmsThen('{"categorySlug":"guides","tagSlugs":["saving"]}'),
+    });
+    expect(saved).toMatchObject({ status: 'APPROVED', currentVersion: 1 });
+  });
+
   it('records the cost of an unusable answer', async () => {
     const id = await chosenArticle();
     await expect(
       autoAssignArticleTaxonomy(db, editor, id, { apiKey: 'k', fetchFn: cmsThen('no idea') }),
     ).rejects.toBeInstanceOf(ArticleDraftError);
     expect(await spend()).toEqual([{ purpose: 'classify_taxonomy', articleId: id, cost: 0.1 }]);
+  });
+});
+
+describe('changing an article while something else changes it', () => {
+  const read = (id: string) => db.article.findUniqueOrThrow({ where: { id } });
+  const draftArticle = async () =>
+    (
+      await generateArticleDraft(
+        db,
+        admin,
+        { siteId, keyword: 'saving' },
+        { apiKey: 'k', fetchFn: provider(draftJson()) },
+      )
+    ).id;
+
+  /** Commits another change to the article only once `change` is waiting for it. */
+  async function whileSaving<T>(
+    id: string,
+    data: Prisma.ArticleUpdateInput,
+    change: () => Promise<T>,
+  ): Promise<T> {
+    let started = (): void => undefined;
+    const locked = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const saving = db.$transaction(
+      async (tx) => {
+        await tx.article.update({ where: { id }, data });
+        started();
+        for (let waiting = 0n; waiting === 0n; ) {
+          const rows = await db.$queryRaw<Array<{ count: bigint }>>`
+            SELECT count(*) FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+          waiting = rows[0]?.count ?? 0n;
+        }
+      },
+      { timeout: 20_000 },
+    );
+    await locked;
+    const [result] = await Promise.all([change(), saving]);
+    return result;
+  }
+
+  const picture = { currentVersion: { increment: 1 }, imageMimeType: 'image/png' };
+  const fromChat = {
+    title: 'From chat',
+    contentMarkdown: 'Useful guidance. '.repeat(80),
+    overrideReason: 'A short test text.',
+  };
+
+  it('never gives a regeneration the version of a picture saved meanwhile', async () => {
+    const id = await draftArticle();
+    // The picture lands right after the regeneration has looked at the article.
+    let saving: Promise<unknown> | undefined;
+    const client = db.$extends({
+      query: {
+        article: {
+          async findUniqueOrThrow({ args, query }) {
+            const row = await query(args);
+            // Prisma starts a query only once something waits for it.
+            saving ??= db.article.update({ where: { id }, data: picture }).then(() => undefined);
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            return row;
+          },
+        },
+      },
+    }) as unknown as PrismaClient;
+    const fetchFn = provider(draftJson({ title: 'Rewritten' }));
+    const saved = await regenerateArticleDraft(client, editor, id, {}, { apiKey: 'k', fetchFn });
+    expect(saved).toMatchObject({ title: 'Rewritten', currentVersion: 2 });
+    expect(saving).toBeDefined();
+    await saving;
+    expect(await read(id)).toMatchObject({ currentVersion: 3, imageMimeType: 'image/png' });
+  });
+
+  it('never gives a chat client the version of a picture saved meanwhile', async () => {
+    const id = await draftArticle();
+    const { article } = await whileSaving(id, picture, () =>
+      updateExternalArticleDraft(db, asMcpActor(editor), id, fromChat),
+    );
+    expect(article).toMatchObject({ title: 'From chat', currentVersion: 3 });
+  });
+
+  it('does not let a chat client reopen an article approved a moment ago', async () => {
+    const id = await draftArticle();
+    await expect(
+      whileSaving(id, { status: 'APPROVED' }, () =>
+        updateExternalArticleDraft(db, asMcpActor(editor), id, fromChat),
+      ),
+    ).rejects.toThrow(/allowReopenPublished/);
+    expect(await read(id)).toMatchObject({ status: 'APPROVED', currentVersion: 1 });
+  });
+
+  it('keeps what a person wrote or decided during a regeneration', async () => {
+    const id = await draftArticle();
+    const edited = { title: 'Mine', contentMarkdown: '# Written by a person' };
+    const changes = [
+      () => updateArticleDraft(db, editor, id, edited),
+      () => db.article.update({ where: { id }, data: { status: 'APPROVED' } }),
+    ];
+    for (const change of changes) {
+      const answer = provider(draftJson());
+      const fetchFn = vi.fn(async (url: string, init?: { body?: string }) => {
+        await change();
+        return answer(url, init);
+      });
+      await expect(
+        regenerateArticleDraft(db, editor, id, {}, { apiKey: 'k', fetchFn }),
+      ).rejects.toBeInstanceOf(UserFacingError);
+    }
+    expect(await read(id)).toMatchObject({ ...edited, status: 'APPROVED', currentVersion: 2 });
   });
 });
 
@@ -356,6 +500,101 @@ describe('claimArticleRequest', () => {
     await expect(
       claimArticleRequest(db, stranger, { siteId, keywordId: id }),
     ).rejects.toBeInstanceOf(CrossTenantAccessError);
+  });
+});
+
+describe('requestArticleRegeneration', () => {
+  let id: string;
+  const state = () => getArticleRegeneration(db, editor, id);
+
+  beforeEach(async () => {
+    await setOpenRouterApiKey(db, admin, 'sk-or-test');
+    const keyword = await addKeyword('saving', { status: 'DONE' });
+    const article = await db.article.create({
+      data: { siteId, keywordId: keyword.id, status: 'PENDING_REVIEW', contentMarkdown: 'Body' },
+    });
+    id = article.id;
+  });
+
+  it('starts once, however often the button is pressed, and ends with the new text', async () => {
+    expect(await state()).toEqual({ state: 'idle' });
+    const clicks = await Promise.allSettled(
+      [1, 2, 3].map(() => requestArticleRegeneration(db, editor, id)),
+    );
+    expect(clicks.filter((click) => click.status === 'fulfilled')).toHaveLength(1);
+    expect(await state()).toEqual({ state: 'running' });
+
+    const fetchFn = provider(draftJson());
+    await regenerateArticleDraft(db, system, id, {}, { apiKey: 'k', fetchFn });
+    expect(await state()).toEqual({ state: 'idle' });
+  });
+
+  it('shows why a rewrite failed, and can then be asked for again', async () => {
+    await requestArticleRegeneration(db, editor, id);
+    await failArticleRegeneration(db, system, id, LOW_BALANCE_MESSAGE);
+    await failArticleRegeneration(db, system, id, 'A later crash.');
+    expect(await state()).toEqual({ state: 'failed', reason: LOW_BALANCE_MESSAGE });
+    await requestArticleRegeneration(db, editor, id);
+    expect(await state()).toEqual({ state: 'running' });
+  });
+
+  it('gives up on a rewrite that never came back', async () => {
+    await requestArticleRegeneration(db, editor, id);
+    const age = (minutes: number) =>
+      db.auditLog.updateMany({
+        where: { action: 'article.regenerateRequested' },
+        data: { createdAt: new Date(Date.now() - minutes * 60_000) },
+      });
+    await age(16);
+    expect(await state()).toMatchObject({ state: 'failed' });
+    await age(25 * 60);
+    expect(await state()).toEqual({ state: 'idle' });
+  });
+
+  it('brings a rejected article back to review in the name of the person asking', async () => {
+    await db.article.update({ where: { id }, data: { status: 'REJECTED' } });
+    await requestArticleRegeneration(db, editor, id);
+    const reopened = await db.auditLog.findFirstOrThrow({
+      where: { action: 'article.reopenedForReview' },
+    });
+    expect(reopened.actorId).toBe(editor.id);
+    const saved = await regenerateArticleDraft(
+      db,
+      system,
+      id,
+      {},
+      { apiKey: 'k', fetchFn: provider(draftJson()) },
+    );
+    expect(saved.status).toBe('PENDING_REVIEW');
+  });
+
+  it('says what is in the way before starting', async () => {
+    await db.article.update({ where: { id }, data: { status: 'PUBLISHING' } });
+    await expect(requestArticleRegeneration(db, editor, id)).rejects.toBeInstanceOf(
+      UserFacingError,
+    );
+    await db.providerCredential.deleteMany();
+    await expect(requestArticleRegeneration(db, editor, id)).rejects.toThrow(NO_API_KEY_MESSAGE);
+    expect(await state()).toEqual({ state: 'idle' });
+  });
+
+  it('is refused to viewers and to other organisations', async () => {
+    const { actor: viewer } = await createTestUser(db, { email: 'v@test.local', role: 'VIEWER' });
+    await expect(requestArticleRegeneration(db, viewer, id)).rejects.toBeInstanceOf(
+      AuthorizationError,
+    );
+    const { actor: stranger } = await createTestUser(db, {
+      email: 's@test.local',
+      role: 'ADMIN',
+      organizationId: 'org_other',
+    });
+    for (const call of [
+      () => requestArticleRegeneration(db, stranger, id),
+      () => getArticleRegeneration(db, stranger, id),
+      () => failArticleRegeneration(db, stranger, id, 'x'),
+    ]) {
+      await expect(call()).rejects.toBeInstanceOf(CrossTenantAccessError);
+    }
   });
 });
 

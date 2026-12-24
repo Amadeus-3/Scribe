@@ -25,8 +25,14 @@ const UsageRawSchema = z
   .nullable()
   .optional();
 
-/** Longer than any answer we ask for in a page request, shorter than nginx waits (180 s). */
+/** For work in the background. Anything a person waits for needs PAGE_TIMEOUT_MS or less. */
 const DEFAULT_TIMEOUT_MS = 170_000;
+
+/**
+ * Cloudflare drops a page request after 125 s and shows its own error page.
+ * Stopping before that lets the person read what happened.
+ */
+export const PAGE_TIMEOUT_MS = 110_000;
 
 interface HttpResponseLike {
   ok: boolean;

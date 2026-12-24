@@ -806,6 +806,18 @@ const UNEXPECTED_FAILURE: DraftFailureRule = { retries: 2, to: 'SKIPPED', pauseH
 export const UNEXPECTED_DRAFT_FAILURE_MESSAGE =
   'Something went wrong while writing this article. Requeue it to try again.';
 
+/** How a failed draft or rewrite is handled, and what to tell a person when it is known. */
+export function draftFailure(error: unknown): DraftFailureRule & { message: string | null } {
+  const explained = error instanceof UserFacingError || error instanceof BudgetExceededError;
+  const rule =
+    error instanceof OpenRouterChatError
+      ? DRAFT_FAILURE_RULES[error.failure]
+      : explained
+        ? EXPLAINED_FAILURE
+        : UNEXPECTED_FAILURE;
+  return { ...rule, message: explained ? error.message : null };
+}
+
 export type FailedDraftOutcome = { retry: true } | { retry: false; reason: string };
 
 /**
@@ -822,16 +834,10 @@ export async function settleFailedDraft(
 ): Promise<FailedDraftOutcome> {
   const { keywordId, error, attempt } = input;
   const { organizationId } = actor;
-  const explained = error instanceof UserFacingError || error instanceof BudgetExceededError;
-  const rule =
-    error instanceof OpenRouterChatError
-      ? DRAFT_FAILURE_RULES[error.failure]
-      : explained
-        ? EXPLAINED_FAILURE
-        : UNEXPECTED_FAILURE;
+  const rule = draftFailure(error);
   if (attempt < rule.retries) return { retry: true };
 
-  const reason = explained ? error.message : UNEXPECTED_DRAFT_FAILURE_MESSAGE;
+  const reason = rule.message ?? UNEXPECTED_DRAFT_FAILURE_MESSAGE;
   const { models } = await getSettings(db, organizationId);
   await db.$transaction(async (tx) => {
     const released = await releaseKeyword(tx, keywordId, rule.to, organizationId);
