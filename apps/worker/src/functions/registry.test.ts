@@ -4,6 +4,7 @@ import { functions } from './index';
 import { PIPELINE_TICK_CONFIG } from './pipeline-tick';
 import { ARTICLE_AUTODRAFT_CONFIG } from './article-autodraft';
 import { DISCOVERY_RUN_CONFIG, WEEKLY_DISCOVERY_CONFIG } from './keyword-discovery';
+import { PUBLISH_RECOVERY_CONFIG } from './publish-recovery';
 import { BRAND_EXTRACT_CONFIG } from './brand-extract';
 import { CAMPAIGN_BRIEF_CONFIG } from './campaign-brief';
 import { ASSET_GENERATE_CONFIG } from './asset-generate';
@@ -45,6 +46,7 @@ describe('function registry', () => {
         DISCOVERY_RUN_CONFIG.id,
         PIPELINE_TICK_CONFIG.id,
         ARTICLE_AUTODRAFT_CONFIG.id,
+        PUBLISH_RECOVERY_CONFIG.id,
         BRAND_EXTRACT_CONFIG.id,
         CAMPAIGN_BRIEF_CONFIG.id,
         ASSET_GENERATE_CONFIG.id,
