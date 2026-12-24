@@ -3,6 +3,7 @@ import { weeklyKeywordDiscovery, discoveryRun } from './keyword-discovery';
 import { pipelineTick } from './pipeline-tick';
 import { articleAutodraft } from './article-autodraft';
 import { publishOnApproval } from './publish';
+import { publishRecovery } from './publish-recovery';
 import { reviewDigest } from './review-digest';
 import { brandExtractFn } from './brand-extract';
 import { campaignBriefFn } from './campaign-brief';
@@ -31,6 +32,7 @@ export const functions: ScribeFunction[] = [
   pipelineTick,
   articleAutodraft,
   publishOnApproval,
+  publishRecovery,
   reviewDigest,
   brandExtractFn,
   campaignBriefFn,

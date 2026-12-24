@@ -95,6 +95,7 @@ export * from './services/style-guide-service';
 export * from './services/keyword-service';
 export * from './services/article-service';
 export * from './services/article-image-file';
+export * from './services/publish-recovery';
 export * from './services/settings-service';
 export * from './services/provider-credential-service';
 export * from './services/keyword-discovery-service';

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { buildArticleUrl, normalizeArticlePathPrefix } from '../domain/internal-links';
 import type { StrapiCredentials } from '../domain/site';
 import { assertPublicHttpUrl } from '../site-context/public-site-context';
+import { StrapiRequestError, requestStrapi, strapiFetch } from './strapi-http';
 
 export interface SyncedSitePost {
   url: string;
@@ -98,10 +99,6 @@ function slugToTitle(slug: string): string {
   return words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
 }
 
-function isAbortError(err: unknown): boolean {
-  return err instanceof Error && err.name === 'AbortError';
-}
-
 function readStrapiEntryFields(entry: Record<string, unknown>): Record<string, unknown> {
   const attrs = entry.attributes;
   if (attrs && typeof attrs === 'object' && !Array.isArray(attrs)) {
@@ -114,7 +111,7 @@ export async function fetchStrapiPublishedPosts({
   baseUrl,
   articlePathPrefix,
   credentials,
-  fetchFn = fetch as unknown as SyncFetchLike,
+  fetchFn = strapiFetch,
   timeoutMs = STRAPI_TIMEOUT_MS,
 }: {
   baseUrl: string;
@@ -146,43 +143,27 @@ export async function fetchStrapiPublishedPosts({
       endpoint.searchParams.set('locale', credentials.locale);
     }
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), timeoutMs);
-    let response: HttpResponseLike;
+    let payload: unknown;
     try {
-      response = await fetchFn(endpoint.toString(), {
-        method: 'GET',
-        headers: {
-          Authorization: `bearer ${credentials.apiToken}`,
-          Accept: 'application/json',
-        },
-        signal: controller.signal,
+      payload = await requestStrapi({
+        action: 'Strapi posts sync',
+        apiToken: credentials.apiToken,
+        timeoutMs,
+        send: (init) => fetchFn(endpoint.toString(), { method: 'GET', ...init }),
       });
-    } catch (err) {
-      if (isAbortError(err)) {
-        throw new SitePostsSyncError(`Strapi posts sync timed out after ${timeoutMs}ms.`);
+    } catch (e) {
+      if (!(e instanceof StrapiRequestError)) throw e;
+      // Strapi v4 rejects Strapi v5's `status=published` query parameter with HTTP 400.
+      // Fall back to v4's `publicationState=live` and retry page 1 automatically.
+      if (e.status === 400 && page === 1 && strapiVersion === 5) {
+        strapiVersion = 4;
+        page = 0;
+        continue;
       }
-      throw err;
-    } finally {
-      clearTimeout(timeout);
+      throw new SitePostsSyncError(e.message);
     }
 
-    // Strapi v4 rejects Strapi v5's `status=published` query parameter with HTTP 400.
-    // Fall back to v4's `publicationState=live` and retry page 1 automatically.
-    if (!response.ok && response.status === 400 && page === 1 && strapiVersion === 5) {
-      strapiVersion = 4;
-      page = 0;
-      continue;
-    }
-
-    if (!response.ok) {
-      const body = await response.text();
-      throw new SitePostsSyncError(
-        `Strapi posts sync failed (${response.status} ${response.statusText}): ${body.slice(0, 240)}`,
-      );
-    }
-
-    const parsed = StrapiPostsPageSchema.parse(await response.json());
+    const parsed = StrapiPostsPageSchema.parse(payload);
     for (const entry of parsed.data) {
       if (posts.length >= MAX_POSTS) break;
       const fields = readStrapiEntryFields(entry);
