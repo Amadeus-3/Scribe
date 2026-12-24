@@ -1,4 +1,4 @@
-import type { AssetDetailDTO } from '@scribe/core';
+import { isStuckGenerating, type AssetDetailDTO } from '@scribe/core';
 import type { FormState } from '@/server/form-state';
 import { ActionForm } from '@/components/action-form';
 import { AutoRefresh } from '@/components/auto-refresh';
@@ -6,7 +6,7 @@ import { Card } from '@/components/ui';
 import { Spinner } from '@/components/brand';
 
 const WORKING: Partial<Record<AssetDetailDTO['status'], string>> = {
-  QUEUED: 'Waiting for the worker to pick this up.',
+  QUEUED: 'Waiting to start.',
   GENERATING: 'Writing the content…',
   RENDERING: 'Drawing the final files…',
 };
@@ -14,9 +14,9 @@ const WORKING: Partial<Record<AssetDetailDTO['status'], string>> = {
 const RESTART_LABEL: Partial<Record<AssetDetailDTO['status'], string>> = {
   PLANNED: 'Write it now',
   QUEUED: 'Start now',
-  RENDERING: 'Render again',
+  RENDERING: 'Draw again',
   GENERATION_FAILED: 'Try again',
-  RENDER_FAILED: 'Render again',
+  RENDER_FAILED: 'Draw again',
   CHANGES_REQUESTED: 'Rewrite with this feedback',
   REJECTED: 'Write a new version',
 };
@@ -39,8 +39,13 @@ export function AssetResult({
   const cover = outputs.find((output) => output.role === 'cover');
   const subtitles = outputs.find((output) => output.role === 'subtitles_vtt');
   const stills = video ? [] : outputs.filter((o) => o.role === 'slide' || o.role === 'cover');
-  const working = WORKING[asset.status];
-  const restartLabel = RESTART_LABEL[asset.status];
+  const stuck = isStuckGenerating(asset);
+  const working = stuck
+    ? 'This is taking much longer than usual. You can start it again.'
+    : asset.status === 'RENDERING' && asset.kind === 'REEL'
+      ? 'Making the video… If it has moving clips, this can take up to about 10 minutes.'
+      : WORKING[asset.status];
+  const restartLabel = stuck ? 'Start again' : RESTART_LABEL[asset.status];
 
   return (
     <Card title="Final result" description="These are the exact files in the download.">
@@ -83,7 +88,7 @@ export function AssetResult({
         ) : null}
 
         {stills.length > 0 ? (
-          <ol className="flex gap-3 overflow-x-auto pb-2" aria-label="Rendered images">
+          <ol className="flex gap-3 overflow-x-auto pb-2" aria-label="Finished images">
             {stills.map((still) => (
               <li key={still.id} className="shrink-0">
                 <a href={`/api/media/${still.mediaFileId}`} target="_blank" rel="noreferrer">

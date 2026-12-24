@@ -17,12 +17,16 @@ export const SLIDE_GRID = {
 } as const satisfies Record<string, SlideBoxEmu>;
 
 export function escapeXml(raw: string): string {
-  return raw
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&apos;');
+  return (
+    raw
+      // Not allowed in XML even when escaped: one of these makes the file unreadable.
+      .replace(/[^\t\n\r\u0020-\uFFFD\u{10000}-\u{10FFFF}]/gu, '')
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&apos;')
+  );
 }
 
 export function stripHexHash(hex: string, fallback = '0F172A'): string {

@@ -223,7 +223,9 @@ export const AssetQaReportSchema = z.object({
 });
 export type AssetQaReport = z.infer<typeof AssetQaReportSchema>;
 
-export function defaultAssetSpec(kind: AssetKind, title: string): AnyAssetSpec {
+export function defaultAssetSpec(kind: AssetKind, fullTitle: string): AnyAssetSpec {
+  // Titles may be longer than any headline. This is only a placeholder.
+  const title = fullTitle.slice(0, 140);
   switch (kind) {
     case 'POST':
       return PostSpecSchema.parse({
@@ -298,6 +300,16 @@ export function defaultAssetSpec(kind: AssetKind, title: string): AnyAssetSpec {
 }
 
 /**
+ * Whether the photo design would still show everything this post says. It has no
+ * place for a big number, for myth and fact labels, or for who said a quote.
+ */
+export function postFitsPhoto(spec: PostSpec): boolean {
+  if (spec.layout === 'photo_headline') return true;
+  if (spec.layout === 'stat' || spec.layout === 'myth_vs_fact') return false;
+  return !spec.attribution && !(spec.quote && spec.headline);
+}
+
+/**
  * The template that can actually draw a post layout. Layouts built around a
  * picture fall back to a text design when the post has no image.
  */
@@ -315,7 +327,7 @@ export function templateIdForPost(spec: PostSpec): string {
     case 'photo_headline':
       return spec.imageId ? 'post.photo-headline.v1' : 'post.announcement.v1';
     case 'testimonial':
-      return spec.imageId ? 'post.photo-headline.v1' : 'post.quote.v1';
+      return spec.imageId && postFitsPhoto(spec) ? 'post.photo-headline.v1' : 'post.quote.v1';
     case 'quote':
       // The quote design draws one line only, so a post with more to say would
       // silently lose its text.

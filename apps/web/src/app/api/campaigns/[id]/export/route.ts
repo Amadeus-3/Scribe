@@ -4,6 +4,7 @@ import {
   CrossTenantAccessError,
   authorize,
   buildCampaignExportBundle,
+  contentDisposition,
   createMediaStorageFromEnv,
   getCampaign,
   prisma,
@@ -40,7 +41,7 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ id
       status: 200,
       headers: {
         'Content-Type': 'application/zip',
-        'Content-Disposition': `attachment; filename="${bundle.filename}"`,
+        'Content-Disposition': contentDisposition(bundle.filename),
         'X-Scribe-Clean-Assets': String(bundle.cleanAssetCount),
         'X-Content-Type-Options': 'nosniff',
         'Cache-Control': 'no-store',

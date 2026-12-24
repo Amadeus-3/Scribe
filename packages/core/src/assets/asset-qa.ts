@@ -229,6 +229,19 @@ function describeNumbers(numbers: string[]): string {
   return more > 0 ? `${shown.join(', ')} and ${more} more` : shown.join(', ');
 }
 
+const PLACE_NAMES: Record<string, string> = { slides: 'Slide', frames: 'Frame', scenes: 'Scene' };
+
+/** "slides[0]" as the reviewer knows it: "Slide 1". */
+function describePlace(field: string): string {
+  const item = /^(\w+)\[(\d+)\]$/.exec(field);
+  if (item) return `${PLACE_NAMES[item[1] ?? ''] ?? 'Item'} ${Number(item[2]) + 1}`;
+  if (field.startsWith('copy.')) {
+    const profile = getFormatProfile(field.slice('copy.'.length));
+    return profile ? `The caption for ${profile.label}` : 'The caption';
+  }
+  return 'The post';
+}
+
 export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
   const issues: Array<{
     code: string;
@@ -253,7 +266,7 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
         code: 'text_overflow',
         severity: 'warn',
         field: entry.field,
-        message: `${entry.field} text length (${entry.text.length}) exceeds recommended slot budget (${maxSlotChars}).`,
+        message: `${describePlace(entry.field)} has a lot of text (${entry.text.length} characters). Keep it under ${maxSlotChars}, or it may not fit.`,
       });
     }
   }
@@ -265,7 +278,7 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
     issues.push({
       code: 'contrast_aa',
       severity: 'fail',
-      message: `Scheme "${schemeName}" text/background contrast fails WCAG AA 4.5:1.`,
+      message: `The text is hard to read on its background in the "${schemeName}" colors. Change them in the brand kit.`,
     });
   }
 
@@ -280,7 +293,7 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
           code: 'reading_time',
           severity: 'warn',
           field: `frames[${idx}]`,
-          message: `Frame ${idx + 1} duration (${frame.durationSeconds}s) is shorter than minimum reading time (${minDur.toFixed(1)}s for ${words} words).`,
+          message: `Frame ${idx + 1} is shown for ${frame.durationSeconds}s, but reading it takes about ${minDur.toFixed(1)}s.`,
         });
       }
     });
@@ -295,7 +308,7 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
             code: 'reading_time',
             severity: 'warn',
             field: `scenes[${idx}]`,
-            message: `Scene ${idx + 1} duration (${scene.durationSeconds}s) is below reading time (${minDur.toFixed(1)}s).`,
+            message: `Scene ${idx + 1} is shown for ${scene.durationSeconds}s, but reading it takes about ${minDur.toFixed(1)}s.`,
           });
         }
       }
@@ -320,7 +333,7 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
       issues.push({
         code: isRestrictedClaim ? 'restricted_claim' : 'banned_phrase',
         severity: isRestrictedClaim ? 'fail' : 'warn',
-        message: `${isRestrictedClaim ? 'Restricted claim' : 'Banned phrase'} detected: "${term}".`,
+        message: `Contains a ${isRestrictedClaim ? 'claim' : 'phrase'} this brand must not use: "${term}".`,
       });
     }
   }
@@ -332,7 +345,7 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
       issues.push({
         code: 'spelling',
         severity: 'warn',
-        message: `Possible misspelling "${w}" -> "${suggestion}".`,
+        message: `Possible spelling mistake: "${w}". Did you mean "${suggestion}"?`,
       });
     }
   }
@@ -343,7 +356,7 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
     issues.push({
       code: 'missing_disclaimer',
       severity: 'warn',
-      message: `Required brand disclaimer not found in copy or slides.`,
+      message: `The disclaimer this brand requires is missing.`,
     });
   }
 
@@ -357,7 +370,7 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
             code: 'unknown_fact_id',
             severity: 'warn',
             field: entry.field,
-            message: `${entry.field} references unknown factId "${fid}".`,
+            message: `${describePlace(entry.field)} relies on a fact that is not in the campaign brief. Check it.`,
           });
         }
       }
@@ -366,7 +379,7 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
           code: 'unreferenced_fact',
           severity: 'warn',
           field: entry.field,
-          message: `${entry.field} contains a number or quote without referencing a campaign brief factId.`,
+          message: `${describePlace(entry.field)} has a number or quote that is not linked to a fact in the campaign brief. Check it is correct.`,
         });
       }
     }
@@ -388,7 +401,7 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
         code: 'unsourced_number',
         severity: 'warn',
         field: source.field,
-        message: `${source.field} states ${describeNumbers(numbers)}, but this brand has no approved facts to back it. Check each number is correct and sourced, or remove it.`,
+        message: `${describePlace(source.field)} states ${describeNumbers(numbers)}, but this brand has no approved facts to back it. Check each number is correct and sourced, or remove it.`,
       });
     }
   }
@@ -403,7 +416,7 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
       issues.push({
         code: 'missing_alt_text',
         severity: 'warn',
-        message: 'Post is missing alt text.',
+        message: 'The post has no description for people who cannot see it (alt text).',
       });
     }
   } else if (input.kind === 'CAROUSEL') {
@@ -412,7 +425,7 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
       issues.push({
         code: 'missing_alt_text',
         severity: 'warn',
-        message: `Carousel needs alt text for all ${car.slides.length} slides.`,
+        message: `Some of the ${car.slides.length} slides have no description for people who cannot see them (alt text).`,
       });
     }
   } else if (input.kind === 'SLIDES') {
@@ -421,7 +434,7 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
       issues.push({
         code: 'missing_alt_text',
         severity: 'warn',
-        message: `Slide deck needs alt text for all ${deck.slides.length} slides.`,
+        message: `Some of the ${deck.slides.length} slides have no description for people who cannot see them (alt text).`,
       });
     }
   }
@@ -436,7 +449,7 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
         code: 'missing_platform_copy',
         severity: 'info',
         field: `copy.${profileId}`,
-        message: `No platform copy written yet for ${profile.label}.`,
+        message: `There is no caption yet for ${profile.label}.`,
       });
       continue;
     }
@@ -445,7 +458,7 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
         code: 'copy_limit_caption',
         severity: 'fail',
         field: `copy.${profileId}.caption`,
-        message: `${profile.label} caption (${entry.caption.length}) exceeds ${profile.copy.captionMaxChars} characters.`,
+        message: `The caption for ${profile.label} has ${entry.caption.length} characters. The limit is ${profile.copy.captionMaxChars}.`,
       });
     }
     if (
@@ -456,7 +469,7 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
         code: 'copy_limit_hashtags',
         severity: 'warn',
         field: `copy.${profileId}.hashtags`,
-        message: `${profile.label} hashtag count (${entry.hashtags.length}) exceeds ${profile.copy.hashtagsMax}.`,
+        message: `${profile.label} has ${entry.hashtags.length} hashtags. The limit is ${profile.copy.hashtagsMax}.`,
       });
     }
     if (
@@ -468,7 +481,7 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
         code: 'copy_limit_title',
         severity: 'fail',
         field: `copy.${profileId}.title`,
-        message: `${profile.label} title exceeds ${profile.copy.titleMaxChars} characters.`,
+        message: `The title for ${profile.label} is longer than ${profile.copy.titleMaxChars} characters.`,
       });
     }
   }
@@ -480,7 +493,7 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
       issues.push({
         code: 'logo_missing',
         severity: 'warn',
-        message: 'Brand logo was omitted from rendered output.',
+        message: 'The brand logo is not on the finished files.',
       });
     }
 
@@ -488,8 +501,7 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
       issues.push({
         code: 'silent_reel',
         severity: 'warn',
-        message:
-          'This reel has no voice-over. Add a voice provider in Settings, then render it again.',
+        message: 'This reel has no voice-over. Choose a voice in Settings, then draw it again.',
       });
     }
 
@@ -497,7 +509,7 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
       issues.push({
         code: 'flashing_wcag',
         severity: 'fail',
-        message: `Flash rate (${file.flashEventsPerSecond}/s) exceeds WCAG 2.3.1 maximum (3/s).`,
+        message: `This flashes ${file.flashEventsPerSecond} times a second. More than 3 can cause seizures.`,
       });
     }
 
@@ -505,7 +517,7 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
       issues.push({
         code: 'loudness',
         severity: 'warn',
-        message: `Audio loudness (${file.loudnessLufs.toFixed(1)} LUFS) outside -14 +/- 1 LUFS target.`,
+        message: `The sound is too ${file.loudnessLufs < -15 ? 'quiet' : 'loud'} (${file.loudnessLufs.toFixed(1)} LUFS, platforms expect about -14).`,
       });
     }
 
@@ -513,7 +525,7 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
       issues.push({
         code: 'caption_sync',
         severity: 'warn',
-        message: `Caption word timing offset (${file.maxCaptionOffsetMs} ms) exceeds 150 ms tolerance.`,
+        message: `The captions are out of step with the voice by up to ${file.maxCaptionOffsetMs} ms.`,
       });
     }
 
@@ -535,7 +547,7 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
           issues.push({
             code: 'safe_zone_violation',
             severity: 'warn',
-            message: `Text/logo placement infringes platform safe zone (${JSON.stringify(unionSafeZone)}).`,
+            message: `Some text or the logo sits where the app’s own buttons will cover it.`,
           });
         }
       }
@@ -550,7 +562,7 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
           issues.push({
             code: 'profile_dimensions',
             severity: 'fail',
-            message: `Video ${file.width}x${file.height} does not match ${profile.label} (${profile.canvas.width}x${profile.canvas.height}).`,
+            message: `The video is ${file.width}x${file.height}, but ${profile.label} needs ${profile.canvas.width}x${profile.canvas.height}.`,
           });
         }
         if (
@@ -561,14 +573,14 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
           issues.push({
             code: 'profile_duration',
             severity: 'fail',
-            message: `Video duration (${file.durationSeconds}s) out of range for ${profile.label} (${profile.video.minSeconds}-${profile.video.maxSeconds}s).`,
+            message: `The video lasts ${file.durationSeconds}s. ${profile.label} accepts ${profile.video.minSeconds} to ${profile.video.maxSeconds}s.`,
           });
         }
         if (file.bytes > profile.video.maxBytes) {
           issues.push({
             code: 'profile_filesize',
             severity: 'fail',
-            message: `Video exceeds ${profile.label} byte limit.`,
+            message: `The video file is too big for ${profile.label}.`,
           });
         }
       } else if ((file.role === 'slide' || file.role === 'cover') && file.width && file.height) {
@@ -578,7 +590,7 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
           issues.push({
             code: 'profile_dimensions',
             severity: 'warn',
-            message: `Image ${file.width}x${file.height} does not match ${profile.label} canvases.`,
+            message: `The image is ${file.width}x${file.height}, which is not a usual size for ${profile.label}.`,
           });
         }
       } else if (file.role === 'pdf' && profile.document) {
@@ -586,14 +598,14 @@ export function evaluateAssetQa(input: EvaluateAssetQaInput): AssetQaReport {
           issues.push({
             code: 'profile_pdf_pages',
             severity: 'fail',
-            message: `PDF page count (${file.pages}) exceeds ${profile.document.maxPages}.`,
+            message: `The PDF has ${file.pages} pages. The limit is ${profile.document.maxPages}.`,
           });
         }
         if (file.bytes > profile.document.maxBytes) {
           issues.push({
             code: 'profile_pdf_size',
             severity: 'fail',
-            message: `PDF exceeds ${profile.label} max file size.`,
+            message: `The PDF file is too big for ${profile.label}.`,
           });
         }
       }

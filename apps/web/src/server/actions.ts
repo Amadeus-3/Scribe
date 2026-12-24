@@ -28,6 +28,7 @@ import {
   MAX_UPLOAD_BYTES,
   MediaUploadValidationError,
   deleteMediaFile,
+  findAssetUsingImage,
   requeueAsset,
   createCampaign,
   saveCampaignBrief,
@@ -119,6 +120,7 @@ import {
   resolveVoice,
   setOpenRouterApiKey,
   logger,
+  UserFacingError,
   type AssetKind,
   type BrandStatus,
   type SettingKey,
@@ -1940,8 +1942,15 @@ export async function deleteMediaAssetFileAction(
         // Deliberately not narrowed to the organisation: deleteMediaFile only
         // calls this after proving the file is in the actor's scope, and any
         // rendered output still pointing at the file must block the delete.
-        checkExtraReferences: async (fid) =>
-          (await prisma.assetOutput.count({ where: { mediaFileId: fid } })) > 0,
+        checkExtraReferences: async (fid) => {
+          const user = await findAssetUsingImage(prisma, actor, fid);
+          if (user) {
+            throw new UserFacingError(
+              `“${user.title}” uses this picture, so it cannot be deleted. Archive that piece first.`,
+            );
+          }
+          return (await prisma.assetOutput.count({ where: { mediaFileId: fid } })) > 0;
+        },
       },
       scope,
     );
@@ -2093,7 +2102,7 @@ export async function approveAssetAction(
     revalidatePath('/inbox');
     return {
       ok: true,
-      message: `Approved v${asset.currentVersion}. Clean downloads are now unlocked.`,
+      message: `Approved v${asset.currentVersion}. You can download the files now.`,
     };
   } catch (e) {
     return toState('asset.approve', e);
@@ -2118,7 +2127,7 @@ export async function requestAssetChangesAction(
     revalidatePath(`/assets/${assetId}`);
     revalidatePath('/assets');
     revalidatePath('/inbox');
-    return { ok: true, message: 'Requested changes on asset.' };
+    return { ok: true, message: 'Changes requested.' };
   } catch (e) {
     return toState('asset.requestChanges', e);
   }
@@ -2138,7 +2147,7 @@ export async function rejectAssetAction(
     revalidatePath(`/assets/${assetId}`);
     revalidatePath('/assets');
     revalidatePath('/inbox');
-    return { ok: true, message: 'Asset rejected.' };
+    return { ok: true, message: 'Rejected.' };
   } catch (e) {
     return toState('asset.reject', e);
   }

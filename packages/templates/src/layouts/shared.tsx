@@ -20,6 +20,33 @@ export function resolveFontStack(
   return `"${primary}", "Inter", system-ui, -apple-system, sans-serif`;
 }
 
+/** The brand's logo, for designs without the footer that usually carries it. */
+export function BrandLogo({
+  brand,
+  heightPx,
+  style,
+}: {
+  brand: TemplateBrandKit;
+  heightPx: number;
+  style?: CSSProperties;
+}) {
+  if (!brand.logoUrl) return null;
+  return (
+    <img
+      src={brand.logoUrl}
+      alt={brand.brandName}
+      style={{
+        alignSelf: 'flex-start',
+        height: heightPx,
+        width: 'auto',
+        maxWidth: heightPx * 6,
+        objectFit: 'contain',
+        ...style,
+      }}
+    />
+  );
+}
+
 export function TemplateCanvas({
   brand,
   scheme,
@@ -149,7 +176,7 @@ export function TemplateCanvas({
               </span>
             )}
             <span style={{ fontWeight: 700, color: tokens.text }}>{brand.brandName}</span>
-            {brand.handle ? <span>{brand.handle}</span> : null}
+            {brand.handle ? <span dir="ltr">{brand.handle}</span> : null}
           </div>
           {slideIndex !== undefined && slideCount !== undefined ? (
             <span style={{ fontWeight: 700, color: tokens.accent }}>

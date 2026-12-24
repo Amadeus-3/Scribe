@@ -4,14 +4,17 @@ import {
   can,
   getAsset,
   getBrand,
+  getFormatProfile,
   getOrDefaultBrandKitSnapshot,
   loadClientAnswers,
   prisma,
   scopeFor,
+  type AssetDetailDTO,
 } from '@scribe/core';
 import type { AspectRatio, TemplateBrandKit, TemplateKind } from '@scribe/templates';
 import { requireActor } from '@/lib/session';
 import { longDay } from '@/lib/calendar-days';
+import { FORMAT_LABELS } from '@/lib/format-labels';
 import {
   Badge,
   Card,
@@ -35,11 +38,42 @@ import {
   updateAssetSpecAction,
 } from '@/server/actions';
 
-const AI_LABELS = {
-  none: 'no label needed',
-  ai_assisted: 'made with help from AI',
-  made_with_ai: 'made with AI',
+const CHECK_LABELS = {
+  pass: 'All good',
+  info: 'Note',
+  warn: 'Worth a look',
+  fail: 'Needs fixing',
+} as const;
+
+const REVIEW_LABELS: Record<AssetDetailDTO['reviews'][number]['decision'], string> = {
+  APPROVED: 'Approved',
+  CHANGES_REQUESTED: 'Changes requested',
+  REJECTED: 'Rejected',
 };
+
+const AI_LABEL_ADVICE: Record<AssetDetailDTO['aiDisclosure']['recommendedPlatformLabel'], string> =
+  {
+    none: 'No AI label is needed when you post this.',
+    ai_assisted: 'Written with help from AI. Say so if the platform asks.',
+    made_with_ai: 'Turn on the platform’s “made with AI” label when you post this.',
+  };
+
+/** What a person posts: the video, the PDF of a deck, or the images. */
+function filesToShare(asset: AssetDetailDTO): Array<{ url: string; name: string }> {
+  const outputs = asset.outputs.filter((output) => output.version === asset.currentVersion);
+  const file = (output: (typeof outputs)[number], name: string) => ({
+    url: `/api/media/${output.mediaFileId}`,
+    name,
+  });
+  const video = outputs.find((output) => output.role === 'final_video');
+  if (video) return [file(video, 'reel.mp4')];
+  const pdf = asset.kind === 'SLIDES' ? outputs.find((output) => output.role === 'pdf') : undefined;
+  if (pdf) return [file(pdf, 'slides.pdf')];
+  return outputs
+    .filter((output) => output.role === 'slide' || output.role === 'cover')
+    .sort((a, b) => a.index - b.index)
+    .map((output, i) => file(output, `image-${i + 1}.png`));
+}
 
 export default async function AssetDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -95,12 +129,16 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
       : '4:5'
   ) as AspectRatio;
 
+  const platforms = (
+    asset.formatProfiles.length > 0 ? asset.formatProfiles : ['instagram_feed']
+  ).map((profile) => ({ id: profile, label: getFormatProfile(profile)?.label ?? profile }));
+
   const latestApproval = asset.reviews.find((r) => r.decision === 'APPROVED') ?? null;
 
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow={`${brand.name} · ${asset.kind} · v${asset.currentVersion}`}
+        eyebrow={`${brand.name} · ${FORMAT_LABELS[asset.kind]} · v${asset.currentVersion}`}
         title={asset.title}
         description={[
           asset.scheduledOn ? `Planned for ${longDay(asset.scheduledOn)}` : null,
@@ -116,7 +154,7 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
               <SignatureTab actor={latestApproval.reviewerEmail} />
             ) : null}
             <Link href="/assets" className={buttonClass({ variant: 'secondary', size: 'sm' })}>
-              All assets
+              All pieces
             </Link>
             {canExport ? (
               <a
@@ -155,11 +193,12 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
           initialTemplateId={asset.templateId}
           aspectRatio={aspectRatio}
           language={asset.language}
-          formatProfiles={asset.formatProfiles}
+          platforms={platforms}
           brandKit={templateBrand}
           initialSpec={asset.spec as unknown as Record<string, unknown>}
           initialCopy={asset.copy}
           canEdit={canEdit}
+          shareFiles={canExport && isClean ? filesToShare(asset) : []}
           saveAction={updateAssetSpecAction.bind(null, asset.id)}
         />
       )}
@@ -250,11 +289,7 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
                         : 'danger'
                   }
                 >
-                  {asset.qaReport.overall === 'pass'
-                    ? 'All good'
-                    : asset.qaReport.overall === 'warn'
-                      ? 'Worth a look'
-                      : 'Needs fixing'}
+                  {CHECK_LABELS[asset.qaReport.overall]}
                 </Badge>
               </div>
               {asset.qaReport.issues.length === 0 ? (
@@ -266,6 +301,7 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
                       key={`${issue.code}-${idx}`}
                       className="rounded-[4px] border border-border p-2"
                     >
+                      <span className="font-semibold text-fg">{CHECK_LABELS[issue.severity]}</span>:{' '}
                       <span className="text-muted">{issue.message}</span>
                     </li>
                   ))}
@@ -284,13 +320,13 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
           <div className="space-y-3 text-xs">
             {canExport ? (
               <div className="flex flex-wrap gap-2">
-                {asset.formatProfiles.map((pid) => (
+                {platforms.map(({ id: profile, label }) => (
                   <a
-                    key={pid}
-                    href={`/api/assets/${asset.id}/export?profile=${encodeURIComponent(pid)}`}
+                    key={profile}
+                    href={`/api/assets/${asset.id}/export?profile=${encodeURIComponent(profile)}`}
                     className={buttonClass({ variant: 'secondary', size: 'sm' })}
                   >
-                    {pid} {isClean ? '' : '(draft)'}
+                    {label} {isClean ? '' : '(draft)'}
                   </a>
                 ))}
               </div>
@@ -299,8 +335,7 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
             <div className="border-t border-border pt-2">
               <div className="mb-1 font-semibold text-fg">AI label</div>
               <p className="text-muted">
-                When you post it, label it as:{' '}
-                <strong>{AI_LABELS[asset.aiDisclosure.recommendedPlatformLabel]}</strong>
+                {AI_LABEL_ADVICE[asset.aiDisclosure.recommendedPlatformLabel]}
               </p>
             </div>
 
@@ -312,7 +347,7 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
                 <ul className="space-y-1">
                   {asset.reviews.map((r) => (
                     <li key={r.id} className="font-mono text-[11px] text-muted">
-                      v{r.version} · {r.decision} by {r.reviewerEmail}
+                      v{r.version} · {REVIEW_LABELS[r.decision]} by {r.reviewerEmail}
                       {r.reason ? ` — ${r.reason}` : ''}
                     </li>
                   ))}
