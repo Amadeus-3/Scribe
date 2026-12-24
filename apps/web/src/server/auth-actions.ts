@@ -1,5 +1,7 @@
 'use server';
 
+import { headers } from 'next/headers';
+import { after } from 'next/server';
 import { AuthError } from 'next-auth';
 import {
   prisma,
@@ -14,8 +16,15 @@ import {
   passwordResetEmail,
   EMAIL_PROVIDER,
 } from '@scribe/core';
-import { signIn, signOut } from '@/auth';
+import { signIn, signOut, TooManySignInsError } from '@/auth';
 import { absoluteUrl, appHost, safeRedirectPath } from '@/lib/app-url';
+import {
+  authLimiter,
+  codeRules,
+  forgetFailedSignIns,
+  forgotRules,
+  tooManyAttempts,
+} from '@/lib/auth-limits';
 import { toState, str, type FormState } from './form-state';
 
 /**
@@ -41,6 +50,9 @@ async function establishSession(
   try {
     await signIn('credentials', { email, password, redirectTo });
   } catch (error) {
+    if (error instanceof TooManySignInsError) {
+      return { ok: false, error: tooManyAttempts(error.waitMs) };
+    }
     if (error instanceof AuthError) {
       return {
         ok: false,
@@ -83,6 +95,8 @@ export async function loginAction(_prev: FormState, formData: FormData): Promise
 export async function setupAction(_prev: FormState, formData: FormData): Promise<FormState> {
   const mismatch = passwordsMatch(formData);
   if (mismatch) return mismatch;
+  const waitMs = authLimiter.take(codeRules(await headers()));
+  if (waitMs > 0) return { ok: false, error: tooManyAttempts(waitMs) };
   const email = str(formData.get('email'));
   const password = str(formData.get('password'));
   try {
@@ -102,20 +116,33 @@ export async function setupAction(_prev: FormState, formData: FormData): Promise
   return establishSession(email, password, '/settings?welcome=1');
 }
 
+/** Spend an invite or reset code, then sign in with the password it set. */
+async function redeemAndSignIn(
+  action: string,
+  purpose: 'INVITE' | 'PASSWORD_RESET',
+  code: string,
+  password: string,
+): Promise<FormState> {
+  const rules = codeRules(await headers());
+  const waitMs = authLimiter.take(rules);
+  if (waitMs > 0) return { ok: false, error: tooManyAttempts(waitMs) };
+  let email: string;
+  try {
+    ({ email } = await redeemAuthCode(prisma, purpose, { code, password }));
+  } catch (e) {
+    return toState(action, e);
+  }
+  authLimiter.refund(rules);
+  // Usually here because the old password kept failing: that must not block the new one.
+  forgetFailedSignIns(email);
+  return establishSession(email, password, '/');
+}
+
 export async function joinAction(_prev: FormState, formData: FormData): Promise<FormState> {
   const mismatch = passwordsMatch(formData);
   if (mismatch) return mismatch;
   const password = str(formData.get('password'));
-  let email: string;
-  try {
-    ({ email } = await redeemAuthCode(prisma, 'INVITE', {
-      code: str(formData.get('code')),
-      password,
-    }));
-  } catch (e) {
-    return toState('auth.join', e);
-  }
-  return establishSession(email, password, '/');
+  return redeemAndSignIn('auth.join', 'INVITE', str(formData.get('code')), password);
 }
 
 export async function resetPasswordAction(
@@ -125,16 +152,7 @@ export async function resetPasswordAction(
   const mismatch = passwordsMatch(formData);
   if (mismatch) return mismatch;
   const password = str(formData.get('password'));
-  let email: string;
-  try {
-    ({ email } = await redeemAuthCode(prisma, 'PASSWORD_RESET', {
-      code: str(formData.get('code')),
-      password,
-    }));
-  } catch (e) {
-    return toState('auth.reset', e);
-  }
-  return establishSession(email, password, '/');
+  return redeemAndSignIn('auth.reset', 'PASSWORD_RESET', str(formData.get('code')), password);
 }
 
 const FORGOT_MESSAGE =
@@ -153,24 +171,10 @@ async function instanceCanEmail(): Promise<boolean> {
   return stored > 0;
 }
 
-/**
- * Same reply whether or not the address exists. Without any email delivery on
- * the instance there is nothing to send, and saying so reveals nothing, so the
- * page can point at the admin.
- */
-export async function forgotPasswordAction(
-  _prev: FormState,
-  formData: FormData,
-): Promise<FormState> {
-  if (!(await instanceCanEmail())) {
-    return {
-      ok: true,
-      message:
-        'This instance has no email delivery configured, so reset links cannot be emailed. Ask an admin to issue one from the Team page.',
-    };
-  }
+/** Look the address up and email it a link if it has an account. Never throws. */
+async function sendResetLink(email: string): Promise<void> {
   try {
-    await requestPasswordReset(prisma, str(formData.get('email')), async (to, issued) => {
+    await requestPasswordReset(prisma, email, async (to, issued) => {
       // Nobody is signed in here, so the sender is the one of the organisation
       // the address belongs to (its own SMTP, else the platform's).
       const userId = await findUserIdByEmail(prisma, to);
@@ -185,8 +189,32 @@ export async function forgotPasswordAction(
       });
     });
   } catch (e) {
-    // Delivery failed for an address that exists; the reply must not say so.
+    // Nobody is waiting for this any more; the log is the only trace, and it
+    // must not name the address.
     logger.warn({ errorType: e instanceof Error ? e.name : typeof e }, 'reset email failed');
   }
+}
+
+/**
+ * Same reply, after the same time, whether or not the address exists: the
+ * account is looked up only once the reply has gone out. Without any email
+ * delivery on the instance there is nothing to send, and saying so reveals
+ * nothing, so the page can point at the admin.
+ */
+export async function forgotPasswordAction(
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  const email = str(formData.get('email'));
+  const waitMs = authLimiter.take(forgotRules(await headers(), email));
+  if (waitMs > 0) return { ok: false, error: tooManyAttempts(waitMs) };
+  if (!(await instanceCanEmail())) {
+    return {
+      ok: true,
+      message:
+        'This instance has no email delivery configured, so reset links cannot be emailed. Ask an admin to issue one from the Team page.',
+    };
+  }
+  after(() => sendResetLink(email));
   return { ok: true, message: FORGOT_MESSAGE };
 }

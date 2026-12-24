@@ -318,7 +318,13 @@ describe('password reset', () => {
       changeOwnPassword(db, actor, { currentPassword: PW, newPassword: 'short' }),
     ).rejects.toMatchObject({ name: 'ZodError' });
 
-    await changeOwnPassword(db, actor, { currentPassword: PW, newPassword: 'brand new password' });
+    // The email lets the caller sign this device back in with the new password.
+    expect(
+      await changeOwnPassword(db, actor, {
+        currentPassword: PW,
+        newPassword: 'brand new password',
+      }),
+    ).toEqual({ email: 'a@test.local' });
     expect(
       (
         await authenticateWithPassword(db, {

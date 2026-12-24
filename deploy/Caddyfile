@@ -3,5 +3,9 @@
 # at the VPS before the first start, or Let's Encrypt issuance fails.
 {$DOMAIN} {
 	encode zstd gzip
-	reverse_proxy web:4000
+	reverse_proxy web:4000 {
+		# Sign-in limits count by this header. Caddy would otherwise pass on
+		# whatever the visitor sent.
+		header_up X-Real-IP {remote_host}
+	}
 }
