@@ -56,12 +56,14 @@ import {
   type LlmUsage,
   type UsagePurpose,
 } from '../cost/usage';
+import { CmsRequestError } from '../cms/cms-http';
 import { publishToStrapi, StrapiPublishError } from '../cms/strapi-publisher';
 import {
   fetchStrapiCollection,
   resolveDocumentIdsBySlug,
   StrapiTaxonomyError,
 } from '../cms/strapi-taxonomy';
+import { fetchWordPressTaxonomy, publishToWordPress } from '../cms/wordpress-publisher';
 import { findUnresolvedVerifyMarkers, includesDisclaimer, scoreArticleSeo } from '../seo/seo-score';
 import { ArticleLintGateError, lintArticle, type ArticleLintReport } from '../seo/article-lint';
 import { parseSeoReport, type SeoReport } from '../seo/seo-report';
@@ -415,6 +417,12 @@ function canonicalLinkKey(url: string): string {
   return url.replace(/\/+$/, '').toLowerCase();
 }
 
+/** The part of an `article.published` audit row that names what was sent. */
+const SentPostSchema = z.object({ title: z.string(), slug: z.string() });
+
+/** Publish records of WordPress posts; Strapi ones hold a document id instead. */
+const WORDPRESS_POST_ID = { startsWith: 'https://' };
+
 /**
  * The site's existing published posts (both Scribe-published articles and synced
  * `SitePost` rows from Strapi/sitemap) that a draft may link to. Excludes the
@@ -422,9 +430,29 @@ function canonicalLinkKey(url: string): string {
  */
 async function listInternalLinkTargets(
   db: PrismaClient,
-  site: { id: string; baseUrl: string; articlePathPrefix: string | null },
+  site: Pick<Site, 'id' | 'baseUrl' | 'articlePathPrefix' | 'cmsType'>,
   excludeArticleId?: string,
 ): Promise<Array<{ title: string; url: string }>> {
+  const sentToWordPress = {
+    where: { status: 'success', cmsPostId: WORDPRESS_POST_ID },
+    orderBy: { createdAt: 'desc' },
+    take: 1,
+    select: { url: true },
+  } satisfies Prisma.PublishRecordFindManyArgs;
+  const withoutWww = (url: string) => new URL(url).host.replace(/^www\./, '');
+  // WordPress decides the address itself, often with the date in it, so only
+  // the one it answered with is right, and only while the site is still there.
+  const addressOf = (post: {
+    slug: string | null;
+    publishRecords: Array<{ url: string | null }>;
+  }) => {
+    if (site.cmsType === 'WORDPRESS') {
+      const url = post.publishRecords[0]?.url;
+      return url && withoutWww(url) === withoutWww(site.baseUrl) ? url : null;
+    }
+    return post.slug ? buildArticleUrl(site.baseUrl, site.articlePathPrefix, post.slug) : null;
+  };
+
   const [posts, syncedPosts, excludedArticle] = await Promise.all([
     db.article.findMany({
       where: {
@@ -433,13 +461,13 @@ async function listInternalLinkTargets(
         slug: { not: null },
         ...(excludeArticleId ? { id: { not: excludeArticleId } } : {}),
       },
-      select: { title: true, slug: true },
+      select: { title: true, slug: true, publishRecords: sentToWordPress },
       orderBy: { updatedAt: 'desc' },
       take: 50,
     }),
     db.sitePost.findMany({
       where: { siteId: site.id },
-      select: { title: true, url: true },
+      select: { title: true, url: true, slug: true },
       orderBy: [{ syncedAt: 'desc' }, { title: 'asc' }],
       take: 200,
     }),
@@ -448,21 +476,19 @@ async function listInternalLinkTargets(
     excludeArticleId
       ? db.article.findFirst({
           where: { id: excludeArticleId, siteId: site.id },
-          select: { slug: true },
+          select: { slug: true, publishRecords: sentToWordPress },
         })
       : Promise.resolve(null),
   ]);
 
-  const excludedUrl = excludedArticle?.slug
-    ? buildArticleUrl(site.baseUrl, site.articlePathPrefix, excludedArticle.slug)
-    : null;
+  const excludedUrl = excludedArticle ? addressOf(excludedArticle) : null;
   const excludedKey = excludedUrl ? canonicalLinkKey(excludedUrl) : null;
 
   const seen = new Set<string>();
   const targets: Array<{ title: string; url: string }> = [];
 
   for (const post of posts) {
-    const url = post.slug ? buildArticleUrl(site.baseUrl, site.articlePathPrefix, post.slug) : null;
+    const url = addressOf(post);
     if (!url || !post.title) continue;
     const key = canonicalLinkKey(url);
     if (key === excludedKey || seen.has(key)) continue;
@@ -471,6 +497,8 @@ async function listInternalLinkTargets(
   }
 
   for (const synced of syncedPosts) {
+    // A draft that was published in the CMS by hand: its address is not on record.
+    if (excludedArticle?.slug && synced.slug === excludedArticle.slug) continue;
     const key = canonicalLinkKey(synced.url);
     if (key === excludedKey || seen.has(key)) continue;
     seen.add(key);
@@ -794,27 +822,31 @@ export interface SiteTaxonomyDTO {
 }
 
 /**
- * Fetch the publishable categories + tags from a site's Strapi so the reviewer
- * can choose them. Returns null for non-Strapi sites or sites without
- * credentials. Network/parse failures propagate to the caller to handle.
+ * Fetch the publishable categories + tags from a site's CMS so the reviewer
+ * can choose them. Returns null for sites without credentials. Network/parse failures propagate to the caller to handle.
  */
 export async function listSiteTaxonomy(
   db: PrismaClient,
   actor: Actor,
   siteId: string,
-  options: Pick<Parameters<typeof fetchStrapiCollection>[0], 'fetchFn' | 'timeoutMs'> = {},
+  options: Pick<Parameters<typeof fetchWordPressTaxonomy>[0], 'fetchFn' | 'timeoutMs'> = {},
 ): Promise<SiteTaxonomyDTO | null> {
   const s = scopeFor(actor);
   authorize(actor, 'article.read', s);
   // Org filter in the where: another organisation's site reads as missing
   // (null), so its stored CMS credentials are never decrypted for this actor.
   const site = await db.site.findFirst({ where: { id: siteId, ...siteWhere(s) } });
-  if (!site || site.cmsType !== 'STRAPI' || !site.cmsCredentialsEnc) {
+  if (!site?.cmsCredentialsEnc) {
     return null;
   }
   const credentials = parseStoredCmsCredentials(site.cmsType, site.cmsCredentialsEnc);
-  if (credentials.cmsType !== 'STRAPI') {
-    return null;
+  if (credentials.cmsType === 'WORDPRESS') {
+    const connection = { baseUrl: site.baseUrl, credentials, ...options };
+    const [categories, tags] = await Promise.all([
+      fetchWordPressTaxonomy({ ...connection, taxonomy: 'categories' }),
+      fetchWordPressTaxonomy({ ...connection, taxonomy: 'tags' }),
+    ]);
+    return { categories, tags };
   }
   const [categories, tags] = await Promise.all([
     fetchStrapiCollection({
@@ -1100,7 +1132,7 @@ export async function autoAssignArticleTaxonomy(
   const taxonomy = await listSiteTaxonomy(db, actor, article.siteId, { fetchFn: options.fetchFn });
   if (!taxonomy || (taxonomy.categories.length === 0 && taxonomy.tags.length === 0)) {
     throw new UserFacingError(
-      'No categories or tags found in Strapi. Add some there first, then try again.',
+      'No categories or tags found in your CMS. Add some there first, then try again.',
     );
   }
 
@@ -1864,12 +1896,6 @@ function resolvePublishTarget(
   }
   try {
     const credentials = parseStoredCmsCredentials(site.cmsType, site.cmsCredentialsEnc);
-    if (credentials.cmsType !== 'STRAPI') {
-      return {
-        mode: 'unavailable',
-        blocker: 'Publishing is currently available for Strapi sites only.',
-      };
-    }
     return {
       mode: credentials.publicationStatus === 'PUBLISHED' ? 'live' : 'draft',
       blocker: null,
@@ -1882,10 +1908,15 @@ function resolvePublishTarget(
   }
 }
 
+// Without one the post has no page of its own, and a retry could not find it.
+const MISSING_SLUG_MESSAGE =
+  'Add a slug before publishing, using the letters a to z and numbers. It is the address of the post.';
+
 function contentPublishBlocker(
-  article: Pick<Article, 'title' | 'contentMarkdown' | 'contentHtml'>,
+  article: Pick<Article, 'title' | 'slug' | 'contentMarkdown' | 'contentHtml'>,
 ): string | null {
   if (!article.title?.trim()) return 'Add an article title before publishing.';
+  if (!article.slug) return MISSING_SLUG_MESSAGE;
   if (!article.contentMarkdown?.trim() && !article.contentHtml?.trim()) {
     return 'Add article content before publishing.';
   }
@@ -1933,6 +1964,7 @@ export async function getArticlePublishStatus(
     select: {
       id: true,
       title: true,
+      slug: true,
       status: true,
       currentVersion: true,
       contentMarkdown: true,
@@ -2314,6 +2346,9 @@ export async function publishArticleToCms(
   if (!article.title?.trim()) {
     throw refuse('Add an article title before publishing.');
   }
+  if (!article.slug) {
+    throw refuse(MISSING_SLUG_MESSAGE);
+  }
   if (!article.contentMarkdown?.trim() && !article.contentHtml?.trim()) {
     throw refuse('Add article content before publishing.');
   }
@@ -2322,19 +2357,35 @@ export async function publishArticleToCms(
     article.site.cmsType,
     article.site.cmsCredentialsEnc,
   );
-  if (credentials.cmsType !== 'STRAPI') {
-    throw refuse('Publishing is currently available for Strapi sites only.');
-  }
 
   // If this article was published before, update that CMS entry in place rather
   // than creating a duplicate (the enhance → republish loop). Deliberately
   // version-agnostic: it also catches legacy `article:{id}:{uuid}` records that
   // the keyed lookup above cannot find, so a pre-change article still PUTs.
+  // Only this kind of CMS: a site that switched has records of both.
   const priorPublish = await db.publishRecord.findFirst({
-    where: { articleId: id, status: 'success', cmsPostId: { not: null } },
+    where: {
+      articleId: id,
+      status: 'success',
+      ...(credentials.cmsType === 'WORDPRESS'
+        ? { cmsPostId: WORDPRESS_POST_ID }
+        : { AND: [{ cmsPostId: { not: null } }, { NOT: { cmsPostId: WORDPRESS_POST_ID } }] }),
+    },
     orderBy: { createdAt: 'desc' },
   });
-  const existingDocumentId = priorPublish?.cmsPostId ?? null;
+  const existingPostId = priorPublish?.cmsPostId ?? null;
+  const lastSent = existingPostId
+    ? await db.auditLog.findFirst({
+        where: {
+          action: 'article.published',
+          entityType: 'Article',
+          entityId: id,
+          metadata: { path: ['cmsPostId'], equals: existingPostId },
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { metadata: true },
+      })
+    : null;
   // An attempt whose answer got lost may have created the post all the same.
   const earlierAttempts = await db.auditLog.findMany({
     where: { action: 'article.publishing', entityType: 'Article', entityId: id },
@@ -2373,7 +2424,7 @@ export async function publishArticleToCms(
     // Existing taxonomy only — unknown slugs are silently skipped (no auto-create).
     let categoryDocumentId: string | null = null;
     let tagDocumentIds: string[] = [];
-    if (article.categorySlug) {
+    if (credentials.cmsType === 'STRAPI' && article.categorySlug) {
       const categories = await fetchStrapiCollection({
         baseUrl: article.site.baseUrl,
         credentials,
@@ -2382,7 +2433,7 @@ export async function publishArticleToCms(
       });
       categoryDocumentId = resolveDocumentIdsBySlug(categories, [article.categorySlug])[0] ?? null;
     }
-    if (article.tagSlugs.length > 0) {
+    if (credentials.cmsType === 'STRAPI' && article.tagSlugs.length > 0) {
       const tags = await fetchStrapiCollection({
         baseUrl: article.site.baseUrl,
         credentials,
@@ -2447,29 +2498,48 @@ export async function publishArticleToCms(
       };
     }
 
-    const result = await publishToStrapi({
-      baseUrl: article.site.baseUrl,
-      articlePathPrefix: article.site.articlePathPrefix,
-      credentials,
-      existingDocumentId,
-      earlierAttempts: earlierAttempts.map((attempt) => attempt.createdAt),
-      article: {
-        title: article.title,
-        slug: article.slug,
-        metaDescription: article.metaDescription,
-        contentMarkdown: article.contentMarkdown,
-        contentHtml: article.contentHtml,
-        image: heroImagePayload,
-        inlineImages,
-        categoryDocumentId,
-        tagDocumentIds,
-        readTime: readTimeLabel(article.wordCount),
-        author: article.site.defaultAuthor,
-        date: new Date().toISOString().slice(0, 10),
-        featured: false,
-      },
-      fetchFn: options.fetchFn,
-    });
+    const attempts = earlierAttempts.map((attempt) => attempt.createdAt);
+    const content = {
+      title: article.title,
+      slug: article.slug,
+      metaDescription: article.metaDescription,
+      contentMarkdown: article.contentMarkdown,
+      contentHtml: article.contentHtml,
+      image: heroImagePayload,
+      inlineImages,
+    };
+    const result =
+      credentials.cmsType === 'WORDPRESS'
+        ? await publishToWordPress({
+            baseUrl: article.site.baseUrl,
+            credentials,
+            existingPostId,
+            lastSent: SentPostSchema.safeParse(lastSent?.metadata).data ?? null,
+            earlierAttempts: attempts,
+            article: {
+              ...content,
+              categorySlug: article.categorySlug,
+              tagSlugs: article.tagSlugs,
+            },
+            fetchFn: options.fetchFn,
+          })
+        : await publishToStrapi({
+            baseUrl: article.site.baseUrl,
+            articlePathPrefix: article.site.articlePathPrefix,
+            credentials,
+            existingDocumentId: existingPostId,
+            earlierAttempts: attempts,
+            article: {
+              ...content,
+              categoryDocumentId,
+              tagDocumentIds,
+              readTime: readTimeLabel(article.wordCount),
+              author: article.site.defaultAuthor,
+              date: new Date().toISOString().slice(0, 10),
+              featured: false,
+            },
+            fetchFn: options.fetchFn,
+          });
 
     const published = await db.$transaction(async (tx) => {
       await tx.publishRecord.update({
@@ -2491,7 +2561,9 @@ export async function publishArticleToCms(
           cmsType: credentials.cmsType,
           cmsPostId: result.cmsPostId,
           url: result.url,
-          updated: Boolean(existingDocumentId),
+          title: article.title,
+          slug: article.slug,
+          updated: Boolean(existingPostId),
         },
       });
     });
@@ -2500,7 +2572,10 @@ export async function publishArticleToCms(
   } catch (e) {
     const message = e instanceof Error ? e.message : 'Publishing failed with an unknown error.';
     const permanent =
-      (e instanceof StrapiPublishError || e instanceof StrapiTaxonomyError) && e.permanent;
+      (e instanceof StrapiPublishError ||
+        e instanceof StrapiTaxonomyError ||
+        e instanceof CmsRequestError) &&
+      e.permanent;
     await db.$transaction(async (tx) => {
       await tx.publishRecord.update({
         where: { idempotencyKey },

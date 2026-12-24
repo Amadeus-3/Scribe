@@ -123,7 +123,7 @@ export default async function ArticleDetailPage({
   // Deliberately not awaited: the CMS is another server, possibly slow or down,
   // and reading the article must not wait for it. The picker streams in later;
   // null means the CMS could not be reached.
-  const hasCmsLists = site?.cmsType === 'STRAPI' && site.hasCredentials;
+  const hasCmsLists = Boolean(site?.hasCredentials);
   const taxonomy = hasCmsLists
     ? listSiteTaxonomy(prisma, actor, article.siteId, { timeoutMs: CMS_LISTS_TIMEOUT_MS }).catch(
         () => null,

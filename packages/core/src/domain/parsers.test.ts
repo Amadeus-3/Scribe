@@ -1,12 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { parseKeywordSeedList } from './keyword';
 import { parseBannedPhrases, StyleGuideInputSchema } from './style-guide';
-import {
-  LegacyWordPressCredentialsSchema,
-  SiteInputSchema,
-  StrapiCredentialsSchema,
-  WordPressCredentialsSchema,
-} from './site';
+import { SiteInputSchema, StrapiCredentialsSchema, WordPressCredentialsSchema } from './site';
 
 describe('parseKeywordSeedList', () => {
   it('trims, drops blanks, and de-dupes case-insensitively (first casing kept)', () => {
@@ -81,17 +76,16 @@ describe('WordPressCredentialsSchema', () => {
       cmsType: 'WORDPRESS',
       username: 'a',
       applicationPassword: 'b',
+      // Logins saved before this setting existed must start safe.
+      publicationStatus: 'DRAFT',
     });
   });
 
-  it('upgrades legacy WordPress credentials with a discriminator', () => {
-    expect(
-      LegacyWordPressCredentialsSchema.parse({ username: 'a', applicationPassword: 'b' }),
-    ).toEqual({
-      cmsType: 'WORDPRESS',
-      username: 'a',
-      applicationPassword: 'b',
-    });
+  it('refuses an address that would send the password unencrypted', () => {
+    const login = { cmsType: 'WORDPRESS', username: 'a', applicationPassword: 'b' };
+    expect(() =>
+      WordPressCredentialsSchema.parse({ ...login, apiBaseUrl: 'http://blog.example.com' }),
+    ).toThrow(/https/);
   });
 });
 

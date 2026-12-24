@@ -57,6 +57,10 @@ export const REDACT_PATHS: string[] = [
   '*.credentialsEnc',
   'cmsCredentialsEnc',
   '*.cmsCredentialsEnc',
+  'applicationPassword',
+  '*.applicationPassword',
+  'apiToken',
+  '*.apiToken',
   // MCP & OAuth secrets
   'mcpToken',
   '*.mcpToken',

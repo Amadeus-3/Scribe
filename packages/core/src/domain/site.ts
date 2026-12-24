@@ -9,22 +9,25 @@ import { z } from 'zod';
 export const CmsTypeSchema = z.enum(['WORDPRESS', 'STRAPI']);
 export type CmsTypeInput = z.infer<typeof CmsTypeSchema>;
 
+/** What approving an article does in the CMS. */
+export const PublicationStatusSchema = z.enum(['DRAFT', 'PUBLISHED']);
+
 export const WordPressCredentialsSchema = z.object({
   cmsType: z.literal('WORDPRESS'),
-  username: z.string().min(1),
-  applicationPassword: z.string().min(1),
+  // Where WordPress is installed. Empty means the site's own address.
+  apiBaseUrl: z
+    .string()
+    .url('WordPress address must be a valid URL')
+    // The password travels with every request, so it must be encrypted.
+    .refine((v) => v.startsWith('https://'), 'WordPress address must start with https://')
+    .optional(),
+  username: z.string().trim().min(1, 'Enter the WordPress username'),
+  applicationPassword: z.string().trim().min(1, 'Enter the application password'),
+  publicationStatus: PublicationStatusSchema.default('DRAFT'),
 });
 export type WordPressCredentials = z.infer<typeof WordPressCredentialsSchema>;
 
-export const LegacyWordPressCredentialsSchema = z
-  .object({
-    username: z.string().min(1),
-    applicationPassword: z.string().min(1),
-  })
-  .transform((value): WordPressCredentials => ({ cmsType: 'WORDPRESS', ...value }));
-
 export const StrapiContentFormatSchema = z.enum(['HTML', 'MARKDOWN', 'STRAPI_BLOCKS']);
-export const StrapiPublicationStatusSchema = z.enum(['DRAFT', 'PUBLISHED']);
 
 export const StrapiCredentialsSchema = z.object({
   cmsType: z.literal('STRAPI'),
@@ -75,7 +78,7 @@ export const StrapiCredentialsSchema = z.object({
       tags: 'tags',
     }),
   contentFormat: StrapiContentFormatSchema.default('HTML'),
-  publicationStatus: StrapiPublicationStatusSchema.default('PUBLISHED'),
+  publicationStatus: PublicationStatusSchema.default('PUBLISHED'),
   locale: z.string().min(1).optional(),
 });
 export type StrapiCredentials = z.infer<typeof StrapiCredentialsSchema>;
@@ -89,7 +92,9 @@ export type CmsCredentials = z.infer<typeof CmsCredentialsSchema>;
 export type SiteCredentialsSummary =
   | {
       cmsType: 'WORDPRESS';
+      apiBaseUrl: string | null;
       username: string | null;
+      publicationStatus: WordPressCredentials['publicationStatus'];
       hasSecret: boolean;
     }
   | {

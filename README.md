@@ -23,9 +23,9 @@ as drafts. Nothing reaches your site without a person clicking approve.
 - **Review gate.** Editors see the draft, the QA report and the SEO flags, edit
   in place, request changes, or approve. Approving is the only path to publish,
   and the publisher re-checks that a human did it.
-- **Publishing.** Strapi v5 today (Markdown body, inline images uploaded to
-  media, categories and tags connected by slug). WordPress is planned but not
-  built.
+- **Publishing.** WordPress (REST API with an Application Password) and Strapi
+  v5. Inline images are uploaded to the media library, and existing categories
+  and tags are connected by slug. New sites start by saving drafts.
 - **Cost control.** Every model call is metered against a monthly budget and a
   per-article ceiling.
 - **Self-hosted.** One Docker Compose file, Postgres, a self-hosted Inngest
@@ -91,9 +91,8 @@ are copied from the Team page instead of emailed. See
 
 ## Status
 
-Working end to end for Strapi sites. Known gaps:
+Working end to end for WordPress and Strapi sites. Known gaps:
 
-- WordPress publisher not implemented.
 - No direct posting to social networks: download approved pieces and post them.
 - Playwright end-to-end coverage of the review gate is pending.
 

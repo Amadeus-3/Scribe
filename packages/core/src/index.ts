@@ -82,6 +82,7 @@ export * from './seo/seo-score';
 export * from './cost/usage';
 
 // CMS publishers
+export { CmsRequestError } from './cms/cms-http';
 export * from './cms/strapi-publisher';
 export * from './cms/strapi-taxonomy';
 export * from './cms/site-posts-sync';

@@ -40,9 +40,9 @@ export function TaxonomyPicker({
 }
 
 /**
- * Category (single) + tag (multi) pickers, populated from the site's Strapi
+ * Category (single) + tag (multi) pickers, populated from the site's CMS
  * taxonomy. Rendered inside the review editor form; on save the selected slugs
- * are stored on the article and resolved to Strapi documentIds at publish.
+ * are stored on the article and matched to the CMS entries at publish.
  */
 function TaxonomyFields({
   taxonomy,
@@ -69,11 +69,7 @@ function TaxonomyFields({
   return (
     <div className="grid gap-3.5 rounded-[4px] border border-border bg-bg p-3.5">
       <input type="hidden" name="taxonomyPicker" value="1" />
-      <Field
-        label="Category"
-        name="categorySlug"
-        hint="Connected to the CMS category on publish."
-      >
+      <Field label="Category" name="categorySlug" hint="Connected to the CMS category on publish.">
         <select
           id="categorySlug"
           name="categorySlug"
