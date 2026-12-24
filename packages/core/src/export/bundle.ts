@@ -140,7 +140,12 @@ export async function buildAssetExportBundle(
       role: 'pptx',
       index: 0,
       mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-      bytes: buildSlideDeckPptx({ title: asset.title, spec: asset.spec as SlidesSpec, brandKit }),
+      bytes: buildSlideDeckPptx({
+        title: asset.title,
+        spec: asset.spec as SlidesSpec,
+        brandKit,
+        language: asset.language,
+      }),
     });
   }
 
