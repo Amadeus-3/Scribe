@@ -117,7 +117,7 @@ export function ModelSettings({ settings, canEdit }: { settings: Settings; canEd
       title="AI models"
       description="Text, pictures, voice, music and video all run on your OpenRouter key."
     >
-      <ActionForm action={saveModelSettingsAction} submitLabel="Save models">
+      <ActionForm action={saveModelSettingsAction} submitLabel="Save models" hideSubmit={disabled}>
         <fieldset className="grid gap-3">
           <legend className="mb-2 text-sm font-medium">Writing</legend>
           <ModelSelect

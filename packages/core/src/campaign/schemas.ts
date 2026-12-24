@@ -30,7 +30,8 @@ export type CampaignBrief = z.infer<typeof CampaignBriefSchema>;
 export const CampaignPlanItemSchema = z.object({
   kind: z.nativeEnum(AssetKind),
   count: z.number().int().min(1).max(10).default(1),
-  aspectRatio: z.enum(['4:5', '1:1', '9:16', '16:9']).default('4:5'),
+  /** Left out, it is the shape this kind is posted in. */
+  aspectRatio: z.enum(['4:5', '1:1', '9:16', '16:9']).optional(),
   language: z.string().min(2).max(16).default('en'),
   templateId: z.string().min(1).optional(),
   formatProfiles: z.array(z.string().min(1)).default([]),
@@ -40,9 +41,12 @@ export type CampaignPlanItem = z.infer<typeof CampaignPlanItemSchema>;
 export const CampaignPlanSchema = z.array(CampaignPlanItemSchema).min(1);
 export type CampaignPlan = z.infer<typeof CampaignPlanSchema>;
 
+/** Longest title a campaign or an asset may have. */
+export const MAX_TITLE_CHARS = 200;
+
 export const CreateCampaignInputSchema = z.object({
   brandId: z.string().min(1),
-  title: z.string().trim().min(1).max(200),
+  title: z.string().trim().min(1).max(MAX_TITLE_CHARS),
   source: CampaignSourceSchema.default('MANUAL'),
   keywordId: z.string().min(1).optional(),
   sourceArticleId: z.string().min(1).optional(),

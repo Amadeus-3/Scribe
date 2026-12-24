@@ -4,6 +4,7 @@ import {
   CrossTenantAccessError,
   authorize,
   buildAssetExportBundle,
+  contentDisposition,
   createMediaStorageFromEnv,
   prisma,
   scopeFor,
@@ -32,7 +33,7 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
       status: 200,
       headers: {
         'Content-Type': result.mimeType,
-        'Content-Disposition': `attachment; filename="${result.filename}"`,
+        'Content-Disposition': contentDisposition(result.filename),
         'X-Scribe-Export-Clean': result.isClean ? 'true' : 'false',
         'X-Content-Type-Options': 'nosniff',
         'Cache-Control': 'no-store',

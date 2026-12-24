@@ -35,7 +35,14 @@ function chatResponse(payload: unknown) {
   };
 }
 
-function makeDb(options: { status?: string; savedCount?: number; spentUsd?: number } = {}) {
+function makeDb(
+  options: {
+    status?: string;
+    savedCount?: number;
+    spentUsd?: number;
+    asset?: Record<string, unknown>;
+  } = {},
+) {
   const asset = {
     id: 'ast_1',
     brandId: 'brd_1',
@@ -51,6 +58,7 @@ function makeDb(options: { status?: string; savedCount?: number; spentUsd?: numb
     copy: {},
     currentVersion: 1,
     brand: { organizationId: 'org_1' },
+    ...options.asset,
   };
   const db = {
     mediaAsset: {
@@ -132,6 +140,65 @@ describe('generateAssetContent', () => {
     await expect(run(db, fetchFn)).rejects.toBeInstanceOf(BudgetExceededError);
     expect(fetchFn).not.toHaveBeenCalled();
   });
+
+  describe('new pictures', () => {
+    const PICTURE = 'A bike in the rain';
+    const STAT = { layout: 'stat', statValue: '42%', statLabel: 'stop faster', factIds: ['f1'] };
+    const slides = [
+      { layout: 'point', heading: 'One', body: 'First.' },
+      { layout: 'point', heading: 'Two', body: 'Second.' },
+      { layout: 'cta', headline: 'Go', action: 'Book' },
+    ];
+    /** Runs the job and reports what was saved and whether a picture was asked for. */
+    const write = async (spec: unknown, asset: Record<string, unknown> = {}) => {
+      const { db, mocks } = makeDb({ asset });
+      const imageFetchFn = vi.fn(async () => {
+        throw new Error('no picture in this test');
+      });
+      await generateAssetContent(db, new MemoryMediaStorage(), SYSTEM_ACTOR, 'ast_1', {
+        openRouterApiKey: 'test-key',
+        textFetchFn: async () => chatResponse({ spec, copy: {}, imagePrompt: PICTURE }),
+        imageFetchFn: imageFetchFn as unknown as typeof fetch,
+      });
+      const saved = mocks.mediaAsset.updateMany.mock.calls[0]?.[0] as {
+        data: { spec: Record<string, unknown>; templateId: string };
+      };
+      return { ...saved.data, asked: imageFetchFn.mock.calls.length > 0 };
+    };
+
+    it('buys none for a post that would lose its number, labels or author to show it', async () => {
+      const stat = await write(STAT);
+      expect(stat).toMatchObject({ asked: false, templateId: 'post.stat.v1' });
+      expect(stat.spec).toMatchObject({ layout: 'stat', statValue: '42%' });
+
+      const myth = await write({ layout: 'myth_vs_fact', headline: 'Wet is fine', body: 'No.' });
+      expect(myth).toMatchObject({ asked: false, templateId: 'post.tip.v1' });
+      expect(myth.spec).toMatchObject({ layout: 'myth_vs_fact' });
+
+      const quote = await write({ layout: 'testimonial', quote: 'Great', attribution: 'A rider' });
+      expect(quote.asked).toBe(false);
+    });
+
+    it('still asks for one when the photo design shows everything', async () => {
+      expect((await write(POST_ANSWER.spec)).asked).toBe(true);
+      expect((await write({ layout: 'quote', headline: 'Stop sooner' })).asked).toBe(true);
+    });
+
+    it('buys none for a carousel that has nowhere to show it', async () => {
+      const hook = { layout: 'hook', headline: 'Brakes' };
+      const carousel = { kind: 'CAROUSEL', templateId: 'carousel.bold-split.v1' };
+      expect((await write({ slides: [hook, ...slides] }, carousel)).asked).toBe(true);
+      expect((await write({ slides }, carousel)).asked).toBe(false);
+      expect(
+        (
+          await write(
+            { slides: [hook, ...slides] },
+            { ...carousel, templateId: 'carousel.minimal-editorial.v1' },
+          )
+        ).asked,
+      ).toBe(false);
+    });
+  });
 });
 
 describe('markAssetFailed', () => {
@@ -175,6 +242,12 @@ describe('templateIdForPost', () => {
     const post = PostSpecSchema.parse({ layout: 'photo_headline', headline: 'Hi' });
     expect(templateIdForPost(post)).toBe('post.announcement.v1');
     expect(templateIdForPost({ ...post, imageId: 'img_1' })).toBe('post.photo-headline.v1');
+  });
+
+  it('keeps the name on a testimonial that also has a picture', () => {
+    const post = PostSpecSchema.parse({ layout: 'testimonial', quote: 'Great', imageId: 'img_1' });
+    expect(templateIdForPost(post)).toBe('post.photo-headline.v1');
+    expect(templateIdForPost({ ...post, attribution: 'A rider' })).toBe('post.quote.v1');
   });
 
   it('never picks the one-line quote design for a post with body text', () => {

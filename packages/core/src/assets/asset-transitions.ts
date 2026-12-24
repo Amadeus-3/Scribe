@@ -15,10 +15,22 @@ export type AssetActorClass = ActorClass;
 export const ASSET_APPROVAL_GRANT = Symbol('ASSET_APPROVAL_GRANT');
 export type AssetApprovalGrant = typeof ASSET_APPROVAL_GRANT;
 
+type AssetRule = StateTransitionRule<AssetStatus, AssetApprovalGrant>;
+
 const ARCHIVE_EDGE: StateTransitionRule<AssetStatus, AssetApprovalGrant> = {
   to: 'ARCHIVED',
   allow: 'human',
 };
+
+/**
+ * An edited asset goes straight to drawing. Passing through QUEUED would let a
+ * waiting "write this" job, or a second press on restart, have the model
+ * replace what the person wrote.
+ */
+const EDITED_EDGES: readonly AssetRule[] = [
+  { to: 'RENDERING', allow: 'human' },
+  { to: 'RENDERING', allow: 'mcp' },
+];
 
 export const ASSET_TRANSITIONS: Record<
   AssetStatus,
@@ -27,22 +39,27 @@ export const ASSET_TRANSITIONS: Record<
   PLANNED: [{ to: 'QUEUED', allow: 'human' }, ARCHIVE_EDGE],
   QUEUED: [
     { to: 'GENERATING', allow: 'system' },
-    { to: 'GENERATING', allow: 'mcp' },
     { to: 'RENDERING', allow: 'system' },
+    // A run can fail before it starts writing, e.g. without an AI key.
+    { to: 'GENERATION_FAILED', allow: 'system' },
+    ...EDITED_EDGES,
     ARCHIVE_EDGE,
   ],
   GENERATING: [
     { to: 'RENDERING', allow: 'system' },
     { to: 'GENERATION_FAILED', allow: 'system' },
+    // A run lost in a deploy never reports back (see `isStuckGenerating`).
+    { to: 'QUEUED', allow: 'human' },
+    ...EDITED_EDGES,
     ARCHIVE_EDGE,
   ],
-  GENERATION_FAILED: [{ to: 'QUEUED', allow: 'human' }, ARCHIVE_EDGE],
+  GENERATION_FAILED: [{ to: 'QUEUED', allow: 'human' }, ...EDITED_EDGES, ARCHIVE_EDGE],
   RENDERING: [
     { to: 'PENDING_REVIEW', allow: 'system' },
     { to: 'RENDER_FAILED', allow: 'system' },
     ARCHIVE_EDGE,
   ],
-  RENDER_FAILED: [{ to: 'QUEUED', allow: 'human' }, ARCHIVE_EDGE],
+  RENDER_FAILED: [...EDITED_EDGES, ARCHIVE_EDGE],
   PENDING_REVIEW: [
     {
       to: 'APPROVED',
@@ -70,7 +87,8 @@ export const ASSET_TRANSITIONS: Record<
     { to: 'PENDING_REVIEW', allow: 'human' },
     ARCHIVE_EDGE,
   ],
-  REJECTED: [{ to: 'QUEUED', allow: 'human' }, ARCHIVE_EDGE],
+  // Only a person may reopen what a person rejected.
+  REJECTED: [{ to: 'QUEUED', allow: 'human' }, { to: 'RENDERING', allow: 'human' }, ARCHIVE_EDGE],
   ARCHIVED: [],
 };
 
@@ -126,6 +144,9 @@ export async function transitionAsset(
         where: { id: asset.id },
         data: {
           status: to,
+          // "Posted" is said about an approved version. Once that is reopened,
+          // the next version has not been posted and must be shareable again.
+          ...(asset.status === 'APPROVED' && to !== 'ARCHIVED' ? { postedAt: null } : {}),
           ...(options.renderError !== undefined ? { renderError: options.renderError } : {}),
           ...(options.qaReport !== undefined ? { qaReport: options.qaReport } : {}),
         },

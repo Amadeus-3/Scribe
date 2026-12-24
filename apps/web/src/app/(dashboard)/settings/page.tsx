@@ -138,12 +138,20 @@ export default async function SettingsPage({
           Then add a site and invite your team.
         </div>
       ) : null}
-      {!canEdit ? <p className="mb-3 text-sm text-muted">Read-only — Admin can edit.</p> : null}
+      {!canEdit ? (
+        <p className="mb-3 text-sm text-muted">
+          Only an Admin can change these. Your password and AI app connections are yours to change.
+        </p>
+      ) : null}
       <div className="grid items-start gap-4 lg:grid-cols-[1fr_360px]">
         <div className="grid gap-4">
           <ModelSettings settings={settings} canEdit={canEdit} />
           <Card title="Budget & pipeline">
-            <ActionForm action={updateSettingsAction} submitLabel="Save settings">
+            <ActionForm
+              action={updateSettingsAction}
+              submitLabel="Save settings"
+              hideSubmit={!canEdit}
+            >
               <div className="grid grid-cols-2 gap-3">
                 {numberField(
                   'Monthly budget (USD)',
@@ -339,7 +347,7 @@ export default async function SettingsPage({
 
           <Card
             title="MCP connections (Claude & ChatGPT)"
-            description="Draft and revise articles using your Claude or ChatGPT subscription instead of OpenRouter. Drafts always land in PENDING_REVIEW — MCP clients can never approve or publish."
+            description="Draft and revise articles using your Claude or ChatGPT subscription instead of OpenRouter. Drafts always wait for a person's review: a connected app can never approve or publish."
           >
             <div className="grid gap-3 text-xs">
               <div>

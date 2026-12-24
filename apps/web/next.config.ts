@@ -15,8 +15,8 @@ const contentSecurityPolicy = [
   "img-src 'self' data: blob: https:",
   "media-src 'self' blob:",
   "font-src 'self' data:",
-  // *.ingest.*.sentry.io covers region-scoped ingest hosts (o123.ingest.us.sentry.io).
-  "connect-src 'self' https://*.sentry.io https://*.ingest.sentry.io https://*.ingest.*.sentry.io",
+  // One leading wildcard covers every depth, so also o123.ingest.us.sentry.io.
+  "connect-src 'self' https://*.sentry.io",
   "frame-ancestors 'none'",
   "base-uri 'self'",
   // Google sign-in redirects the browser to Google's consent page.

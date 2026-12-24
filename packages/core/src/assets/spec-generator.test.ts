@@ -88,4 +88,41 @@ describe('assets/spec-generator', () => {
     );
     expect(user).toMatch(/<reference name="brand">[^<]*We sell bikes\./);
   });
+
+  it('reads null as "left out", so an empty optional field costs no second call', async () => {
+    const onUsage = vi.fn().mockResolvedValue(undefined);
+    const answer = {
+      spec: {
+        layout: 'tip',
+        kicker: null,
+        headline: 'Check your brakes',
+        body: 'Before winter.',
+        imageId: null,
+        factIds: null,
+        altText: null,
+      },
+      copy: { instagram_feed: { caption: 'Hi', hashtags: ['#bike', null], title: null } },
+      imagePrompt: null,
+    };
+    const result = await generateAssetSpecWithLlm({
+      kind: 'POST',
+      title: 'Brakes',
+      language: 'en',
+      formatProfiles: ['instagram_feed'],
+      brandKit: defaultBrandKitSnapshot(),
+      briefSummary: 'Brakes.',
+      openRouterApiKey: 'test-key',
+      model: 'test/model',
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] }),
+        ),
+      onUsage,
+    });
+    expect(result.attempts).toBe(1);
+    expect(onUsage).toHaveBeenCalledTimes(1);
+    expect(result.spec).toMatchObject({ headline: 'Check your brakes', factIds: [], altText: '' });
+    expect(result.spec).not.toHaveProperty('kicker');
+    expect(result.copy.instagram_feed).toEqual({ caption: 'Hi', hashtags: ['#bike'] });
+  });
 });
