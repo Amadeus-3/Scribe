@@ -2,6 +2,10 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { z } from 'zod';
+import { sanitizeSvg } from './svg-sanitizer';
+import { MediaUploadValidationError } from './upload-error';
+
+export { MediaUploadValidationError, sanitizeSvg };
 
 export const FocalPointSchema = z.object({
   x: z.number().min(0).max(1),
@@ -73,13 +77,6 @@ const MIME_TO_EXT: Record<SniffedMediaMime, string> = {
   'font/ttf': 'ttf',
   'font/otf': 'otf',
 };
-
-export class MediaUploadValidationError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'MediaUploadValidationError';
-  }
-}
 
 /**
  * Magic-byte MIME sniffer (never trusts filename extensions or Content-Type headers).
@@ -157,45 +154,16 @@ export function detectMimeFromBytes(bytes: Buffer): SniffedMediaMime | null {
   }
 
   // SVG: XML text containing <svg (reject binary control chars)
-  const head = bytes.subarray(0, Math.min(bytes.byteLength, 2048)).toString('utf8');
+  // Design tools put a comment with their name before the root element.
+  const head = bytes
+    .subarray(0, Math.min(bytes.byteLength, 4096))
+    .toString('utf8')
+    .replace(/<!--[\s\S]*?-->/g, '');
   if (/^\s*(?:<\?xml[\s\S]*?\?>\s*)?(?:<!DOCTYPE[\s\S]*?>\s*)?<svg[\s>]/i.test(head)) {
     return 'image/svg+xml';
   }
 
   return null;
-}
-
-/**
- * Strip dangerous SVG elements, inline event handlers, javascript: URIs,
- * foreignObject, and external HTTP(S) references.
- */
-export function sanitizeSvg(rawSvg: string): string {
-  let out = rawSvg;
-  // Remove XML entity declarations / DOCTYPE (including [...] internal subsets) that can carry XXE payloads
-  out = out.replace(/<!DOCTYPE\s+[^[>]*(?:\[[\s\S]*?\])?\s*>/gi, '');
-  out = out.replace(/<!ENTITY[\s\S]*?>/gi, '');
-  // Strip executable / embedded active elements
-  for (const tag of ['script', 'foreignObject', 'iframe', 'object', 'embed', 'applet']) {
-    const paired = new RegExp(`<${tag}\\b[\\s\\S]*?<\\/${tag}>`, 'gi');
-    const selfClosing = new RegExp(`<${tag}\\b[^>]*\\/?>`, 'gi');
-    out = out.replace(paired, '');
-    out = out.replace(selfClosing, '');
-  }
-  // Remove inline event handlers (onload=..., onclick=..., etc.)
-  out = out.replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
-  // Remove javascript:/data:text/html/vbscript: attributes
-  out = out.replace(
-    /\s+(?:xlink:)?href\s*=\s*(?:"\s*(?:javascript:|vbscript:|https?:|\/\/)[^"]*"|'\s*(?:javascript:|vbscript:|https?:|\/\/)[^']*')/gi,
-    '',
-  );
-  // Strip CSS url(http...) or @import
-  out = out.replace(/@import\b[^;]+;?/gi, '');
-  out = out.replace(/url\(\s*['"]?\s*(?:https?:|\/\/|javascript:)[^)]*\)/gi, 'none');
-
-  if (!/<svg[\s>]/i.test(out)) {
-    throw new MediaUploadValidationError('Sanitized SVG no longer contains a valid <svg> root.');
-  }
-  return out.trim();
 }
 
 export interface ProcessedUpload {
@@ -247,6 +215,16 @@ export async function processUploadedMedia(
     const cleanSvg = sanitizeSvg(rawBytes.toString('utf8'));
     const buffer = Buffer.from(cleanSvg, 'utf8');
     const sha256 = createHash('sha256').update(buffer).digest('hex');
+    let size: { width?: number; height?: number };
+    try {
+      const { width, height } = await sharp(buffer).metadata();
+      size = { width, height };
+    } catch {
+      // Better refused now than failing every asset that uses it later.
+      throw new MediaUploadValidationError(
+        'This SVG could not be drawn. Export it again, or upload a PNG instead.',
+      );
+    }
 
     let rasterizedLogo: ProcessedUpload['rasterizedLogo'];
     if (options.rasterizeSvgWidth) {
@@ -271,6 +249,7 @@ export async function processUploadedMedia(
       ext: 'svg',
       bytes: buffer.byteLength,
       sha256,
+      ...size,
       ...(rasterizedLogo ? { rasterizedLogo } : {}),
     };
   }
