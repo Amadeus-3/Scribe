@@ -183,7 +183,7 @@ export async function AutopilotPanel({ canRun, actor }: { canRun: boolean; actor
             </Link>
           </div>
         ) : (
-          <ul className="grid gap-2 border-t border-border pt-3">
+          <ul className="grid grid-cols-1 gap-2 border-t border-border pt-3">
             {rows.map(({ site, target, stats, decision }, index) => (
               <li key={site.id} className="rounded-[4px] border border-border bg-bg px-3 py-2.5">
                 <div className="flex items-center justify-between gap-2">
