@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { StrapiCredentials } from '../domain/site';
+import { StrapiRequestError, requestStrapi, strapiFetch } from './strapi-http';
 
 /**
  * Read-only helpers for resolving Strapi taxonomy (categories, tags) by slug.
@@ -22,6 +23,7 @@ type FetchLike = (
     method?: string;
     headers?: Record<string, string>;
     body?: string;
+    redirect?: 'follow' | 'manual' | 'error';
     signal?: AbortSignal;
   },
 ) => Promise<HttpResponseLike>;
@@ -35,9 +37,13 @@ export interface StrapiTaxonomyEntry {
 }
 
 export class StrapiTaxonomyError extends Error {
-  constructor(message: string) {
+  /** True when trying again cannot help until somebody changes something. */
+  readonly permanent: boolean;
+
+  constructor(message: string, options: { permanent?: boolean } = {}) {
     super(message);
     this.name = 'StrapiTaxonomyError';
+    this.permanent = options.permanent ?? false;
   }
 }
 
@@ -79,7 +85,7 @@ export async function fetchStrapiCollection({
   baseUrl,
   credentials,
   pluralApiId,
-  fetchFn = fetch,
+  fetchFn = strapiFetch,
   timeoutMs = TAXONOMY_TIMEOUT_MS,
 }: {
   baseUrl: string;
@@ -88,37 +94,23 @@ export async function fetchStrapiCollection({
   fetchFn?: FetchLike;
   timeoutMs?: number;
 }): Promise<StrapiTaxonomyEntry[]> {
-  // One limit for the whole exchange, so a CMS that answers and then stalls
-  // halfway through the body is cut off too.
-  const signal = AbortSignal.timeout(timeoutMs);
   let payload: unknown;
   try {
-    const response = await fetchFn(buildStrapiCollectionUrl(baseUrl, credentials, pluralApiId), {
-      method: 'GET',
-      headers: {
-        Authorization: `bearer ${credentials.apiToken}`,
-        Accept: 'application/json',
-      },
-      signal,
+    payload = await requestStrapi({
+      action: `Strapi ${pluralApiId} fetch`,
+      apiToken: credentials.apiToken,
+      timeoutMs,
+      send: (init) =>
+        fetchFn(buildStrapiCollectionUrl(baseUrl, credentials, pluralApiId), {
+          method: 'GET',
+          ...init,
+        }),
     });
-
-    if (!response.ok) {
-      const body = await response.text();
-      throw new StrapiTaxonomyError(
-        `Strapi ${pluralApiId} fetch failed (${response.status} ${response.statusText}): ${body.slice(
-          0,
-          240,
-        )}`,
-      );
+  } catch (e) {
+    if (e instanceof StrapiRequestError) {
+      throw new StrapiTaxonomyError(e.message, { permanent: e.permanent });
     }
-    payload = await response.json();
-  } catch (err) {
-    if (err instanceof StrapiTaxonomyError) throw err;
-    throw new StrapiTaxonomyError(
-      signal.aborted
-        ? `Strapi ${pluralApiId} fetch timed out after ${timeoutMs}ms.`
-        : `Strapi ${pluralApiId} fetch failed: ${err instanceof Error ? err.message : 'unknown error'}`,
-    );
+    throw e;
   }
 
   const parsed = StrapiCollectionResponseSchema.parse(payload);
