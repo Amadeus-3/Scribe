@@ -111,6 +111,7 @@ export * from './media/media-service';
 export * from './brand/palette';
 export * from './brand/schemas';
 export * from './brand/brand-kit-service';
+export * from './brand/brand-logo';
 export * from './brand/brand-extract';
 
 // Rendering

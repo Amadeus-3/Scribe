@@ -4,6 +4,8 @@ import type { MediaFile, MediaSource, Prisma, PrismaClient } from '@prisma/clien
 import { authorize, type Actor } from '../auth/authorize';
 import { auditActorFields } from '../auth/system-actor';
 import { recordAudit } from '../audit/audit-log';
+import { LogoSetSchema } from '../brand/schemas';
+import { UserFacingError } from '../domain/user-facing-error';
 import {
   CrossTenantAccessError,
   articleWhere,
@@ -44,7 +46,7 @@ export interface MediaFileDTO {
   createdAt: Date;
 }
 
-export class MediaFileReferencedError extends Error {
+export class MediaFileReferencedError extends UserFacingError {
   constructor(message: string) {
     super(message);
     this.name = 'MediaFileReferencedError';
@@ -411,7 +413,22 @@ export async function deleteMediaFile(
     options.checkExtraReferences ? options.checkExtraReferences(id) : Promise.resolve(false),
   ]);
   if (heroRefs > 0 || inlineRefs > 0 || extraReferenced) {
-    throw new MediaFileReferencedError('Cannot delete media file while it is still referenced.');
+    throw new MediaFileReferencedError(
+      'This file is still used in an article or a finished asset, so it cannot be deleted.',
+    );
+  }
+  // Without the file, nothing with a logo on it could be drawn any more.
+  if (scoped.brandId) {
+    const kit = await db.brandKit.findUnique({
+      where: { brandId: scoped.brandId },
+      select: { logos: true },
+    });
+    const logos = LogoSetSchema.safeParse(kit?.logos);
+    if (logos.success && Object.values(logos.data).includes(id)) {
+      throw new MediaFileReferencedError(
+        'This file is the brand logo. Choose another logo in the brand kit first.',
+      );
+    }
   }
 
   const deleted = await db.$transaction(async (tx) => {

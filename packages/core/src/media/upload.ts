@@ -251,6 +251,12 @@ export async function processUploadedMedia(
 
     let rasterizedLogo: ProcessedUpload['rasterizedLogo'];
     if (options.rasterizeSvgWidth) {
+      if (/<(?:text|tspan)[\s>]/.test(cleanSvg)) {
+        // The server has no fonts, so the words would silently be missing.
+        throw new MediaUploadValidationError(
+          'This SVG contains live text. Turn the text into outlines in your design tool, or upload a PNG.',
+        );
+      }
       const pngResult = await sharp(buffer, { density: 300 })
         .resize({ width: options.rasterizeSvgWidth, withoutEnlargement: false })
         .png()

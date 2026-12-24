@@ -11,6 +11,7 @@ import { recordAudit } from '../audit/audit-log';
 import {
   CrossTenantAccessError,
   assertBrandInScope,
+  assertMediaFileInScope,
   brandWhere,
   resolveScope,
   type ScopeNarrowing,
@@ -160,6 +161,15 @@ export async function saveBrandKit(
       organizationId: brand.organizationId,
       brandId,
     });
+
+    // One client's logo must never end up on another client's artwork.
+    for (const mediaFileId of Object.values(input.logos ?? {})) {
+      if (!mediaFileId) continue;
+      await assertMediaFileInScope(tx, mediaFileId, {
+        organizationId: brand.organizationId,
+        brandId,
+      });
+    }
 
     const existing = await tx.brandKit.findUnique({ where: { brandId } });
     const prevSnapshot = existing ? rowToSnapshot(existing) : defaultBrandKitSnapshot();
@@ -351,7 +361,6 @@ export async function applyBrandKitSuggestion(
         heading: { ...base.typography.heading, family: nextHeadingFamily },
         body: { ...base.typography.body, family: nextBodyFamily },
       },
-      logos: base.logos,
       voice: { ...base.voice, ...payload.voice },
       context: { ...base.context, ...payload.context },
       visualStyle: base.visualStyle,
