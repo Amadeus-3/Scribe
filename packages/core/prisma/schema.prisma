@@ -119,6 +119,11 @@ model User {
   mcpTokens      McpToken[]
   oauthAuthCodes OAuthAuthCode[]
 
+  // When the password was last set through a link or in Settings. A session that
+  // began earlier ends at its next check, so a stolen one does not outlive the
+  // change. Null until then.
+  passwordChangedAt DateTime?
+
   @@index([organizationId])
 }
 

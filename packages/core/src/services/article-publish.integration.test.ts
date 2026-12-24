@@ -126,6 +126,9 @@ describe('Spec §10.1.1 — no autonomous publishing', () => {
     expect(audit.actorId).toBeNull();
     expect(audit.actorType).toBe('system');
     expect(audit.metadata).toMatchObject({ reason: 'reserved_actor_id', claimedActorId: 'system' });
+    // The Audit page only lists rows filed under the reader's organisation.
+    expect(audit.organizationId).toBe(admin.organizationId);
+    expect(audit.brandId).not.toBeNull();
   });
 
   it('refuses an id that has no User row', async () => {

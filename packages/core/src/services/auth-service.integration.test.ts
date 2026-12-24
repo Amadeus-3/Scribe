@@ -1,7 +1,15 @@
+import { createHash } from 'node:crypto';
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import { getTestPrisma, truncateAll } from '../test/db';
 import { AuthorizationError, type Actor } from '../auth/authorize';
-import { inviteUser, setUserStatus } from './user-service';
+import { getUserAccess, inviteUser, sessionPredatesPassword, setUserStatus } from './user-service';
+import {
+  authenticateMcpToken,
+  createMcpToken,
+  createOAuthAuthorizationCode,
+  exchangeOAuthAuthorizationCode,
+  registerOAuthClient,
+} from './mcp-auth-service';
 import {
   AuthFlowError,
   authenticateWithGoogle,
@@ -328,6 +336,158 @@ describe('password reset', () => {
       }),
     ).toBe(1);
   });
+});
+
+describe('a forgotten-password request', () => {
+  const noDelivery = async (): Promise<void> => undefined;
+
+  it('leaves the links an admin or the operator handed over working', async () => {
+    const actor = await bootstrap();
+    const byAdmin = await issuePasswordResetCode(db, actor, actor.id);
+    await requestPasswordReset(db, 'a@test.local', noDelivery);
+    await redeemAuthCode(db, 'PASSWORD_RESET', { code: byAdmin.code, password: 'second password' });
+
+    const byOperator = await issuePasswordResetCode(db, null, actor.id);
+    await requestPasswordReset(db, 'a@test.local', noDelivery);
+    await redeemAuthCode(db, 'PASSWORD_RESET', {
+      code: byOperator.code,
+      password: 'third pass word',
+    });
+  });
+
+  it('leaves no other reset link working once one has been used', async () => {
+    const actor = await bootstrap();
+    const sent: string[] = [];
+    const deliver = async (_to: string, issued: { code: string }): Promise<void> => {
+      sent.push(issued.code);
+    };
+    await requestPasswordReset(db, 'a@test.local', deliver);
+    await requestPasswordReset(db, 'a@test.local', deliver);
+    await redeemAuthCode(db, 'PASSWORD_RESET', { code: sent[0], password: 'second password' });
+    await expect(
+      redeemAuthCode(db, 'PASSWORD_RESET', { code: sent[1], password: 'attacker password' }),
+    ).rejects.toThrow(AuthFlowError);
+    expect(await db.authToken.count({ where: { userId: actor.id, usedAt: null } })).toBe(0);
+  });
+});
+
+describe('a new password ends the access given out under the old one', () => {
+  /** What a session keeps from sign-in, as auth.ts stores it in the JWT. */
+  async function signedInStamp(userId: string): Promise<number> {
+    return (await getUserAccess(db, userId))?.passwordChangedAt?.getTime() ?? 0;
+  }
+  async function sessionEnded(userId: string, stamp: unknown): Promise<boolean> {
+    const access = await getUserAccess(db, userId);
+    return sessionPredatesPassword(stamp, access?.passwordChangedAt ?? null);
+  }
+  async function connectOAuthClient(actor: Actor) {
+    const redirectUri = 'https://app.example.com/callback';
+    const client = await registerOAuthClient(db, {
+      client_name: 'App',
+      redirect_uris: [redirectUri],
+    });
+    // The S256 challenge of the verifier below.
+    const verifier = 'v'.repeat(43);
+    const { code } = await createOAuthAuthorizationCode(db, actor, {
+      response_type: 'code',
+      client_id: client.client_id,
+      redirect_uri: redirectUri,
+      code_challenge: createHash('sha256').update(verifier).digest('base64url'),
+      code_challenge_method: 'S256',
+    });
+    return () =>
+      exchangeOAuthAuthorizationCode(db, {
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: redirectUri,
+        client_id: client.client_id,
+        code_verifier: verifier,
+      });
+  }
+
+  it('keeps every session, even one from before the check existed, until the password changes', async () => {
+    const actor = await bootstrap();
+    expect(await sessionEnded(actor.id, undefined)).toBe(false);
+    expect(await sessionEnded(actor.id, await signedInStamp(actor.id))).toBe(false);
+  });
+
+  it.each([
+    [
+      'changed in Settings',
+      (actor: Actor) =>
+        changeOwnPassword(db, actor, { currentPassword: PW, newPassword: 'brand new password' }),
+    ],
+    [
+      'reset with a link',
+      async (actor: Actor) => {
+        const { code } = await issuePasswordResetCode(db, actor, actor.id);
+        await redeemAuthCode(db, 'PASSWORD_RESET', { code, password: 'brand new password' });
+      },
+    ],
+  ])('when it is %s', async (_how, setPassword) => {
+    const actor = await bootstrap();
+    const colleague = await inviteUser(db, actor, { email: 'i@test.local', role: 'EDITOR' });
+    await redeemAuthCode(db, 'INVITE', { code: colleague.code, password: PW });
+    const theirs = await createMcpToken(
+      db,
+      { id: colleague.id, role: 'EDITOR', organizationId: actor.organizationId },
+      { name: 'Theirs' },
+    );
+    const before = await signedInStamp(actor.id);
+    const mine = await createMcpToken(db, actor, { name: 'Laptop' });
+    const exchangeLater = await connectOAuthClient(actor);
+
+    await setPassword(actor);
+
+    expect(await sessionEnded(actor.id, before)).toBe(true);
+    expect(await sessionEnded(actor.id, undefined)).toBe(true);
+    expect(await sessionEnded(actor.id, await signedInStamp(actor.id))).toBe(false);
+    expect(await authenticateMcpToken(db, mine.token)).toEqual({ ok: false, reason: 'revoked' });
+    await expect(exchangeLater()).rejects.toThrow(/already been used/);
+    expect((await authenticateMcpToken(db, theirs.token)).ok).toBe(true);
+    const revoked = await db.auditLog.findMany({ where: { action: 'mcp.token.revoked' } });
+    expect(revoked).toHaveLength(1);
+    expect(revoked[0]).toMatchObject({
+      actorId: actor.id,
+      entityId: mine.record.id,
+      organizationId: actor.organizationId,
+      metadata: { reason: 'password_changed' },
+    });
+  });
+});
+
+it('tells someone who only uses Google how to get a password', async () => {
+  const actor = await bootstrap();
+  await db.user.update({ where: { id: actor.id }, data: { passwordHash: null } });
+  await expect(
+    changeOwnPassword(db, actor, { currentPassword: PW, newPassword: 'brand new password' }),
+  ).rejects.toThrow(/no password yet.*reset link/i);
+});
+
+it('files every account event under the organisation, so the Audit page shows it', async () => {
+  const actor = await bootstrap();
+  const invited = await inviteUser(db, actor, { email: 'i@test.local', role: 'EDITOR' });
+  const { code } = await issueInviteCode(db, actor, invited.id);
+  await redeemAuthCode(db, 'INVITE', { code, password: PW });
+  const viaGoogle = await inviteUser(db, actor, { email: 'g@test.local', role: 'VIEWER' });
+  await authenticateWithGoogle(db, { email: 'g@test.local', subject: 'sub', emailVerified: true });
+  await issuePasswordResetCode(db, null, viaGoogle.id);
+  await requestPasswordReset(db, 'a@test.local', async () => undefined);
+  await changeOwnPassword(db, actor, { currentPassword: PW, newPassword: 'brand new password' });
+
+  const rows = await db.auditLog.findMany();
+  expect(new Set(rows.map((row) => row.action))).toEqual(
+    new Set([
+      'user.bootstrapped',
+      'user.invited',
+      'user.inviteCodeIssued',
+      'user.invitationAccepted',
+      'user.googleLinked',
+      'user.passwordResetIssued',
+      'user.passwordChanged',
+    ]),
+  );
+  expect(rows.filter((row) => row.organizationId !== actor.organizationId)).toEqual([]);
 });
 
 describe('authenticateWithGoogle', () => {
