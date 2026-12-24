@@ -176,7 +176,9 @@ jobs:
             for service in web worker renderer; do
               for _ in $(seq 1 60); do
                 health="$(docker inspect -f '{{.State.Health.Status}}' "scribe-$service" 2>/dev/null || echo missing)"
-                [ "$health" = healthy ] && break
+                # Not `[ ... ] && break`: script_stop ends the deploy on any
+                # line that is false, so "not healthy yet" would count as failed.
+                if [ "$health" = healthy ]; then break; fi
                 sleep 3
               done
               echo "$service: $health"
