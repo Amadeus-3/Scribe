@@ -121,12 +121,30 @@ export async function getOpenRouterApiKey(
   return getProviderApiKey(db, actor, OPENROUTER_PROVIDER);
 }
 
-/** The same key for people who may edit articles but not settings: pictures only. */
-export async function getOpenRouterApiKeyForImages(
+/**
+ * The same key for work on an article (text or pictures), which people who may
+ * not touch settings can still ask for. Server-side only, like the one above.
+ */
+export async function getOpenRouterApiKeyForArticles(
   db: PrismaClient,
   actor: Actor,
 ): Promise<string | undefined> {
   return getProviderApiKey(db, actor, OPENROUTER_PROVIDER, 'article.edit');
+}
+
+export const getOpenRouterApiKeyForImages = getOpenRouterApiKeyForArticles;
+
+/** Whether an organisation has a key to use. Reveals nothing about the key. */
+export async function hasOpenRouterApiKey(
+  db: PrismaClient,
+  organizationId: string,
+): Promise<boolean> {
+  if (envProviderKey(OPENROUTER_PROVIDER)) return true;
+  const row = await db.providerCredential.findUnique({
+    where: { organizationId_provider: { organizationId, provider: OPENROUTER_PROVIDER } },
+    select: { id: true },
+  });
+  return row !== null;
 }
 
 // ── Google Search Console service-account credential (full JSON, not a key) ───

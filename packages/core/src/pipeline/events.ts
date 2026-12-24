@@ -42,6 +42,8 @@ export const KeywordClaimedDataSchema = z.object({
   claimedAt: z.string().datetime(),
   /** Correlates every claim emitted by one tick run. */
   tickId: z.string().min(1),
+  /** What the person who asked for this article typed for the writer. */
+  instructions: z.string().max(4000).optional(),
 });
 export type KeywordClaimedData = z.infer<typeof KeywordClaimedDataSchema>;
 

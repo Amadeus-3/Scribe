@@ -1,18 +1,24 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
+import { z } from 'zod';
+import { OpenRouterChatError, type AiFailure } from '../ai/openrouter-chat';
 import { recordAudit } from '../audit/audit-log';
 import { auditActorFields } from '../auth/system-actor';
-import { monthToDateSpendUsd } from '../cost/usage';
+import { BudgetExceededError, monthToDateSpendUsd } from '../cost/usage';
 import { getSettings } from '../domain/settings';
+import { UserFacingError } from '../domain/user-facing-error';
 import { parseSeoReport } from '../seo/seo-report';
 import { decidePacing, rollingWindowStart, type PacingDecision } from '../pipeline/pacing';
+import type { Db } from '../db/types';
 import type { DigestArticle } from '../notify/review-digest';
-import type { Actor } from '../auth/authorize';
+import { authorize, type Actor } from '../auth/authorize';
 import {
   CrossTenantAccessError,
   assertKeywordInScope,
+  assertSiteInScope,
   scopeFor,
   siteWhere,
 } from '../tenancy/scope';
+import { hasOpenRouterApiKey } from './provider-credential-service';
 
 /**
  * Database side of the autopilot and the other background jobs: which sites
@@ -133,7 +139,14 @@ export interface SiteThroughput {
   articlesInWindow: number;
   lastArticleAt: Date | null;
   unreviewed: number;
+  /** Ready to be written now. An article planned for a later day is not. */
   queuedKeywords: number;
+  inProgress: number;
+}
+
+/** Midnight UTC of the current day, the way calendar days are stored. */
+function today(): Date {
+  return new Date(new Date().toISOString().slice(0, 10));
 }
 
 /**
@@ -172,10 +185,11 @@ export async function loadSiteThroughput(
       lastArticleAt: null,
       unreviewed: 0,
       queuedKeywords: 0,
+      inProgress: 0,
     });
   }
 
-  const [inWindow, newest, unreviewed, queued] = await Promise.all([
+  const [inWindow, newest, unreviewed, queued, inProgress] = await Promise.all([
     db.article.groupBy({
       by: ['siteId'],
       where: { siteId: { in: ownedIds }, createdAt: { gte: windowStart } },
@@ -195,7 +209,17 @@ export async function loadSiteThroughput(
     }),
     db.keyword.groupBy({
       by: ['siteId'],
-      where: { siteId: { in: ownedIds }, status: 'QUEUED', article: { is: null } },
+      where: {
+        siteId: { in: ownedIds },
+        status: 'QUEUED',
+        article: { is: null },
+        OR: [{ scheduledOn: null }, { scheduledOn: { lte: today() } }],
+      },
+      _count: { _all: true },
+    }),
+    db.keyword.groupBy({
+      by: ['siteId'],
+      where: { siteId: { in: ownedIds }, status: 'IN_PROGRESS' },
       _count: { _all: true },
     }),
   ]);
@@ -216,6 +240,10 @@ export async function loadSiteThroughput(
     const entry = result.get(row.siteId);
     if (entry) entry.queuedKeywords = row._count._all;
   }
+  for (const row of inProgress) {
+    const entry = result.get(row.siteId);
+    if (entry) entry.inProgress = row._count._all;
+  }
 
   return result;
 }
@@ -233,7 +261,15 @@ export interface AutopilotSitePlan {
 export interface AutopilotOrganizationPlan {
   organizationId: string;
   /** Why nothing runs for this organisation on this tick, or null when its sites were paced. */
-  skipped: 'autopilot_enabled is false' | 'budget_reserve_reached' | 'no eligible sites' | null;
+  skipped:
+    | 'autopilot_enabled is false'
+    | 'no_api_key'
+    | 'waiting_after_failure'
+    | 'budget_reserve_reached'
+    | 'no eligible sites'
+    | null;
+  /** With `waiting_after_failure`: what went wrong, in words for a person. */
+  reason?: string;
   reclaimed: number;
   budget: { spent: number; stopAt: number } | null;
   sites: AutopilotSitePlan[];
@@ -270,6 +306,16 @@ export async function planAutopilotTick(
   plan.reclaimed = await reclaimStaleKeywords(db, settings.autopilot_stale_claim_minutes, now, {
     organizationId,
   });
+
+  // Never claim what cannot be drafted: every claim would fail the same way and
+  // the whole queue would be used up within hours.
+  if (!(await hasOpenRouterApiKey(db, organizationId))) {
+    return { ...plan, skipped: 'no_api_key' };
+  }
+  const pause = await getAutopilotPause(db, organizationId, now);
+  if (pause) {
+    return { ...plan, skipped: 'waiting_after_failure', reason: pause.reason };
+  }
 
   // Stop BEFORE claiming rather than after paying. assertWithinBudget is a
   // soft pre-check, so without a reserve the autopilot would consume the last
@@ -312,6 +358,7 @@ export async function planAutopilotTick(
         lastArticleAt: stats.lastArticleAt,
         unreviewed: stats.unreviewed,
         queuedKeywords: stats.queuedKeywords,
+        inProgress: stats.inProgress,
       },
     );
     plan.sites.push({
@@ -345,7 +392,8 @@ export interface ClaimedKeyword {
  * of racing for the same one, and Prisma's `updateMany` cannot express
  * RETURNING over a locked subselect. The NOT EXISTS guard means a keyword that
  * somehow already produced an article is never handed out again. The EXISTS
- * guard means a site id from another organisation claims nothing.
+ * guard means a site id from another organisation claims nothing. An article
+ * planned for a later day on the calendar waits for that day.
  */
 export async function claimNextKeyword(
   db: PrismaClient,
@@ -361,6 +409,7 @@ export async function claimNextKeyword(
          FROM "Keyword" c
         WHERE c."siteId" = ${siteId}
           AND c.status = 'QUEUED'::"KeywordStatus"
+          AND (c."scheduledOn" IS NULL OR c."scheduledOn" <= ${today()}::date)
           AND EXISTS (
             SELECT 1
               FROM "Site" s
@@ -388,7 +437,7 @@ export async function claimNextKeyword(
  * The organisation filter makes a keyword id from another tenant claim nothing.
  */
 export async function claimKeyword(
-  db: PrismaClient,
+  db: Db,
   keywordId: string,
   organizationId: string,
 ): Promise<ClaimedKeyword | null> {
@@ -419,7 +468,7 @@ export async function claimKeyword(
  * Returns true when a claim was actually released.
  */
 export async function releaseKeyword(
-  db: PrismaClient,
+  db: Db,
   keywordId: string,
   to: 'QUEUED' | 'SKIPPED',
   organizationId: string,
@@ -430,6 +479,37 @@ export async function releaseKeyword(
   });
   return result.count === 1;
 }
+
+/**
+ * Confirm a claim when the writing really starts.
+ *
+ * Runs wait in line, so a claim can look stale and go back to the queue before
+ * its run begins. Renewing it here, or taking it back, keeps the keyword from
+ * being handed out again halfway through. False when there is nothing left to
+ * write: the article exists, or a person skipped or removed the keyword.
+ */
+export async function holdKeywordClaim(
+  db: Db,
+  keywordId: string,
+  organizationId: string,
+): Promise<boolean> {
+  const held = await db.keyword.updateMany({
+    where: {
+      id: keywordId,
+      site: siteWhere({ organizationId }),
+      status: { in: ['IN_PROGRESS', 'QUEUED'] },
+      article: { is: null },
+    },
+    data: { status: 'IN_PROGRESS', claimedAt: new Date() },
+  });
+  return held.count === 1;
+}
+
+/** Two hours: what a writer working through MCP is promised, and far beyond any run. */
+export const ABANDONED_CLAIM_MINUTES = 120;
+
+/** One draft takes minutes, so after this a person may put the keyword back. */
+export const STUCK_CLAIM_MINUTES = 30;
 
 /**
  * Return claims orphaned by a crashed worker to the queue.
@@ -463,8 +543,9 @@ export async function reclaimStaleKeywords(
 }
 
 /**
- * Put a SKIPPED keyword back in the queue (dashboard "Requeue" action). Only a
- * keyword of the actor's organisation; any other id behaves as missing.
+ * Put a keyword that was skipped, or that got stuck while being written, back
+ * in the queue (dashboard "Requeue" action). Only a keyword of the actor's
+ * organisation; any other id behaves as missing.
  */
 export async function requeueKeyword(
   db: PrismaClient,
@@ -480,7 +561,18 @@ export async function requeueKeyword(
   }
   return db.$transaction(async (tx) => {
     const result = await tx.keyword.updateMany({
-      where: { id: keywordId, site: siteWhere(scopeFor(actor)), status: 'SKIPPED' },
+      where: {
+        id: keywordId,
+        site: siteWhere(scopeFor(actor)),
+        article: { is: null },
+        OR: [
+          { status: 'SKIPPED' },
+          {
+            status: 'IN_PROGRESS',
+            claimedAt: { lt: new Date(Date.now() - STUCK_CLAIM_MINUTES * 60_000) },
+          },
+        ],
+      },
       data: { status: 'QUEUED', claimedAt: null },
     });
     if (result.count !== 1) return false;
@@ -570,7 +662,7 @@ export async function resolveDigestRecipients(
  * The row lands in the keyword's organisation, which must be the actor's.
  */
 export async function recordKeywordSkipped(
-  db: PrismaClient,
+  db: Db,
   actor: Actor,
   keywordId: string,
   error: string,
@@ -585,6 +677,191 @@ export async function recordKeywordSkipped(
     brandId: tenant.brandId,
     metadata: { error: error.slice(0, 240) },
   });
+}
+
+const SkipMetadataSchema = z.object({ error: z.string() });
+
+/**
+ * Why each skipped keyword of a site was given up on. Keyword has no error
+ * column; the drafter writes the reason in the audit log.
+ */
+export async function listKeywordSkipReasons(
+  db: PrismaClient,
+  actor: Actor,
+  siteId: string,
+): Promise<Map<string, string>> {
+  const s = scopeFor(actor);
+  authorize(actor, 'keyword.read', s);
+  await assertSiteInScope(db, siteId, s);
+  const skipped = await db.keyword.findMany({
+    where: { siteId, status: 'SKIPPED' },
+    select: { id: true },
+  });
+  const reasons = new Map<string, string>();
+  if (skipped.length === 0) return reasons;
+  const rows = await db.auditLog.findMany({
+    where: {
+      entityType: 'Keyword',
+      entityId: { in: skipped.map((keyword) => keyword.id) },
+      action: 'keyword.autopilotFailed',
+    },
+    orderBy: { createdAt: 'asc' },
+    select: { entityId: true, metadata: true },
+  });
+  // Oldest first, so the latest reason is the one that stays.
+  for (const row of rows) {
+    const parsed = SkipMetadataSchema.safeParse(row.metadata);
+    if (parsed.success) reasons.set(row.entityId, parsed.data.error);
+  }
+  return reasons;
+}
+
+const AUTOPILOT_PAUSE_KEY = 'autopilot_pause';
+
+/** Stored as a Setting row: the key, the credit and the model are the organisation's. */
+const AutopilotPauseSchema = z.object({
+  reason: z.string().min(1),
+  /** The writing model at the time. Picking another one may be the fix. */
+  model: z.string(),
+  pausedAt: z.string().datetime(),
+  until: z.string().datetime(),
+});
+export type AutopilotPause = z.infer<typeof AutopilotPauseSchema>;
+
+/**
+ * Why autopilot is waiting, or null when it may work.
+ *
+ * It ends by itself when the key or the model changes, and at `until`: adding
+ * credit happens at OpenRouter, so trying again is the only way to notice it.
+ */
+export async function getAutopilotPause(
+  db: PrismaClient,
+  organizationId: string,
+  now: Date = new Date(),
+): Promise<AutopilotPause | null> {
+  const row = await db.setting.findUnique({
+    where: { organizationId_key: { organizationId, key: AUTOPILOT_PAUSE_KEY } },
+  });
+  const parsed = AutopilotPauseSchema.safeParse(row?.value);
+  if (!parsed.success) return null;
+  const pause = parsed.data;
+  if (now >= new Date(pause.until)) return null;
+
+  const [settings, newerKey] = await Promise.all([
+    getSettings(db, organizationId),
+    db.providerCredential.count({
+      where: {
+        organizationId,
+        provider: 'openrouter',
+        updatedAt: { gt: new Date(pause.pausedAt) },
+      },
+    }),
+  ]);
+  return newerKey > 0 || settings.models.draft !== pause.model ? null : pause;
+}
+
+/** End the wait: a person asked for it, or an article got written after all. */
+export async function resumeAutopilot(db: PrismaClient, actor: Actor): Promise<void> {
+  const { organizationId } = actor;
+  authorize(actor, 'article.create', { organizationId });
+  await db.$transaction(async (tx) => {
+    const removed = await tx.setting.deleteMany({
+      where: { organizationId, key: AUTOPILOT_PAUSE_KEY },
+    });
+    if (removed.count === 0) return;
+    await recordAudit(tx, {
+      ...auditActorFields(actor),
+      action: 'autopilot.resumed',
+      entityType: 'Setting',
+      entityId: AUTOPILOT_PAUSE_KEY,
+      organizationId,
+    });
+  });
+}
+
+interface DraftFailureRule {
+  /** Extra attempts before giving up. Each one can cost a full article. */
+  retries: 0 | 1 | 2;
+  /** SKIPPED needs a person; QUEUED means the keyword was never the problem. */
+  to: 'QUEUED' | 'SKIPPED';
+  /** How long autopilot leaves the rest of the queue alone. */
+  pauseHours: number;
+}
+
+const DRAFT_FAILURE_RULES: Record<AiFailure, DraftFailureRule> = {
+  setup: { retries: 0, to: 'QUEUED', pauseHours: 24 },
+  temporary: { retries: 2, to: 'QUEUED', pauseHours: 1 },
+  // From here on the keyword is skipped, so a model that cannot do the job
+  // never works through the queue at full price: hence the pause as well.
+  rejected: { retries: 1, to: 'SKIPPED', pauseHours: 6 },
+  truncated: { retries: 0, to: 'SKIPPED', pauseHours: 6 },
+  timeout: { retries: 0, to: 'SKIPPED', pauseHours: 6 },
+  request: { retries: 0, to: 'SKIPPED', pauseHours: 6 },
+  refused: { retries: 0, to: 'SKIPPED', pauseHours: 0 },
+};
+/** Something about this keyword or site that a person has to change. */
+const EXPLAINED_FAILURE: DraftFailureRule = { retries: 0, to: 'SKIPPED', pauseHours: 0 };
+const UNEXPECTED_FAILURE: DraftFailureRule = { retries: 2, to: 'SKIPPED', pauseHours: 6 };
+
+export const UNEXPECTED_DRAFT_FAILURE_MESSAGE =
+  'Something went wrong while writing this article. Requeue it to try again.';
+
+export type FailedDraftOutcome = { retry: true } | { retry: false; reason: string };
+
+/**
+ * Decide what happens to a claimed keyword whose draft failed, and do it.
+ *
+ * The rule that matters: a problem every keyword would hit (no key, no credit,
+ * an outage) must not cost the owner their queue. Such a keyword goes back to
+ * QUEUED and autopilot waits, with the reason on screen.
+ */
+export async function settleFailedDraft(
+  db: PrismaClient,
+  actor: Actor,
+  input: { keywordId: string; error: unknown; /** Zero for the first one. */ attempt: number },
+): Promise<FailedDraftOutcome> {
+  const { keywordId, error, attempt } = input;
+  const { organizationId } = actor;
+  const explained = error instanceof UserFacingError || error instanceof BudgetExceededError;
+  const rule =
+    error instanceof OpenRouterChatError
+      ? DRAFT_FAILURE_RULES[error.failure]
+      : explained
+        ? EXPLAINED_FAILURE
+        : UNEXPECTED_FAILURE;
+  if (attempt < rule.retries) return { retry: true };
+
+  const reason = explained ? error.message : UNEXPECTED_DRAFT_FAILURE_MESSAGE;
+  const { models } = await getSettings(db, organizationId);
+  await db.$transaction(async (tx) => {
+    const released = await releaseKeyword(tx, keywordId, rule.to, organizationId);
+    if (released && rule.to === 'SKIPPED') {
+      await recordKeywordSkipped(tx, actor, keywordId, reason);
+    }
+    if (rule.pauseHours === 0) return;
+
+    const now = new Date();
+    const value = AutopilotPauseSchema.parse({
+      reason,
+      model: models.draft,
+      pausedAt: now.toISOString(),
+      until: new Date(now.getTime() + rule.pauseHours * 60 * 60_000).toISOString(),
+    });
+    await tx.setting.upsert({
+      where: { organizationId_key: { organizationId, key: AUTOPILOT_PAUSE_KEY } },
+      create: { organizationId, key: AUTOPILOT_PAUSE_KEY, value },
+      update: { value },
+    });
+    await recordAudit(tx, {
+      ...auditActorFields(actor),
+      action: 'autopilot.paused',
+      entityType: 'Setting',
+      entityId: AUTOPILOT_PAUSE_KEY,
+      organizationId,
+      metadata: { reason, until: value.until, keywordId, keyword: rule.to },
+    });
+  });
+  return { retry: false, reason };
 }
 
 /** The entity an event is about. Its organisation is read from it, never from the payload. */

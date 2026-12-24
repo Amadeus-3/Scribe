@@ -497,6 +497,8 @@ export async function evaluateCampaignAutopilotPacing(
       lastArticleAt: newest?.createdAt ?? null,
       unreviewed: unreviewedAssets,
       queuedKeywords: Math.max(1, queuedKeywords),
+      // A campaign has its row from the start, so it is already counted above.
+      inProgress: 0,
     },
   );
 }
