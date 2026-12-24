@@ -1,4 +1,4 @@
-import { pathToRegexp } from 'next/dist/compiled/path-to-regexp';
+import { getPathMatch } from 'next/dist/shared/lib/router/utils/path-match';
 import { NextRequest } from 'next/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { serveBytes } from './serve-bytes';
@@ -47,7 +47,7 @@ describe('site-wide security headers', () => {
     const rules = (await config.headers?.()) ?? [];
     const policyFor = (path: string) =>
       rules
-        .filter((rule) => pathToRegexp(rule.source).test(path))
+        .filter((rule) => getPathMatch(rule.source, { strict: true })(path))
         .flatMap((rule) => rule.headers)
         .filter((header) => header.key === 'Content-Security-Policy').length;
 
