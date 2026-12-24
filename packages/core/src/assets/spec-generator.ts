@@ -111,7 +111,11 @@ export function buildSpecGenerationPrompt(
     'Return only a JSON object: { "spec": <as above>, "copy": { "<profile id>": { "caption": string, "hashtags": ["#tag"], "title"?: string, "description"?: string, "altText"?: string } }, "imagePrompt": string or null }.',
     'Write copy for every target profile, adapted to that platform. Put hashtags in "hashtags", not in the caption.',
     input.canGenerateImage
-      ? 'Set "imagePrompt" to a short description of a scene (no text in the image) when a new image would make the asset stronger and no available image fits. Otherwise null.'
+      ? `Set "imagePrompt" to a short description of a scene (no text in the image) when a new image would make the asset stronger and no available image fits. Otherwise null.${
+          input.kind === 'POST'
+            ? ' The "stat" and "myth_vs_fact" layouts cannot show an image: use null.'
+            : ''
+        }`
       : 'New images cannot be generated: set "imagePrompt" to null, and use "photo_headline" only with an available image.',
   ].join('\n');
 
@@ -189,6 +193,20 @@ export function buildSpecGenerationPrompt(
 }
 
 /**
+ * Models write `null` for "nothing here" (we ask for it ourselves in
+ * "imagePrompt"), while the schemas expect the field to be left out.
+ */
+function withoutNulls(value: unknown): unknown {
+  if (Array.isArray(value)) return value.filter((item) => item !== null).map(withoutNulls);
+  if (typeof value !== 'object' || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([key, item]) =>
+      item === null ? [] : [[key, withoutNulls(item)]],
+    ),
+  );
+}
+
+/**
  * Tool-free structured spec generator with exactly one bounded Zod repair retry.
  */
 export async function generateAssetSpecWithLlm(
@@ -216,7 +234,7 @@ export async function generateAssetSpecWithLlm(
     await input.onUsage?.(usage);
 
     try {
-      const raw = extractJson(content);
+      const raw = withoutNulls(extractJson(content));
       if (typeof raw !== 'object' || raw === null) throw new Error('Expected a JSON object.');
       const payload = raw as { spec?: unknown; copy?: unknown; imagePrompt?: unknown };
       return {

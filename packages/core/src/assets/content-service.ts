@@ -7,6 +7,7 @@ import { auditActorFields } from '../auth/system-actor';
 import { getOrDefaultBrandKitSnapshot } from '../brand/brand-kit-service';
 import type { BrandKitSnapshot } from '../brand/schemas';
 import { collectBrandFacts, generateCampaignBriefWithLlm } from '../campaign/brief-generator';
+import { settleCampaignStatus } from '../campaign/campaign-service';
 import { CampaignBriefSchema, type CampaignBrief } from '../campaign/schemas';
 import { assertWithinBudget, computeTextCostUsd, recordUsage } from '../cost/usage';
 import { getSettings, type Settings } from '../domain/settings';
@@ -28,6 +29,7 @@ import { buildImagePoolPrompt } from './image-pool';
 import { generateAssetSpecWithLlm, type GenerateAssetSpecInput } from './spec-generator';
 import {
   AiDisclosureSchema,
+  postFitsPhoto,
   templateIdForPost,
   type AnyAssetSpec,
   type CarouselSpec,
@@ -201,7 +203,7 @@ export async function generateAssetContent(
     facts: context.brief?.facts ?? collectBrandFacts(brandKit),
     doNotSay: context.brief?.doNotSay,
     imagePoolIds: images,
-    canGenerateImage: supportsImage(asset.kind),
+    canGenerateImage: supportsImage(asset),
     referenceText: context.referenceText,
     revision:
       feedback?.reason && feedback.version === asset.currentVersion
@@ -224,7 +226,9 @@ export async function generateAssetContent(
 
   let spec = dropUnknownImages(generated.spec, new Set(images.map((image) => image.id)));
   let imageGenerated = false;
-  if (generated.imagePrompt && supportsImage(asset.kind)) {
+  const hasPlace = supportsImage(asset) && hasPlaceForImage(asset.kind, spec);
+  if (asset.kind === 'POST' && !hasPlace) spec = { ...(spec as PostSpec), imageId: undefined };
+  if (generated.imagePrompt && hasPlace) {
     // A missing picture is visible and recoverable in review; losing the whole
     // asset over it would not be.
     try {
@@ -315,17 +319,28 @@ export async function markAssetFailed(
       : asset.status === 'RENDERING'
         ? 'RENDER_FAILED'
         : null;
-  if (!to) return;
-  await transitionAsset(db, asset, to, actor, {
-    action: to === 'GENERATION_FAILED' ? 'asset.generate.failed' : 'asset.render.failed',
-    organizationId: scoped.organizationId,
-    renderError: message.slice(0, 500),
-  });
+  if (to) {
+    await transitionAsset(db, asset, to, actor, {
+      action: to === 'GENERATION_FAILED' ? 'asset.generate.failed' : 'asset.render.failed',
+      organizationId: scoped.organizationId,
+      renderError: message.slice(0, 500),
+    });
+  }
+  // This may have been the last piece its campaign was waiting for.
+  if (asset.campaignId) await settleCampaignStatus(db, actor, asset.campaignId, scope);
 }
 
-function supportsImage(kind: string): boolean {
+function supportsImage({ kind, templateId }: { kind: string; templateId: string }): boolean {
   // Only these templates have a picture slot.
-  return kind === 'POST' || kind === 'CAROUSEL' || kind === 'REEL';
+  if (kind === 'CAROUSEL') return templateId === 'carousel.bold-split.v1';
+  return kind === 'POST' || kind === 'REEL';
+}
+
+/** A picture nobody would see is not worth paying for, nor is one that hides text. */
+function hasPlaceForImage(kind: string, spec: AnyAssetSpec): boolean {
+  if (kind === 'POST') return postFitsPhoto(spec as PostSpec);
+  if (kind === 'CAROUSEL') return (spec as CarouselSpec).slides[0]?.layout === 'hook';
+  return true;
 }
 
 function describeBrief(brief: CampaignBrief): string {
