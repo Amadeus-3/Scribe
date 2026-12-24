@@ -127,6 +127,8 @@ import {
   requestAssetWork,
   requestCampaignWork,
 } from './publish-events';
+import { signIn } from '@/auth';
+import { forgetFailedSignIns } from '@/lib/auth-limits';
 import { requireActor } from '@/lib/session';
 import { BRAND_COOKIE_NAME, getActiveBrandContext } from '@/lib/brand-context';
 import { absoluteUrl, appHost } from '@/lib/app-url';
@@ -1290,14 +1292,34 @@ export async function changePasswordAction(
   }
   try {
     const actor = await requireActor();
-    await changeOwnPassword(prisma, actor, {
+    const newPassword = str(formData.get('newPassword'));
+    const { email } = await changeOwnPassword(prisma, actor, {
       currentPassword: str(formData.get('currentPassword')),
-      newPassword: str(formData.get('newPassword')),
+      newPassword,
     });
-    return { ok: true, message: 'Password changed.' };
+    return await staySignedIn(email, newPassword);
   } catch (e) {
     return toState('user.password.change', e);
   }
+}
+
+/** A new password ends every session, so give this device a new one. */
+async function staySignedIn(email: string, password: string): Promise<FormState> {
+  try {
+    forgetFailedSignIns(email);
+    await signIn('credentials', { email, password, redirect: false });
+  } catch (e) {
+    // The password is saved either way; an error here would suggest it is not.
+    logger.warn(
+      { errorType: e instanceof Error ? e.name : typeof e },
+      'could not renew the session after a password change',
+    );
+    return { ok: true, message: 'Password changed. Sign in again with the new one.' };
+  }
+  return {
+    ok: true,
+    message: 'Password changed. Your other devices are signed out within 5 minutes.',
+  };
 }
 
 export async function updateUserRoleAction(

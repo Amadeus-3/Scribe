@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import { prisma, listTeam, can, type TeamMember } from '@scribe/core';
 import { requireActor } from '@/lib/session';
 import { PageHeader, Card, Field, Badge, EmptyState, inputClass } from '@/components/ui';
@@ -54,6 +55,14 @@ export default async function TeamPage() {
           title="Invite someone"
           description="Creates the account and an invite link. If email delivery is configured the link is emailed; either way it is shown here so you can send it yourself. The account becomes active when they open it and choose a password."
         >
+          <p className="mb-4 max-w-2xl text-[13px] leading-5 text-fg-soft">
+            Everyone you invite can see all your brands, whatever their role, so do not invite
+            clients here: send them a link from{' '}
+            <Link href="/calendar/share" className="text-accent hover:underline">
+              Client approval
+            </Link>{' '}
+            instead.
+          </p>
           <ActionForm action={inviteUserAction} submitLabel="Create invitation">
             <div className="grid gap-3 sm:grid-cols-[1fr_180px]">
               <Field label="Email" name="email">
@@ -102,7 +111,9 @@ export default async function TeamPage() {
                     <tr key={member.id} className="border-t border-panel-2 align-top">
                       <td className="py-3 pr-3">
                         <div className="font-semibold text-fg">{member.email}</div>
-                        {isSelf ? <div className="font-mono text-[11px] text-accent">you</div> : null}
+                        {isSelf ? (
+                          <div className="font-mono text-[11px] text-accent">you</div>
+                        ) : null}
                       </td>
                       <td className="py-3 pr-3">
                         <Badge tone={statusTone(member.status)}>{member.status}</Badge>
@@ -110,7 +121,11 @@ export default async function TeamPage() {
                       <td className="py-3 pr-3">
                         <InlineActionForm action={updateUserRoleAction} submitLabel="Save">
                           <input type="hidden" name="userId" value={member.id} />
+                          {/* A saved form resets, and a select would go back to the
+                              role it first loaded with: the key makes it start again
+                              from the saved one. */}
                           <select
+                            key={member.role}
                             name="role"
                             defaultValue={member.role}
                             aria-label={`Role for ${member.email}`}

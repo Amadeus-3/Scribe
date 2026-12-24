@@ -17,6 +17,7 @@ export * from './auth/human-actor';
 export * from './auth/mcp-actor';
 export * from './auth/password';
 export * from './auth/auth-token';
+export * from './auth/rate-limit';
 
 // Observability
 export * from './observability/logger';

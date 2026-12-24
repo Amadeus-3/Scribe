@@ -145,12 +145,19 @@ async function deny(
   input: HumanPublishActorInput,
   reason: HumanActorDenialReason,
 ): Promise<never> {
+  // Filed under the article's organisation, or its Audit page would not list it.
+  const article = await db.article.findUnique({
+    where: { id: input.articleId },
+    select: { site: { select: { brandId: true, brand: { select: { organizationId: true } } } } },
+  });
   await recordAudit(db, {
     actorId: null,
     actorType: 'system',
     action: 'article.publishBlocked',
     entityType: 'Article',
     entityId: input.articleId,
+    organizationId: article?.site.brand.organizationId ?? null,
+    brandId: article?.site.brandId ?? null,
     metadata: {
       reason,
       origin: input.origin,

@@ -1,4 +1,5 @@
 import { getEnv } from '@scribe/core';
+import { tooManyAttempts } from './auth-limits';
 
 const SAFE_HOST_RE = /^[a-zA-Z0-9.-]+(:\d{1,5})?$/;
 
@@ -29,6 +30,21 @@ export function mcpCorsHeaders(): Record<string, string> {
       'Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version',
     'Access-Control-Expose-Headers': 'Mcp-Session-Id',
   };
+}
+
+/** Answer of the public OAuth endpoints to an address that has tried too often. */
+export function tooManyOAuthRequests(waitMs: number): Response {
+  return Response.json(
+    { error: 'temporarily_unavailable', error_description: tooManyAttempts(waitMs) },
+    {
+      status: 429,
+      headers: {
+        'Cache-Control': 'no-store',
+        'Retry-After': String(Math.ceil(waitMs / 1000)),
+        ...mcpCorsHeaders(),
+      },
+    },
+  );
 }
 
 export function buildProtectedResourceMetadata(baseUrl: string) {

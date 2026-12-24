@@ -300,7 +300,7 @@ export default async function SettingsPage({
         <div className="grid content-start gap-4">
           <Card
             title="Your password"
-            description="Changing it signs nobody out, and cancels any reset link issued for you."
+            description="Changing it signs out your other devices, disconnects every AI app below, and cancels any reset link issued for you."
           >
             <ActionForm action={changePasswordAction} submitLabel="Change password">
               <Field label="Current password" name="currentPassword">
