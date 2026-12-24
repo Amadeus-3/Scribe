@@ -1,4 +1,4 @@
-import { AssetStatus, type Prisma } from '@prisma/client';
+import type { AssetStatus, Prisma } from '@prisma/client';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Actor } from '../auth/authorize';
 import { asMcpActor } from '../auth/mcp-actor';
