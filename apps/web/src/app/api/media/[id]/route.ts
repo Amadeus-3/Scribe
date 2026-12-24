@@ -7,10 +7,10 @@ import {
   getMediaFile,
   getMediaFileBytes,
   prisma,
+  scopeFor,
 } from '@scribe/core';
 import { getActor } from '@/lib/session';
-import { getActiveBrandContext } from '@/lib/brand-context';
-import { serveBytes } from '@/lib/serve-bytes';
+import { isActiveDocument, serveBytes } from '@/lib/serve-bytes';
 
 export async function GET(request: NextRequest, context: { params: Promise<{ id: string }> }) {
   const actor = await getActor();
@@ -19,7 +19,9 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
   }
 
   const { id } = await context.params;
-  const { scope } = await getActiveBrandContext(actor);
+  // Not narrowed to the brand picked in the sidebar: pages can show any brand of
+  // the organisation, and their pictures have to load too.
+  const scope = scopeFor(actor);
   const storage = createMediaStorageFromEnv();
 
   try {
@@ -30,8 +32,11 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
       if (!meta) {
         return NextResponse.json({ error: 'Not found' }, { status: 404 });
       }
-      const presignedUrl = storage.getPresignedUrl(meta.storageKey, { expiresSeconds: 300 });
-      return NextResponse.redirect(presignedUrl, 302);
+      // The storage host would send an SVG without the headers that disarm it.
+      if (!isActiveDocument(meta.mimeType)) {
+        const presignedUrl = storage.getPresignedUrl(meta.storageKey, { expiresSeconds: 300 });
+        return NextResponse.redirect(presignedUrl, 302);
+      }
     }
 
     const { file, body } = await getMediaFileBytes(prisma, storage, actor, id, scope);

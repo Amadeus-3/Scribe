@@ -48,11 +48,19 @@ export type SniffedMediaMime =
   | 'font/ttf'
   | 'font/otf';
 
+/**
+ * The most a person can send from the dashboard in one file. The web app's
+ * request limit sits just above it and the reverse proxy's above that, so an
+ * oversized file is always refused here or in the browser, with a message.
+ */
+export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+
+/** The larger ones are for files Scribe makes itself, which never pass through a form. */
 const SIZE_CAPS_BYTES: Record<SniffedMediaMime, number> = {
-  'image/png': 15 * 1024 * 1024,
-  'image/jpeg': 15 * 1024 * 1024,
-  'image/webp': 15 * 1024 * 1024,
-  'image/gif': 15 * 1024 * 1024,
+  'image/png': MAX_UPLOAD_BYTES,
+  'image/jpeg': MAX_UPLOAD_BYTES,
+  'image/webp': MAX_UPLOAD_BYTES,
+  'image/gif': MAX_UPLOAD_BYTES,
   'image/svg+xml': 2 * 1024 * 1024,
   'application/pdf': 100 * 1024 * 1024,
   'audio/mpeg': 50 * 1024 * 1024,
@@ -77,6 +85,17 @@ const MIME_TO_EXT: Record<SniffedMediaMime, string> = {
   'font/ttf': 'ttf',
   'font/otf': 'otf',
 };
+
+/**
+ * The kind of file inside an ISO box ("....ftyp" + brand). Photos from phones
+ * use the same box as MP4, so without this they were stored as videos.
+ */
+function isoBrand(bytes: Buffer): 'heic' | 'avif' | 'other' | null {
+  if (bytes.byteLength < 12 || bytes.subarray(4, 8).toString('latin1') !== 'ftyp') return null;
+  const brand = bytes.subarray(8, 12).toString('latin1');
+  if (/^avi[fs]$/.test(brand)) return 'avif';
+  return /^(?:hei[cxms]|hev[cxms]|mif1|msf1)$/.test(brand) ? 'heic' : 'other';
+}
 
 /**
  * Magic-byte MIME sniffer (never trusts filename extensions or Content-Type headers).
@@ -141,9 +160,8 @@ export function detectMimeFromBytes(bytes: Buffer): SniffedMediaMime | null {
   }
 
   // MP4 / ISO BMFF: ....ftyp
-  if (bytes.byteLength >= 12 && bytes.subarray(4, 8).toString('ascii') === 'ftyp') {
-    return 'video/mp4';
-  }
+  const brand = isoBrand(bytes);
+  if (brand) return brand === 'other' ? 'video/mp4' : null;
 
   // MP3: ID3 or frame sync
   if (
@@ -198,16 +216,21 @@ export async function processUploadedMedia(
 
   const sniffed = detectMimeFromBytes(rawBytes);
   if (!sniffed) {
-    throw new MediaUploadValidationError('Unsupported or unrecognized file format.');
+    const photo = isoBrand(rawBytes);
+    throw new MediaUploadValidationError(
+      photo
+        ? `${photo.toUpperCase()} photos are not supported. Save the photo as a JPEG and upload that.`
+        : 'This type of file is not supported.',
+    );
   }
   if (options.allowedMimes && !options.allowedMimes.includes(sniffed)) {
-    throw new MediaUploadValidationError(`File type ${sniffed} is not allowed for this upload.`);
+    throw new MediaUploadValidationError('This type of file cannot be used here.');
   }
 
   const maxBytes = SIZE_CAPS_BYTES[sniffed];
   if (rawBytes.byteLength > maxBytes) {
     throw new MediaUploadValidationError(
-      `File exceeds maximum allowed size (${Math.round(maxBytes / (1024 * 1024))} MB).`,
+      `This file is too large. The size limit is ${Math.round(maxBytes / (1024 * 1024))} MB.`,
     );
   }
 
@@ -285,9 +308,9 @@ export async function processUploadedMedia(
         width: result.info.width,
         height: result.info.height,
       };
-    } catch (e) {
+    } catch {
       throw new MediaUploadValidationError(
-        `Invalid or corrupted image file: ${e instanceof Error ? e.message : 'decode failed'}`,
+        'This picture could not be opened. It may be damaged. Save it again and retry.',
       );
     }
   }

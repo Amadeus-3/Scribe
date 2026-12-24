@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_UPLOAD_BYTES,
   MediaUploadValidationError,
   detectMimeFromBytes,
   processUploadedMedia,
@@ -174,5 +175,24 @@ describe('media upload validation & sanitization', () => {
         MediaUploadValidationError,
       );
     }
+  });
+
+  it('does not take phone photos for videos', async () => {
+    const boxed = (major: string, compatible = 'mif1') =>
+      Buffer.from(`\0\0\0\x18ftyp${major}\0\0\0\0${compatible}`, 'latin1');
+    for (const photo of [boxed('heic'), boxed('heix'), boxed('mif1', 'heic'), boxed('msf1')]) {
+      expect(detectMimeFromBytes(photo)).toBeNull();
+      await expect(processUploadedMedia(photo)).rejects.toThrow(/HEIC.*JPEG/);
+    }
+    expect(detectMimeFromBytes(boxed('avif'))).toBeNull();
+    await expect(processUploadedMedia(boxed('avif'))).rejects.toThrow(/AVIF.*JPEG/);
+    expect(detectMimeFromBytes(boxed('isom', 'mp42'))).toBe('video/mp4');
+  });
+
+  it('refuses a picture for its size only above the limit the dashboard states', async () => {
+    const png = (bytes: number) => Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex')], bytes);
+    await expect(processUploadedMedia(png(MAX_UPLOAD_BYTES + 1))).rejects.toThrow(/20 MB/);
+    // Not a real picture, so it is refused all the same, but not for its size.
+    await expect(processUploadedMedia(png(MAX_UPLOAD_BYTES))).rejects.toThrow(/damaged/);
   });
 });
