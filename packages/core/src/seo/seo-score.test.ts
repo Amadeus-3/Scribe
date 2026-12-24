@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { scoreArticleSeo, type ScoreArticleSeoInput } from './seo-score';
-import { parseSeoReport, SeoReportSchema, type SeoReport } from './seo-report';
+import { openReviewFlags, parseSeoReport, SeoReportSchema, type SeoReport } from './seo-report';
 
 const KEYWORD = 'best coffee grinder';
 
@@ -397,6 +397,17 @@ describe('scoreArticleSeo — MCP safety and quality checks', () => {
     expect(validCheck.detail).toContain('made-up-post');
     expect(find(report, 'internal-links').status).toBe('warn');
     expect(report.verdict).toBe('fail');
+  });
+
+  it('counts [VERIFY] markers as open flags, because they block approval', () => {
+    const base = goodArticle();
+    const clean = scoreArticleSeo(base);
+    const marked = scoreArticleSeo({
+      ...base,
+      contentMarkdown: `${base.contentMarkdown}\n\nCheck this [VERIFY: source].`,
+    });
+    expect(openReviewFlags(marked)).toHaveLength(openReviewFlags(clean).length + 1);
+    expect(openReviewFlags(marked).join()).toContain('[VERIFY: source]');
   });
 
   it('warns on unresolved [VERIFY] markers and undated quantitative figures', () => {

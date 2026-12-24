@@ -17,6 +17,7 @@ import {
 } from '../auth/password';
 import type { Db } from '../db/types';
 import { ensureDefaultOrganization } from '../tenancy/organization';
+import { revokeMcpAccessOnPasswordChange } from './mcp-auth-service';
 
 /**
  * Email + password authentication (Spec §10.2: no open sign-up).
@@ -274,6 +275,7 @@ export async function authenticateWithGoogle(
         action: 'user.invitationAccepted',
         entityType: 'User',
         entityId: user.id,
+        organizationId: user.organizationId,
         metadata: { via: 'google' },
       });
     }
@@ -284,6 +286,7 @@ export async function authenticateWithGoogle(
         action: 'user.googleLinked',
         entityType: 'User',
         entityId: user.id,
+        organizationId: user.organizationId,
       });
     }
     return {
@@ -316,17 +319,25 @@ export interface IssuedCode {
 
 /**
  * Mint a code inside the caller's transaction. Older unused codes of the same
- * purpose for this user are retired, so only the latest one works.
+ * purpose for this user are retired, so only the latest one works, unless
+ * `keepOlder` is set.
  */
 export async function createAuthToken(
   tx: Db,
-  input: { userId: string; purpose: AuthTokenPurpose; createdById?: string | null },
+  input: {
+    userId: string;
+    purpose: AuthTokenPurpose;
+    createdById?: string | null;
+    keepOlder?: boolean;
+  },
 ): Promise<IssuedCode> {
   const now = new Date();
-  await tx.authToken.updateMany({
-    where: { userId: input.userId, purpose: input.purpose, usedAt: null },
-    data: { usedAt: now },
-  });
+  if (!input.keepOlder) {
+    await tx.authToken.updateMany({
+      where: { userId: input.userId, purpose: input.purpose, usedAt: null },
+      data: { usedAt: now },
+    });
+  }
   const code = generateTokenSecret();
   const ttl = input.purpose === 'INVITE' ? INVITE_TTL_MS : PASSWORD_RESET_TTL_MS;
   const expiresAt = new Date(now.getTime() + ttl);
@@ -370,6 +381,7 @@ export async function issueInviteCode(
       action: 'user.inviteCodeIssued',
       entityType: 'User',
       entityId: userId,
+      organizationId: user.organizationId,
     });
     return { ...issued, email: user.email, role: user.role };
   });
@@ -408,6 +420,7 @@ export async function issuePasswordResetCode(
       action: 'user.passwordResetIssued',
       entityType: 'User',
       entityId: userId,
+      organizationId: user.organizationId,
       metadata: { via: actor ? 'team_page' : 'operator' },
     });
     return { ...issued, email: user.email };
@@ -428,22 +441,46 @@ export async function requestPasswordReset(
   if (!parsed.success) return;
   const user = await db.user.findUnique({
     where: { email: parsed.data },
-    select: { id: true, status: true },
+    select: { id: true, status: true, organizationId: true },
   });
   if (!user || user.status !== 'ACTIVE') return;
   const issued = await db.$transaction(async (tx) => {
-    const token = await createAuthToken(tx, { userId: user.id, purpose: 'PASSWORD_RESET' });
+    // Anyone can type this address into the public form, so asking must not
+    // cancel a link the person already has. Using one link voids the rest.
+    const token = await createAuthToken(tx, {
+      userId: user.id,
+      purpose: 'PASSWORD_RESET',
+      keepOlder: true,
+    });
     await recordAudit(tx, {
       actorId: user.id,
       actorType: 'human',
       action: 'user.passwordResetIssued',
       entityType: 'User',
       entityId: user.id,
+      organizationId: user.organizationId,
       metadata: { via: 'self_service' },
     });
     return token;
   });
   await deliver(parsed.data, issued);
+}
+
+/**
+ * Everything given out under the old password stops working with it: reset
+ * links still in circulation, and connected AI apps. Sessions end through
+ * `passwordChangedAt` (see sessionPredatesPassword).
+ */
+async function endAccessFromOldPassword(
+  tx: Db,
+  user: { id: string; organizationId: string },
+  now: Date,
+): Promise<void> {
+  await tx.authToken.updateMany({
+    where: { userId: user.id, purpose: 'PASSWORD_RESET', usedAt: null },
+    data: { usedAt: now },
+  });
+  await revokeMcpAccessOnPasswordChange(tx, user, now);
 }
 
 export const RedeemCodeSchema = z.object({
@@ -497,17 +534,20 @@ export async function redeemAuthCode(
       where: { id: user.id },
       data: {
         passwordHash,
+        passwordChangedAt: now,
         status: 'ACTIVE',
         emailVerified: user.emailVerified ?? now,
         lastLoginAt: now,
       },
     });
+    await endAccessFromOldPassword(tx, user, now);
     await recordAudit(tx, {
       actorId: user.id,
       actorType: 'human',
       action: purpose === 'INVITE' ? 'user.invitationAccepted' : 'user.passwordChanged',
       entityType: 'User',
       entityId: user.id,
+      organizationId: user.organizationId,
       metadata: { via: purpose === 'INVITE' ? 'invite_code' : 'reset_code' },
     });
     return { id: user.id, email: user.email, role: user.role, organizationId: user.organizationId };
@@ -519,34 +559,42 @@ export const ChangePasswordSchema = z.object({
   newPassword: PasswordSchema,
 });
 
+/** Returns the account's email, so the caller can renew the session it was called from. */
 export async function changeOwnPassword(
   db: PrismaClient,
   actor: Actor,
   input: unknown,
-): Promise<void> {
+): Promise<{ email: string }> {
   const { currentPassword, newPassword } = ChangePasswordSchema.parse(input);
   const user = await db.user.findUnique({
     where: { id: actor.id },
-    select: { passwordHash: true },
+    select: { id: true, email: true, passwordHash: true, organizationId: true },
   });
+  if (user && !user.passwordHash) {
+    throw new AuthFlowError(
+      'Your account has no password yet because you sign in with Google. To set one, use a reset link: choose “Forgot your password?” on the sign-in page, or ask an admin for one.',
+    );
+  }
   if (!user || !(await verifyPassword(currentPassword, user.passwordHash))) {
     throw new AuthFlowError('Your current password is wrong.');
   }
   const passwordHash = await hashPassword(newPassword);
   await db.$transaction(async (tx) => {
-    await tx.user.update({ where: { id: actor.id }, data: { passwordHash } });
-    // Outstanding reset links are moot once the owner has set a password.
-    await tx.authToken.updateMany({
-      where: { userId: actor.id, purpose: 'PASSWORD_RESET', usedAt: null },
-      data: { usedAt: new Date() },
+    const now = new Date();
+    await tx.user.update({
+      where: { id: user.id },
+      data: { passwordHash, passwordChangedAt: now },
     });
+    await endAccessFromOldPassword(tx, user, now);
     await recordAudit(tx, {
       actorId: actor.id,
       actorType: 'human',
       action: 'user.passwordChanged',
       entityType: 'User',
       entityId: actor.id,
+      organizationId: user.organizationId,
       metadata: { via: 'settings' },
     });
   });
+  return { email: user.email };
 }

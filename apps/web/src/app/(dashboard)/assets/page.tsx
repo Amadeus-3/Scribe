@@ -1,7 +1,8 @@
 import Link from 'next/link';
-import { can, listAssets, prisma } from '@scribe/core';
+import { can, getFormatProfile, listAssets, prisma } from '@scribe/core';
 import { requireActor } from '@/lib/session';
 import { getActiveBrandContext } from '@/lib/brand-context';
+import { FORMAT_LABELS } from '@/lib/format-labels';
 import {
   Badge,
   Card,
@@ -29,22 +30,22 @@ export default async function AssetsPage() {
     <div className="space-y-6">
       {working ? <AutoRefresh /> : null}
       <PageHeader
-        title="Media Assets"
+        title="Social posts and decks"
         description={
           activeBrand
             ? `Posts, carousels, stories, decks, and reels for ${activeBrand.name}.`
-            : 'All social and presentation deliverables across brands.'
+            : 'Posts, carousels, stories, decks and reels for all your brands.'
         }
       />
 
       <div className="grid gap-4 lg:grid-cols-[1.2fr_380px]">
         <Card
-          title={`Assets (${assets.length})`}
-          description="Review, edit specs, or export approved deliverables."
+          title={`All pieces (${assets.length})`}
+          description="Open a piece to edit, review or download it."
         >
           {assets.length === 0 ? (
             <EmptyState
-              title="No assets yet"
+              title="Nothing here yet"
               description="Create a single post, carousel, story, deck, or reel."
             />
           ) : (
@@ -53,8 +54,8 @@ export default async function AssetsPage() {
                 <thead>
                   <tr className="border-b border-border text-left text-xs text-muted">
                     <th className="pb-2 font-medium">Title</th>
-                    <th className="pb-2 font-medium">Kind</th>
-                    <th className="pb-2 font-medium">Ratio / Lang</th>
+                    <th className="pb-2 font-medium">Format</th>
+                    <th className="pb-2 font-medium">Shape and language</th>
                     <th className="pb-2 font-medium">Status</th>
                     <th className="pb-2 font-medium">Version</th>
                     <th className="pb-2 text-right font-medium">Action</th>
@@ -71,11 +72,13 @@ export default async function AssetsPage() {
                           {asset.title}
                         </Link>
                         <div className="text-xs text-muted">
-                          {asset.formatProfiles.join(', ') || 'custom'}
+                          {asset.formatProfiles
+                            .map((profile) => getFormatProfile(profile)?.label ?? profile)
+                            .join(', ')}
                         </div>
                       </td>
                       <td>
-                        <Badge tone="default">{asset.kind}</Badge>
+                        <Badge tone="default">{FORMAT_LABELS[asset.kind]}</Badge>
                       </td>
                       <td className="text-xs text-muted">
                         {asset.aspectRatio} · {asset.language.toUpperCase()}
@@ -101,7 +104,7 @@ export default async function AssetsPage() {
         </Card>
 
         <Card
-          title="Create one asset"
+          title="Create one piece"
           description="Give a topic. Scribe writes and designs it, then sends it to your inbox."
         >
           {canCreate && brands.length > 0 ? (
@@ -121,7 +124,7 @@ export default async function AssetsPage() {
                   ))}
                 </select>
               </Field>
-              <Field label="Title / Topic" name="title">
+              <Field label="Topic" name="title">
                 <input
                   id="title"
                   name="title"
@@ -131,7 +134,7 @@ export default async function AssetsPage() {
                 />
               </Field>
               <div className="grid gap-3 sm:grid-cols-2">
-                <Field label="Kind" name="kind">
+                <Field label="Format" name="kind">
                   <select id="kind" name="kind" defaultValue="CAROUSEL" className={inputClass}>
                     <option value="POST">Post</option>
                     <option value="CAROUSEL">Carousel</option>
@@ -148,7 +151,9 @@ export default async function AssetsPage() {
               </div>
             </ActionForm>
           ) : (
-            <p className="text-xs text-muted">Onboard a brand first or check permissions.</p>
+            <p className="text-xs text-muted">
+              {canCreate ? 'Add a brand first.' : 'Your role cannot create pieces.'}
+            </p>
           )}
         </Card>
       </div>

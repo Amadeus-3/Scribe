@@ -56,17 +56,14 @@ describe('normalizeOpenRouterTextModel', () => {
     expect(model).toBeNull();
   });
 
-  it('drops multimodal-input models', () => {
-    const model = normalizeOpenRouterTextModel({
+  it('keeps models that also read images, as nearly every leading model does', () => {
+    const vision = {
       id: 'provider/vision',
       name: 'Provider Vision',
-      architecture: {
-        input_modalities: ['text', 'image'],
-        output_modalities: ['text'],
-      },
-    });
-
-    expect(model).toBeNull();
+      architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] },
+    };
+    expect(normalizeOpenRouterTextModel(vision)?.id).toBe('provider/vision');
+    expect(normalizeOpenRouterTextModel({ ...vision, id: 'provider/vision:batch' })).toBeNull();
   });
 
   it('drops models that emit text plus another modality', () => {
@@ -93,7 +90,7 @@ describe('normalizeOpenRouterTextModel', () => {
 });
 
 describe('fetchOpenRouterTextModels', () => {
-  it('fetches the catalog and returns only text-in/text-out models', async () => {
+  it('fetches the catalog and returns only models that write text', async () => {
     const fetchFn = vi.fn().mockResolvedValue({
       ok: true,
       status: 200,
@@ -130,8 +127,7 @@ describe('fetchOpenRouterTextModels', () => {
         Authorization: 'Bearer sk-or-test',
       },
     });
-    expect(models).toHaveLength(1);
-    expect(models[0]?.id).toBe('text/model');
+    expect(models.map(({ id }) => id)).toEqual(['text/model', 'vision/model']);
   });
 });
 

@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildFfmpegReelArgs } from '@scribe/core';
+import { buildFfmpegReelArgs, toRgbaPng } from '@scribe/core';
 
 const FFMPEG_TIMEOUT_MS = 5 * 60_000;
 
@@ -10,6 +10,9 @@ export interface ReelVideoInput {
   frames: ReadonlyArray<{ png: Buffer; durationMs: number }>;
   /** One per scene, in order. Null audio is silence of that length. */
   scenes: ReadonlyArray<{ audio: Buffer | null; durationMs: number }>;
+  music?: { audio: Buffer; volume: number } | null;
+  /** Videos that play behind the frames of a scene. */
+  clips?: ReadonlyArray<{ video: Buffer; startMs: number; durationMs: number }>;
 }
 
 export type ReelEncoder = (input: ReelVideoInput) => Promise<Buffer>;
@@ -76,16 +79,19 @@ export function buildFramePlaylist(
   return ['ffconcat version 1.0', ...lines, ...(last ? [`file '${last.path}'`] : [])].join('\n');
 }
 
-export const encodeReelVideo: ReelEncoder = async ({ frames, scenes }) => {
+export const encodeReelVideo: ReelEncoder = async ({ frames, scenes, music, clips = [] }) => {
   const dir = await mkdtemp(join(tmpdir(), 'scribe-reel-'));
   try {
-    const framePaths = await Promise.all(
-      frames.map(async (frame, i) => {
-        const path = join(dir, `frame-${i}.png`);
-        await writeFile(path, frame.png);
-        return { path, durationMs: frame.durationMs };
-      }),
-    );
+    const framePaths: Array<{ path: string; durationMs: number }> = [];
+    // One at a time: a long reel has 150 frames, and converting them all at once
+    // needs more memory than the renderer is given.
+    for (const [i, frame] of frames.entries()) {
+      const path = join(dir, `frame-${i}.png`);
+      // Mixing pictures with and without transparency would restart ffmpeg's
+      // filters halfway, and the clips with them.
+      await writeFile(path, clips.length > 0 ? await toRgbaPng(frame.png) : frame.png);
+      framePaths.push({ path, durationMs: frame.durationMs });
+    }
     const scenePaths = await Promise.all(
       scenes.map(async (scene, i) => {
         if (!scene.audio) return { path: null, durationMs: scene.durationMs };
@@ -94,6 +100,15 @@ export const encodeReelVideo: ReelEncoder = async ({ frames, scenes }) => {
         return { path, durationMs: scene.durationMs };
       }),
     );
+    const clipPaths = await Promise.all(
+      clips.map(async ({ video, startMs, durationMs }, i) => {
+        const path = join(dir, `clip-${i}.mp4`);
+        await writeFile(path, video);
+        return { path, startMs, durationMs };
+      }),
+    );
+    const musicPath = music ? join(dir, 'music') : null;
+    if (music && musicPath) await writeFile(musicPath, music.audio);
     const playlist = join(dir, 'frames.ffconcat');
     const voice = join(dir, 'voice.wav');
     const output = join(dir, 'reel.mp4');
@@ -103,6 +118,10 @@ export const encodeReelVideo: ReelEncoder = async ({ frames, scenes }) => {
       buildFfmpegReelArgs({
         concatDemuxPath: playlist,
         voiceoverWavPath: voice,
+        musicTrackPath: musicPath,
+        musicVolume: music?.volume,
+        clips: clipPaths,
+        totalDurationMs: scenes.reduce((sum, scene) => sum + scene.durationMs, 0),
         outputPath: output,
       }),
     );

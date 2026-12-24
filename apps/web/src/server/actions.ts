@@ -1,6 +1,6 @@
 'use server';
 
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import {
@@ -11,6 +11,8 @@ import {
   setBrandStatus,
   parseLanguageList,
   saveBrandKit,
+  setBrandLogo,
+  HexColorSchema,
   runBrandExtraction,
   applyBrandKitSuggestion,
   dismissBrandKitSuggestion,
@@ -23,7 +25,10 @@ import {
   rejectAsset,
   createMediaStorageFromEnv,
   uploadMediaFile,
+  MAX_UPLOAD_BYTES,
+  MediaUploadValidationError,
   deleteMediaFile,
+  findAssetUsingImage,
   requeueAsset,
   createCampaign,
   saveCampaignBrief,
@@ -46,6 +51,10 @@ import {
   authorize,
   deleteKeyword,
   requeueKeyword,
+  resumeAutopilot,
+  emptySuggestedFields,
+  fillStyleGuide,
+  getStyleGuide,
   upsertStyleGuide,
   runSiteDiscovery,
   setGscServiceAccount,
@@ -76,21 +85,22 @@ import {
   setUserStatus,
   deleteInvitation,
   OpenRouterError,
+  PAGE_TIMEOUT_MS,
   StyleGuideSuggestionError,
   ArticleDraftError,
   StrapiTaxonomyError,
   assertWithinBudget,
   recordUsage,
   computeTextCostUsd,
-  GeminiImageError,
+  OpenRouterMediaError,
   collectPublicSiteContext,
   fetchOpenRouterTextModels,
   buildOpenRouterPricingCatalog,
   suggestStyleGuideWithOpenRouter,
-  generateArticleDraft,
+  claimArticleRequest,
   updateArticleDraft,
   updateArticleKeyword,
-  regenerateArticleDraft,
+  requestArticleRegeneration,
   autoAssignArticleTaxonomy,
   suggestArticleInlineImages,
   approveReviewedArticle,
@@ -107,14 +117,16 @@ import {
   ArticlePublishError,
   isArticleImageMimeType,
   MAX_ARTICLE_IMAGE_BYTES,
-  getGeminiApiKeyForImageGeneration,
+  getOpenRouterApiKeyForArticles,
+  getOpenRouterApiKeyForImages,
   getOpenRouterApiKey,
   SettingsSchema,
-  getVoiceCredentialSummary,
-  setVoiceApiKey,
-  setGeminiApiKey,
+  fetchMediaCatalog,
+  findMediaModel,
+  resolveVoice,
   setOpenRouterApiKey,
   logger,
+  UserFacingError,
   type AssetKind,
   type BrandStatus,
   type SettingKey,
@@ -124,12 +136,17 @@ import {
   emitArticleApproved,
   emitAssetApproved,
   emitTickRequested,
+  requestArticleWork,
+  requestRegenerationWork,
   requestAssetWork,
   requestCampaignWork,
 } from './publish-events';
+import { signIn } from '@/auth';
+import { forgetFailedSignIns } from '@/lib/auth-limits';
 import { requireActor } from '@/lib/session';
 import { BRAND_COOKIE_NAME, getActiveBrandContext } from '@/lib/brand-context';
 import { absoluteUrl, appHost } from '@/lib/app-url';
+import { fetchWithin } from '@/lib/fetch-within';
 import { toState, str, type FormState } from './form-state';
 
 export type { FormState };
@@ -146,6 +163,19 @@ function fileFromForm(value: FormDataEntryValue | null): File | null {
     typeof value.arrayBuffer === 'function'
     ? (value as File)
     : null;
+}
+
+/** The bytes of a chosen file, or null when the field was left empty. */
+async function readUpload(formData: FormData): Promise<{ bytes: Buffer; filename: string } | null> {
+  const file = fileFromForm(formData.get('file'));
+  // Browsers send an empty, nameless file for a field nobody filled in.
+  if (!file || (file.size === 0 && !file.name)) return null;
+  if (file.size > MAX_UPLOAD_BYTES) {
+    throw new MediaUploadValidationError(
+      `This file is too large. The size limit is ${MAX_UPLOAD_BYTES / (1024 * 1024)} MB.`,
+    );
+  }
+  return { bytes: Buffer.from(await file.arrayBuffer()), filename: file.name };
 }
 
 export async function setActiveBrandAction(brandId: string): Promise<void> {
@@ -429,6 +459,8 @@ export async function runAutopilotNowAction(
     const siteId = str(formData.get('siteId'));
     // The tick trusts the site id it is handed, so prove it is this tenant's first.
     if (siteId) await assertSiteInScope(prisma, siteId, scopeFor(actor));
+    // Asking for a run means the person thinks the last problem is solved.
+    await resumeAutopilot(prisma, actor);
     await emitTickRequested({ actorId: actor.id, ...(siteId ? { siteId } : {}) });
     return { ok: true, message: 'Autopilot run requested.' };
   } catch (e) {
@@ -443,16 +475,23 @@ export async function discoverKeywordsAction(
   try {
     const actor = await requireActor();
     const siteId = str(formData.get('siteId'));
-    const result = await runSiteDiscovery(prisma, actor, siteId);
+    // It asks several sources and the AI, one after the other. What was found
+    // before the time is up is kept.
+    const result = await runSiteDiscovery(prisma, actor, siteId, {
+      fetchFn: fetchWithin(PAGE_TIMEOUT_MS),
+    });
     revalidatePath(`/sites/${siteId}`);
     const sourcesNote =
       Object.entries(result.bySource)
         .map(([source, n]) => `${source.replaceAll('_', ' ')}: ${n}`)
         .join(', ') || 'no sources active';
-    const errorNote = result.errors.length > 0 ? ` (${result.errors.length} source error[s])` : '';
+    const errorNote =
+      result.errors.length > 0
+        ? ` ${result.errors.length} of the sources did not answer in time or failed, so try again later for more.`
+        : '';
     return {
       ok: true,
-      message: `Discovered ${result.candidates} candidate${result.candidates === 1 ? '' : 's'}; queued ${result.created} new (${sourcesNote})${errorNote}.`,
+      message: `Discovered ${result.candidates} candidate${result.candidates === 1 ? '' : 's'}; queued ${result.created} new (${sourcesNote}).${errorNote}`,
     };
   } catch (e) {
     if (e instanceof OpenRouterError || e instanceof ArticleDraftError) {
@@ -519,34 +558,51 @@ export async function suggestStyleGuideAction(
       return { ok: false, error: 'Site not found.' };
     }
 
+    const current = await getStyleGuide(prisma, actor, siteId);
+    if (emptySuggestedFields(current).length === 0) {
+      return {
+        ok: true,
+        message:
+          'Every field already has your own text, so nothing was changed. Clear a field to get a suggestion for it.',
+      };
+    }
+
     const settings = await getSettingsForActor(prisma, actor);
+    const model = settings.models.brief;
     const apiKey = await getOpenRouterApiKey(prisma, actor);
-    const context = await collectPublicSiteContext({ baseUrl: site.baseUrl });
+    // A slow website must leave the AI enough of the time a page request has.
+    const readingMs = 30_000;
+    const context = await collectPublicSiteContext({
+      baseUrl: site.baseUrl,
+      fetchFn: fetchWithin(readingMs),
+    });
 
     await assertWithinBudget(prisma, { organizationId: actor.organizationId });
-    const { suggestion, usage } = await suggestStyleGuideWithOpenRouter({
+    const suggestion = await suggestStyleGuideWithOpenRouter({
       apiKey,
-      model: settings.models.brief,
+      model,
       siteName: site.name,
       siteUrl: site.baseUrl,
       siteText: context.combinedText,
       notes,
-    });
-    await recordUsage(prisma, {
-      organizationId: actor.organizationId,
-      brandId: site.brandId,
-      provider: 'openrouter',
-      model: settings.models.brief,
-      purpose: 'style_guide',
-      usage,
-      costUsd: computeTextCostUsd(settings.pricing, settings.models.brief, usage),
+      timeoutMs: PAGE_TIMEOUT_MS - readingMs,
+      onUsage: (usage) =>
+        recordUsage(prisma, {
+          organizationId: actor.organizationId,
+          brandId: site.brandId,
+          provider: 'openrouter',
+          model,
+          purpose: 'style_guide',
+          usage,
+          costUsd: computeTextCostUsd(settings.pricing, model, usage),
+        }),
     });
 
-    await upsertStyleGuide(prisma, actor, siteId, suggestion);
+    await fillStyleGuide(prisma, actor, siteId, suggestion);
     revalidatePath(`/sites/${siteId}`);
     return {
       ok: true,
-      message: `AI suggested a style guide from ${context.pages.length} public page${context.pages.length === 1 ? '' : 's'}.`,
+      message: `${current ? 'AI filled in the empty fields' : 'AI wrote a style guide'} from ${context.pages.length} public page${context.pages.length === 1 ? '' : 's'}.${current ? ' Your own text was kept.' : ''}`,
     };
   } catch (e) {
     if (e instanceof StyleGuideSuggestionError) {
@@ -560,72 +616,63 @@ export async function suggestStyleGuideAction(
   }
 }
 
+/**
+ * Hand one article to the worker. Writing takes minutes, longer than a page
+ * request may last, so the page only shows that it has started.
+ */
+async function startArticle(
+  request: { siteId: string; keywordId?: string; keyword?: string },
+  instructions?: string,
+): Promise<void> {
+  const actor = await requireActor();
+  const keyword = await claimArticleRequest(prisma, actor, request);
+  try {
+    await requestArticleWork(keyword, {
+      organizationId: actor.organizationId,
+      from: 'dashboard',
+      instructions,
+    });
+  } finally {
+    revalidatePath(`/sites/${request.siteId}`);
+  }
+}
+
 export async function generateArticleDraftAction(
   _prev: FormState,
   formData: FormData,
 ): Promise<FormState> {
-  let articleId: string | null = null;
   try {
-    const actor = await requireActor();
-    const siteId = str(formData.get('siteId'));
-    const article = await generateArticleDraft(
-      prisma,
-      actor,
-      {
-        siteId,
-        keyword: str(formData.get('keyword')),
-        instructions: optStr(formData.get('instructions')),
-      },
-      {
-        apiKey: await getOpenRouterApiKey(prisma, actor),
-      },
-    );
-    articleId = article.id;
-    revalidatePath(`/sites/${siteId}`);
-    revalidatePath('/articles');
-    revalidatePath(`/articles/${article.id}`);
-  } catch (e) {
-    if (e instanceof ArticleDraftError) {
-      logger.warn({ action: 'article.draft', errorMessage: e.message }, 'article draft failed');
-      return { ok: false, error: e.message };
+    const instructions = optStr(formData.get('instructions'));
+    if (instructions && instructions.length > 4000) {
+      return { ok: false, error: 'Keep the instructions under 4,000 characters.' };
     }
+    await startArticle(
+      { siteId: str(formData.get('siteId')), keyword: str(formData.get('keyword')) },
+      instructions,
+    );
+    return {
+      ok: true,
+      message: 'Writing has started. The article appears here in a few minutes.',
+    };
+  } catch (e) {
     return toState('article.draft', e);
   }
-
-  redirect(`/articles/${articleId}`);
 }
 
-/**
- * One-click "Generate" from a queued keyword row. Drafts an article for the
- * keyword and redirects to its review page on success; on failure it returns the
- * error so the button can surface it inline (e.g. "An article already exists for
- * this keyword.").
- */
+/** One-click "Generate" from a keyword row, which then shows as being written. */
 export async function generateFromKeywordAction(
   _prev: FormState,
   formData: FormData,
 ): Promise<FormState> {
-  let articleId: string | null = null;
   try {
-    const actor = await requireActor();
-    const siteId = str(formData.get('siteId'));
-    const article = await generateArticleDraft(
-      prisma,
-      actor,
-      { siteId, keyword: str(formData.get('keyword')) },
-      { apiKey: await getOpenRouterApiKey(prisma, actor) },
-    );
-    articleId = article.id;
-    revalidatePath(`/sites/${siteId}`);
-    revalidatePath('/articles');
+    await startArticle({
+      siteId: str(formData.get('siteId')),
+      keywordId: str(formData.get('keywordId')),
+    });
+    return { ok: true };
   } catch (e) {
-    if (e instanceof ArticleDraftError) {
-      logger.warn({ action: 'keyword.generate', errorMessage: e.message }, 'generate failed');
-      return { ok: false, error: e.message };
-    }
     return toState('keyword.generate', e);
   }
-  redirect(`/articles/${articleId}`);
 }
 
 /** Everything the review editor holds, as posted by Save edits and by Approve. */
@@ -669,11 +716,17 @@ export async function autoAssignTaxonomyAction(
   try {
     const actor = await requireActor();
     const id = str(formData.get('id'));
-    await autoAssignArticleTaxonomy(prisma, actor, id, {
-      apiKey: await getOpenRouterApiKey(prisma, actor),
+    const article = await autoAssignArticleTaxonomy(prisma, actor, id, {
+      apiKey: await getOpenRouterApiKeyForArticles(prisma, actor),
     });
     revalidatePath(`/articles/${id}`);
-    return { ok: true, message: 'Category & tags assigned by AI.' };
+    return {
+      ok: true,
+      message:
+        article.categorySlug || article.tagSlugs.length > 0
+          ? 'The AI checked the category and tags.'
+          : 'None of your categories or tags fit this article.',
+    };
   } catch (e) {
     if (e instanceof ArticleDraftError) {
       logger.warn(
@@ -720,21 +773,15 @@ export async function regenerateArticleAction(
   try {
     const actor = await requireActor();
     const id = str(formData.get('id'));
-    await regenerateArticleDraft(
-      prisma,
-      actor,
-      id,
-      { comments: optStr(formData.get('comments')) },
-      { apiKey: await getOpenRouterApiKey(prisma, actor) },
-    );
-    revalidatePath('/articles');
-    revalidatePath(`/articles/${id}`);
-    return { ok: true, message: 'Article regenerated.' };
-  } catch (e) {
-    if (e instanceof ArticleDraftError) {
-      logger.warn({ action: 'article.regenerate', errorMessage: e.message }, 'regenerate failed');
-      return { ok: false, error: e.message };
+    const comments = optStr(formData.get('comments'));
+    if (comments && comments.length > 4000) {
+      return { ok: false, error: 'Keep the comments under 4,000 characters.' };
     }
+    await requestArticleRegeneration(prisma, actor, id);
+    await requestRegenerationWork(actor, { articleId: id, comments });
+    revalidatePath(`/articles/${id}`);
+    return { ok: true, message: 'The rewrite has started. The new text appears here by itself.' };
+  } catch (e) {
     return toState('article.regenerate', e);
   }
 }
@@ -747,7 +794,7 @@ export async function suggestInlineImagesAction(
     const actor = await requireActor();
     const id = str(formData.get('id'));
     const created = await suggestArticleInlineImages(prisma, actor, id, {
-      apiKey: await getOpenRouterApiKey(prisma, actor),
+      apiKey: await getOpenRouterApiKeyForArticles(prisma, actor),
     });
     revalidatePath(`/articles/${id}`);
     return {
@@ -908,12 +955,12 @@ export async function generateArticleImageAction(
     const actor = await requireActor();
     const id = str(formData.get('id'));
     await generateArticleImage(prisma, actor, id, {
-      apiKey: await getGeminiApiKeyForImageGeneration(prisma, actor),
+      apiKey: await getOpenRouterApiKeyForImages(prisma, actor),
     });
     revalidatePath(`/articles/${id}`);
     return { ok: true, message: 'Image generated.' };
   } catch (e) {
-    if (e instanceof GeminiImageError) {
+    if (e instanceof OpenRouterMediaError) {
       logger.warn({ action: 'article.image.generate', errorMessage: e.message }, 'image failed');
       return { ok: false, error: e.message };
     }
@@ -961,12 +1008,12 @@ export async function generateArticleInlineImageAction(
     const articleId = str(formData.get('articleId'));
     const imageId = str(formData.get('imageId'));
     await generateArticleInlineImage(prisma, actor, imageId, {
-      apiKey: await getGeminiApiKeyForImageGeneration(prisma, actor),
+      apiKey: await getOpenRouterApiKeyForImages(prisma, actor),
     });
     revalidatePath(`/articles/${articleId}`);
     return { ok: true, message: 'In-body image generated.' };
   } catch (e) {
-    if (e instanceof GeminiImageError) {
+    if (e instanceof OpenRouterMediaError) {
       logger.warn(
         { action: 'article.inlineImage.generate', errorMessage: e.message },
         'image failed',
@@ -1041,22 +1088,7 @@ export async function updateSettingsAction(
     for (const key of BOOLEAN_SETTINGS) {
       await updateSetting(prisma, actor, key, formData.get(key) === 'on');
     }
-    const models = {
-      brief: str(formData.get('models.brief')),
-      draft: str(formData.get('models.draft')),
-      qa: str(formData.get('models.qa')),
-    };
-    if (models.brief && models.draft && models.qa) {
-      await updateSetting(prisma, actor, 'models', models);
-    }
-    const imageModel = str(formData.get('imageGeneration.model'));
-    if (imageModel) {
-      await updateSetting(prisma, actor, 'imageGeneration', {
-        provider: 'gemini',
-        model: imageModel,
-      });
-    }
-    // Nested objects and arrays need bespoke assembly, like `models` above.
+    // Nested objects and arrays need bespoke assembly.
     const startHour = numFromForm(formData.get('autopilot_run_window.startHour'));
     const endHour = numFromForm(formData.get('autopilot_run_window.endHour'));
     const tzOffset = numFromForm(formData.get('autopilot_run_window.timezoneOffsetMinutes'));
@@ -1105,44 +1137,67 @@ export async function setOpenRouterApiKeyAction(
   }
 }
 
-export async function setGeminiApiKeyAction(
+export async function saveModelSettingsAction(
   _prev: FormState,
   formData: FormData,
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    await setGeminiApiKey(prisma, actor, str(formData.get('geminiApiKey')));
-    revalidatePath('/settings');
-    return { ok: true, message: 'Gemini API key saved encrypted.' };
-  } catch (e) {
-    return toState('gemini.apiKey.update', e);
-  }
-}
-
-export async function saveVoiceSettingsAction(
-  _prev: FormState,
-  formData: FormData,
-): Promise<FormState> {
-  try {
-    const actor = await requireActor();
-    const provider = SettingsSchema.shape.tts_provider.parse(str(formData.get('ttsProvider')));
-    const apiKey = optStr(formData.get('voiceApiKey'));
-    if (provider !== 'mock') {
-      if (apiKey) await setVoiceApiKey(prisma, actor, provider, apiKey);
-      const { configured } = await getVoiceCredentialSummary(prisma, actor, provider);
-      if (!configured) return { ok: false, error: 'Paste an API key for this provider.' };
+    const current = await getSettingsForActor(prisma, actor);
+    const media = SettingsSchema.shape.media_models.parse({
+      image: {
+        model: str(formData.get('image.model')),
+        quality: str(formData.get('image.quality')),
+      },
+      voice: {
+        enabled: formData.get('voice.enabled') === 'on',
+        model: str(formData.get('voice.model')),
+        voice: optStr(formData.get('voice.voice')) ?? 'default',
+      },
+      music: {
+        enabled: formData.get('music.enabled') === 'on',
+        model: str(formData.get('music.model')),
+      },
+      video: {
+        clipsPerReel: numFromForm(formData.get('video.clipsPerReel')),
+        model: str(formData.get('video.model')),
+      },
+    });
+    for (const kind of ['voice', 'music', 'video'] as const) {
+      if (!findMediaModel(current.media_catalog, kind, media[kind].model)) {
+        return { ok: false, error: `Sync the catalog to use ${media[kind].model}.` };
+      }
     }
-    await updateSetting(prisma, actor, 'tts_provider', provider);
-    await updateSetting(
-      prisma,
-      actor,
-      'tts_default_voice',
-      optStr(formData.get('ttsVoice')) ?? 'default',
-    );
+    // Voices belong to one model, and a wrong one would make every reel fail.
+    const voiceModel = findMediaModel(current.media_catalog, 'voice', media.voice.model);
+    const voice = resolveVoice(voiceModel ?? { voices: [] }, media.voice.voice);
+    const previous = current.media_models.voice;
+    if (voice !== null) {
+      media.voice.voice = voice;
+    } else if (media.voice.model !== previous.model && media.voice.voice === previous.voice) {
+      // The voice was left over from the old model, not chosen for this one.
+      media.voice.voice = 'default';
+    } else {
+      return {
+        ok: false,
+        error: `${media.voice.model} has no voice called “${media.voice.voice}”. Pick one from the list, or leave it empty.`,
+      };
+    }
+
+    await updateSetting(prisma, actor, 'models', {
+      brief: str(formData.get('models.brief')),
+      draft: str(formData.get('models.draft')),
+      qa: str(formData.get('models.qa')),
+    });
+    await updateSetting(prisma, actor, 'media_models', media);
+    const assetLimit = numFromForm(formData.get('per_asset_cost_ceiling_usd'));
+    if (assetLimit !== undefined) {
+      await updateSetting(prisma, actor, 'per_asset_cost_ceiling_usd', assetLimit);
+    }
     revalidatePath('/settings');
-    return { ok: true, message: 'Voice settings saved.' };
+    return { ok: true, message: 'Models saved.' };
   } catch (e) {
-    return toState('voice.update', e);
+    return toState('models.update', e);
   }
 }
 
@@ -1157,9 +1212,10 @@ export async function syncOpenRouterModelsAction(
     if (!apiKey) {
       return { ok: false, error: 'Save an OpenRouter API key first.' };
     }
-    const models = await fetchOpenRouterTextModels({
-      apiKey,
-    });
+    const [models, mediaCatalog] = await Promise.all([
+      fetchOpenRouterTextModels({ apiKey }),
+      fetchMediaCatalog({ apiKey }),
+    ]);
     const pricing = {
       ...settings.pricing,
       ...buildOpenRouterPricingCatalog(models),
@@ -1170,14 +1226,16 @@ export async function syncOpenRouterModelsAction(
       modelCatalog: models,
     });
     await updateSetting(prisma, actor, 'pricing', pricing);
+    await updateSetting(prisma, actor, 'media_catalog', mediaCatalog);
 
     revalidatePath('/settings');
+    const { image, voice, music, video } = mediaCatalog;
     return {
       ok: true,
-      message: `Synced ${models.length} OpenRouter text model${models.length === 1 ? '' : 's'}.`,
+      message: `Synced ${models.length} text, ${image.length} picture, ${voice.length} voice, ${music.length} music and ${video.length} video models.`,
     };
   } catch (e) {
-    if (e instanceof OpenRouterError) {
+    if (e instanceof OpenRouterError || e instanceof OpenRouterMediaError) {
       return { ok: false, error: e.message };
     }
     return toState('openrouter.models.sync', e);
@@ -1279,14 +1337,34 @@ export async function changePasswordAction(
   }
   try {
     const actor = await requireActor();
-    await changeOwnPassword(prisma, actor, {
+    const newPassword = str(formData.get('newPassword'));
+    const { email } = await changeOwnPassword(prisma, actor, {
       currentPassword: str(formData.get('currentPassword')),
-      newPassword: str(formData.get('newPassword')),
+      newPassword,
     });
-    return { ok: true, message: 'Password changed.' };
+    return await staySignedIn(email, newPassword);
   } catch (e) {
     return toState('user.password.change', e);
   }
+}
+
+/** A new password ends every session, so give this device a new one. */
+async function staySignedIn(email: string, password: string): Promise<FormState> {
+  try {
+    forgetFailedSignIns(await headers(), email);
+    await signIn('credentials', { email, password, redirect: false });
+  } catch (e) {
+    // The password is saved either way; an error here would suggest it is not.
+    logger.warn(
+      { errorType: e instanceof Error ? e.name : typeof e },
+      'could not renew the session after a password change',
+    );
+    return { ok: true, message: 'Password changed. Sign in again with the new one.' };
+  }
+  return {
+    ok: true,
+    message: 'Password changed. Your other devices are signed out within 5 minutes.',
+  };
 }
 
 export async function updateUserRoleAction(
@@ -1647,9 +1725,47 @@ export async function saveBrandKitAction(
     });
     revalidatePath(`/brands/${brandId}/kit`);
     revalidatePath(`/brands/${brandId}`);
-    return { ok: true, message: `Saved Brand Kit v${saved.version}.` };
+    return { ok: true, message: `Saved as version ${saved.version}.` };
   } catch (e) {
     return toState('brandKit.update', e);
+  }
+}
+
+export async function setBrandLogoAction(
+  brandId: string,
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    const mediaFileId = optStr(formData.get('mediaFileId'));
+    const source = (await readUpload(formData)) ?? (mediaFileId ? { mediaFileId } : null);
+    if (!source) {
+      return { ok: false, error: 'Choose a file, or pick a picture from the library.' };
+    }
+    const storage = createMediaStorageFromEnv();
+    await setBrandLogo(prisma, storage, actor, brandId, source, scopeFor(actor, brandId));
+    revalidatePath(`/brands/${brandId}/kit`);
+    revalidatePath('/media');
+    return { ok: true, message: 'Logo saved.' };
+  } catch (e) {
+    return toState('brandKit.logo', e);
+  }
+}
+
+export async function removeBrandLogoAction(
+  brandId: string,
+  _prev: FormState,
+  _formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    const storage = createMediaStorageFromEnv();
+    await setBrandLogo(prisma, storage, actor, brandId, null, scopeFor(actor, brandId));
+    revalidatePath(`/brands/${brandId}/kit`);
+    return { ok: true, message: 'Logo removed.' };
+  } catch (e) {
+    return toState('brandKit.logo', e);
   }
 }
 
@@ -1674,7 +1790,10 @@ export async function extractBrandFromSiteAction(
     revalidatePath(`/brands/${brandId}/kit`);
     return {
       ok: true,
-      message: `Extraction ready (${suggestion.payload.paletteColors.length} colors, ${suggestion.payload.logoCandidates.length} logos). Review below before applying.`,
+      message:
+        suggestion.payload.warnings.length > 0
+          ? 'Done, but something is missing. See the notes below.'
+          : 'Done. Check what we found below before you use it.',
     };
   } catch (e) {
     return toState('brandKit.extract', e);
@@ -1694,7 +1813,7 @@ export async function applyBrandKitSuggestionAction(
       useExtractedColors,
     });
     revalidatePath(`/brands/${brandId}/kit`);
-    return { ok: true, message: `Applied suggestion into Brand Kit v${saved.version}.` };
+    return { ok: true, message: `Added to the brand kit (version ${saved.version}).` };
   } catch (e) {
     return toState('brandKit.suggestionApply', e);
   }
@@ -1717,8 +1836,13 @@ export async function dismissBrandKitSuggestionAction(
 }
 
 export async function onboardBrandAction(_prev: FormState, formData: FormData): Promise<FormState> {
+  let brandId: string;
   try {
     const actor = await requireActor();
+    // Checked first: a typo in a color must not leave a half-made brand behind.
+    const paletteColors = HexColorSchema.array().parse(
+      splitCsvLines(str(formData.get('paletteColors'))).slice(0, 6),
+    );
     const brand = await createBrand(prisma, actor, {
       name: str(formData.get('name')),
       primaryUrl: str(formData.get('primaryUrl')),
@@ -1726,7 +1850,6 @@ export async function onboardBrandAction(_prev: FormState, formData: FormData): 
       timezone: optStr(formData.get('timezone')) ?? 'UTC',
     });
 
-    const paletteColors = splitCsvLines(str(formData.get('paletteColors'))).slice(0, 6);
     await saveBrandKit(prisma, actor, brand.id, {
       paletteColors: paletteColors.length > 0 ? paletteColors : ['#2563eb', '#0f172a', '#f59e0b'],
       typography: {
@@ -1778,15 +1901,12 @@ export async function onboardBrandAction(_prev: FormState, formData: FormData): 
       maxAge: 60 * 60 * 24 * 365,
     });
     revalidatePath('/brands');
-    revalidatePath(`/brands/${brand.id}/kit`);
-    return {
-      ok: true,
-      message: `Created "${brand.name}" and Brand Kit v1.`,
-      detail: brand.id,
-    };
+    brandId = brand.id;
   } catch (e) {
     return toState('brand.onboard', e);
   }
+  // redirect() works by throwing, so it cannot be inside the try above.
+  redirect(`/brands/${brandId}/kit`);
 }
 
 export async function uploadMediaAssetFileAction(
@@ -1795,36 +1915,36 @@ export async function uploadMediaAssetFileAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
-    const brandId = optStr(formData.get('brandId')) ?? scope.brandId;
+    const { activeBrandId } = await getActiveBrandContext(actor);
+    const brandId = optStr(formData.get('brandId')) ?? activeBrandId;
     if (!brandId) {
-      return { ok: false, error: 'Select an active brand first.' };
+      return { ok: false, error: 'Choose a brand first.' };
     }
-    const file = fileFromForm(formData.get('file'));
-    if (!file) {
-      return { ok: false, error: 'Select a file to upload.' };
+    const upload = await readUpload(formData);
+    if (!upload) {
+      return { ok: false, error: 'Choose a file to upload.' };
     }
-    const bytes = Buffer.from(await file.arrayBuffer());
     const storage = createMediaStorageFromEnv();
-    const { file: saved } = await uploadMediaFile(
+    await uploadMediaFile(
       prisma,
       storage,
       actor,
       {
         brandId,
-        bytes,
+        bytes: upload.bytes,
         source: 'UPLOAD',
-        description: optStr(formData.get('description')) ?? file.name,
+        description: optStr(formData.get('description')) ?? upload.filename,
         tags: splitCsvLines(str(formData.get('tags'))),
         provenance: {
-          filename: file.name,
+          filename: upload.filename,
           uploadedById: actor.id,
         },
       },
-      scope,
+      // The form names the brand, which need not be the one picked in the menu.
+      scopeFor(actor, brandId),
     );
     revalidatePath('/media');
-    return { ok: true, message: `Uploaded "${file.name}" (${saved.mimeType}).`, detail: saved.id };
+    return { ok: true, message: `Uploaded "${upload.filename}".` };
   } catch (e) {
     return toState('media.upload', e);
   }
@@ -1837,7 +1957,7 @@ export async function deleteMediaAssetFileAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
+    const scope = scopeFor(actor);
     const storage = createMediaStorageFromEnv();
     await deleteMediaFile(
       prisma,
@@ -1848,13 +1968,20 @@ export async function deleteMediaAssetFileAction(
         // Deliberately not narrowed to the organisation: deleteMediaFile only
         // calls this after proving the file is in the actor's scope, and any
         // rendered output still pointing at the file must block the delete.
-        checkExtraReferences: async (fid) =>
-          (await prisma.assetOutput.count({ where: { mediaFileId: fid } })) > 0,
+        checkExtraReferences: async (fid) => {
+          const user = await findAssetUsingImage(prisma, actor, fid);
+          if (user) {
+            throw new UserFacingError(
+              `“${user.title}” uses this picture, so it cannot be deleted. Archive that piece first.`,
+            );
+          }
+          return (await prisma.assetOutput.count({ where: { mediaFileId: fid } })) > 0;
+        },
       },
       scope,
     );
     revalidatePath('/media');
-    return { ok: true, message: 'Media file deleted.' };
+    return { ok: true, message: 'File deleted.' };
   } catch (e) {
     return toState('media.delete', e);
   }
@@ -1911,7 +2038,7 @@ export async function updateAssetSpecAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
+    const scope = scopeFor(actor);
     const specJson = JSON.parse(str(formData.get('specJson')));
     const copyJson = JSON.parse(str(formData.get('copyJson')) || '{}');
     const updated = await updateAssetSpec(
@@ -1952,7 +2079,7 @@ export async function restartAssetAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
+    const scope = scopeFor(actor);
     const { asset, organizationId, mode } = await requeueAsset(prisma, actor, assetId, scope);
     await requestAssetWork({ organizationId, brandId: asset.brandId, assetId, mode });
     revalidatePath(`/assets/${assetId}`);
@@ -1974,7 +2101,7 @@ export async function approveAssetAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
+    const scope = scopeFor(actor);
     const { asset, review } = await approveAsset(
       prisma,
       actor,
@@ -2001,7 +2128,7 @@ export async function approveAssetAction(
     revalidatePath('/inbox');
     return {
       ok: true,
-      message: `Approved v${asset.currentVersion}. Clean downloads are now unlocked.`,
+      message: `Approved v${asset.currentVersion}. You can download the files now.`,
     };
   } catch (e) {
     return toState('asset.approve', e);
@@ -2015,7 +2142,7 @@ export async function requestAssetChangesAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
+    const scope = scopeFor(actor);
     await requestAssetChanges(
       prisma,
       actor,
@@ -2026,7 +2153,7 @@ export async function requestAssetChangesAction(
     revalidatePath(`/assets/${assetId}`);
     revalidatePath('/assets');
     revalidatePath('/inbox');
-    return { ok: true, message: 'Requested changes on asset.' };
+    return { ok: true, message: 'Changes requested.' };
   } catch (e) {
     return toState('asset.requestChanges', e);
   }
@@ -2039,14 +2166,14 @@ export async function rejectAssetAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
+    const scope = scopeFor(actor);
     const detail = await getAsset(prisma, actor, assetId, scope);
     if (!detail) return { ok: false, error: 'Asset not found.' };
     await rejectAsset(prisma, actor, assetId, optStr(formData.get('reason')) ?? 'Rejected', scope);
     revalidatePath(`/assets/${assetId}`);
     revalidatePath('/assets');
     revalidatePath('/inbox');
-    return { ok: true, message: 'Asset rejected.' };
+    return { ok: true, message: 'Rejected.' };
   } catch (e) {
     return toState('asset.reject', e);
   }
@@ -2122,7 +2249,7 @@ export async function saveCampaignBriefAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
+    const scope = scopeFor(actor);
     const keyPoints = str(formData.get('keyPoints'))
       .split(/\r?\n/)
       .map((s) => s.trim())
@@ -2168,7 +2295,7 @@ export async function fanOutCampaignAssetsAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
+    const scope = scopeFor(actor);
     const target = await assertCampaignInScope(prisma, campaignId, scope);
     const tenant = { organizationId: target.organizationId, brandId: target.brandId };
     authorize(actor, 'campaign.update', tenant);
@@ -2194,7 +2321,8 @@ export async function repurposeArticleAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
+    // The article page opens any brand's article, so its button must work there too.
+    const scope = scopeFor(actor);
     const { campaign, createdAssetIds } = await repurposeArticleIntoCampaign(
       prisma,
       actor,

@@ -34,6 +34,7 @@ const inputs = (over: Partial<PacingInputs> = {}): PacingInputs => ({
   lastArticleAt: null,
   unreviewed: 0,
   queuedKeywords: 10,
+  inProgress: 0,
   ...over,
 });
 
@@ -116,8 +117,16 @@ describe('decidePacing', () => {
   });
 
   it('never grants more than one slot even with a large target and empty queue state', () => {
-    const decision = decidePacing(config({ articlesPerWeek: 100 }), inputs({ queuedKeywords: 500 }));
+    const decision = decidePacing(
+      config({ articlesPerWeek: 100 }),
+      inputs({ queuedKeywords: 500 }),
+    );
     expect(decision.slots).toBe(1);
+  });
+
+  it('waits while an article is being written, which has no row to count yet', () => {
+    const decision = decidePacing(config(), inputs({ inProgress: 1 }));
+    expect(decision).toMatchObject({ slots: 0, reason: 'already_writing' });
   });
 
   it('pauses on a zero weekly target', () => {

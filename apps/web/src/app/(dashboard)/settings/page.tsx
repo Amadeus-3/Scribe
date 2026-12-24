@@ -3,8 +3,6 @@ import { resolve } from 'node:path';
 import Link from 'next/link';
 import {
   prisma,
-  getGeminiCredentialSummary,
-  getVoiceCredentialSummary,
   getEmailConfigSummary,
   getGscCredentialSummary,
   getOpenRouterCredentialSummary,
@@ -18,10 +16,9 @@ import { absoluteUrl } from '@/lib/app-url';
 import { PageHeader, Card, Field, Badge, buttonClass, inputClass } from '@/components/ui';
 import { ActionForm } from '@/components/action-form';
 import { InlineActionForm } from '@/components/inline-action-form';
+import { ModelSettings } from '@/components/model-settings';
 import {
   updateSettingsAction,
-  saveVoiceSettingsAction,
-  setGeminiApiKeyAction,
   setOpenRouterApiKeyAction,
   setGscServiceAccountAction,
   setEmailConfigAction,
@@ -33,12 +30,6 @@ import {
   revokeMcpTokenAction,
 } from '@/server/actions';
 
-const GEMINI_IMAGE_MODELS = [
-  { id: 'gemini-3.1-flash-image', name: 'Gemini 3.1 Flash Image' },
-  { id: 'gemini-3-pro-image', name: 'Gemini 3 Pro Image' },
-  { id: 'gemini-2.5-flash-image', name: 'Gemini 2.5 Flash Image' },
-];
-
 export default async function SettingsPage({
   searchParams,
 }: {
@@ -48,9 +39,6 @@ export default async function SettingsPage({
   const actor = await requireActor();
   const settings = await getSettingsForActor(prisma, actor);
   const openRouterCredential = await getOpenRouterCredentialSummary(prisma, actor);
-  const geminiCredential = await getGeminiCredentialSummary(prisma, actor);
-  const elevenLabsCredential = await getVoiceCredentialSummary(prisma, actor, 'elevenlabs');
-  const openAiCredential = await getVoiceCredentialSummary(prisma, actor, 'openai');
   const gscCredential = await getGscCredentialSummary(prisma, actor);
   const emailConfig = await getEmailConfigSummary(prisma, actor);
   const mcpTokens = await listUserMcpTokens(prisma, actor);
@@ -77,7 +65,13 @@ export default async function SettingsPage({
     2,
   );
   const canEdit = can(actor.role, 'settings.update');
-  const modelCatalog = settings.openrouter.modelCatalog;
+  const { image, voice, music, video } = settings.media_catalog;
+  const syncedModels = settings.openrouter.modelCatalogSyncedAt
+    ? [settings.openrouter.modelCatalog, image, voice, music, video].reduce(
+        (sum, models) => sum + models.length,
+        0,
+      )
+    : 0;
   const catalogSyncedAt = settings.openrouter.modelCatalogSyncedAt
     ? settings.openrouter.modelCatalogSyncedAt.replace('T', ' ').slice(0, 19)
     : 'Never';
@@ -115,42 +109,6 @@ export default async function SettingsPage({
     ? `About one article every ${Math.round(spacingMinutes / 60)} hours.`
     : 'Set to 0 to pause drafting.';
 
-  const textModelField = (label: string, name: string, value: string) => {
-    const currentInCatalog = modelCatalog.some((model) => model.id === value);
-    return (
-      <Field
-        label={label}
-        name={name}
-        hint={modelCatalog.length > 0 ? 'Synced OpenRouter models' : 'Sync the catalog first'}
-      >
-        {modelCatalog.length > 0 ? (
-          <select
-            id={name}
-            name={name}
-            defaultValue={value}
-            disabled={!canEdit}
-            className={inputClass}
-          >
-            {!currentInCatalog ? <option value={value}>{value} (current)</option> : null}
-            {modelCatalog.map((model) => (
-              <option key={model.id} value={model.id}>
-                {model.name} - {model.id}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <input
-            id={name}
-            name={name}
-            defaultValue={value}
-            disabled={!canEdit}
-            className={inputClass}
-          />
-        )}
-      </Field>
-    );
-  };
-
   return (
     <>
       <PageHeader
@@ -176,197 +134,181 @@ export default async function SettingsPage({
         >
           <span className="font-medium">Your administrator account is ready.</span> Two things make
           the rest work: email delivery below (so invitations and reset links can be emailed; until
-          then, copy them from the Team page) and the OpenRouter and Gemini keys (so the pipeline
-          can draft). Then add a site and invite your team.
+          then, copy them from the Team page) and the OpenRouter key (so the pipeline can draft).
+          Then add a site and invite your team.
         </div>
       ) : null}
-      {!canEdit ? <p className="mb-3 text-sm text-muted">Read-only — Admin can edit.</p> : null}
-      <div className="grid gap-4 lg:grid-cols-[1fr_360px]">
-        <Card title="Budget & pipeline">
-          <ActionForm action={updateSettingsAction} submitLabel="Save settings">
-            <div className="grid grid-cols-2 gap-3">
-              {numberField(
-                'Monthly budget (USD)',
-                'monthly_budget_usd',
-                settings.monthly_budget_usd,
-              )}
-              {numberField(
-                'Per-article ceiling (USD)',
-                'per_article_cost_ceiling_usd',
-                settings.per_article_cost_ceiling_usd,
-              )}
-              {numberField(
-                'Keyword buffer target',
-                'keyword_buffer_target',
-                settings.keyword_buffer_target,
-              )}
-            </div>
-            <div className="mt-1 grid grid-cols-3 gap-3">
-              {textModelField('Brief model', 'models.brief', settings.models.brief)}
-              {textModelField('Draft model', 'models.draft', settings.models.draft)}
-              {textModelField('QA model', 'models.qa', settings.models.qa)}
-            </div>
-            <div className="mt-1 grid gap-3 sm:grid-cols-2">
-              <Field label="Image provider" name="imageGeneration.provider">
-                <div className="rounded-md border border-border bg-panel-2 px-2.5 py-1.5 text-sm">
-                  <Badge>Gemini</Badge>
-                </div>
-              </Field>
-              <Field label="Image model" name="imageGeneration.model">
-                <select
-                  id="imageGeneration.model"
-                  name="imageGeneration.model"
-                  defaultValue={settings.imageGeneration.model}
+      {!canEdit ? (
+        <p className="mb-3 text-sm text-muted">
+          Only an Admin can change these. Your password and AI app connections are yours to change.
+        </p>
+      ) : null}
+      <div className="grid items-start gap-4 lg:grid-cols-[1fr_360px]">
+        <div className="grid gap-4">
+          <ModelSettings settings={settings} canEdit={canEdit} />
+          <Card title="Budget & pipeline">
+            <ActionForm
+              action={updateSettingsAction}
+              submitLabel="Save settings"
+              hideSubmit={!canEdit}
+            >
+              <div className="grid grid-cols-2 gap-3">
+                {numberField(
+                  'Monthly budget (USD)',
+                  'monthly_budget_usd',
+                  settings.monthly_budget_usd,
+                )}
+                {numberField(
+                  'Per-article ceiling (USD)',
+                  'per_article_cost_ceiling_usd',
+                  settings.per_article_cost_ceiling_usd,
+                )}
+                {numberField(
+                  'Keyword buffer target',
+                  'keyword_buffer_target',
+                  settings.keyword_buffer_target,
+                )}
+              </div>
+              <label className="mt-1 flex items-center gap-2 rounded-md border border-border bg-panel-2 px-3 py-2 text-sm">
+                <input
+                  type="checkbox"
+                  name="discovery_cron_enabled"
+                  defaultChecked={settings.discovery_cron_enabled}
                   disabled={!canEdit}
-                  className={inputClass}
-                >
-                  {GEMINI_IMAGE_MODELS.map((model) => (
-                    <option key={model.id} value={model.id}>
-                      {model.name}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-            </div>
-            <label className="mt-1 flex items-center gap-2 rounded-md border border-border bg-panel-2 px-3 py-2 text-sm">
-              <input
-                type="checkbox"
-                name="discovery_cron_enabled"
-                defaultChecked={settings.discovery_cron_enabled}
-                disabled={!canEdit}
-              />{' '}
-              Enable the weekly trending-topic discovery cron (only runs for sites opted in)
-            </label>
+                />{' '}
+                Enable the weekly trending-topic discovery cron (only runs for sites opted in)
+              </label>
 
-            <div className="mt-4 border-t border-border pt-3">
-              <h3 className="text-sm font-medium">Autopilot</h3>
-              <p className="mt-1 text-xs text-muted">
-                Discovers topics and produces complete drafts on its own. Articles always stop at
-                review — nothing publishes until you approve it.
-              </p>
+              <div className="mt-4 border-t border-border pt-3">
+                <h3 className="text-sm font-medium">Autopilot</h3>
+                <p className="mt-1 text-xs text-muted">
+                  Discovers topics and produces complete drafts on its own. Articles always stop at
+                  review — nothing publishes until you approve it.
+                </p>
 
-              {checkbox(
-                'autopilot_enabled',
-                settings.autopilot_enabled,
-                'Enable autopilot (per-site opt-in also required)',
-              )}
-
-              <div className="mt-2 grid grid-cols-2 gap-3">
-                {numberField(
-                  'Articles per week (per site)',
-                  'autopilot_articles_per_week',
-                  settings.autopilot_articles_per_week,
-                  spacingHint,
-                )}
-                {numberField(
-                  'Max awaiting review',
-                  'autopilot_max_unreviewed',
-                  settings.autopilot_max_unreviewed,
-                  'Drafting pauses at this many unreviewed. 0 = no limit.',
-                )}
-                {numberField(
-                  'Minimum spacing (minutes)',
-                  'autopilot_min_spacing_minutes',
-                  settings.autopilot_min_spacing_minutes,
-                  '0 spreads them evenly across the week.',
-                )}
-                {numberField(
-                  'Budget reserve (%)',
-                  'autopilot_budget_reserve_pct',
-                  settings.autopilot_budget_reserve_pct,
-                  'Held back so you can still fix drafts by hand.',
-                )}
-                {numberField(
-                  'Max in-body images',
-                  'autopilot_max_inline_images',
-                  settings.autopilot_max_inline_images,
-                )}
-                {numberField(
-                  'Discover below N keywords',
-                  'autopilot_keyword_buffer_low_water',
-                  settings.autopilot_keyword_buffer_low_water,
-                )}
-              </div>
-
-              <div className="mt-2 grid gap-1">
                 {checkbox(
-                  'autopilot_assign_taxonomy',
-                  settings.autopilot_assign_taxonomy,
-                  'Auto-assign category and tags',
+                  'autopilot_enabled',
+                  settings.autopilot_enabled,
+                  'Enable autopilot (per-site opt-in also required)',
                 )}
-                {checkbox(
-                  'autopilot_generate_hero_image',
-                  settings.autopilot_generate_hero_image,
-                  'Generate a hero image',
-                )}
-                {checkbox(
-                  'autopilot_generate_inline_images',
-                  settings.autopilot_generate_inline_images,
-                  'Generate in-body images',
-                )}
+
+                <div className="mt-2 grid grid-cols-2 gap-3">
+                  {numberField(
+                    'Articles per week (per site)',
+                    'autopilot_articles_per_week',
+                    settings.autopilot_articles_per_week,
+                    spacingHint,
+                  )}
+                  {numberField(
+                    'Max awaiting review',
+                    'autopilot_max_unreviewed',
+                    settings.autopilot_max_unreviewed,
+                    'Drafting pauses at this many unreviewed. 0 = no limit.',
+                  )}
+                  {numberField(
+                    'Minimum spacing (minutes)',
+                    'autopilot_min_spacing_minutes',
+                    settings.autopilot_min_spacing_minutes,
+                    '0 spreads them evenly across the week.',
+                  )}
+                  {numberField(
+                    'Budget reserve (%)',
+                    'autopilot_budget_reserve_pct',
+                    settings.autopilot_budget_reserve_pct,
+                    'Held back so you can still fix drafts by hand.',
+                  )}
+                  {numberField(
+                    'Max in-body images',
+                    'autopilot_max_inline_images',
+                    settings.autopilot_max_inline_images,
+                  )}
+                  {numberField(
+                    'Discover below N keywords',
+                    'autopilot_keyword_buffer_low_water',
+                    settings.autopilot_keyword_buffer_low_water,
+                  )}
+                </div>
+
+                <div className="mt-2 grid gap-1">
+                  {checkbox(
+                    'autopilot_assign_taxonomy',
+                    settings.autopilot_assign_taxonomy,
+                    'Auto-assign category and tags',
+                  )}
+                  {checkbox(
+                    'autopilot_generate_hero_image',
+                    settings.autopilot_generate_hero_image,
+                    'Generate a hero image',
+                  )}
+                  {checkbox(
+                    'autopilot_generate_inline_images',
+                    settings.autopilot_generate_inline_images,
+                    'Generate in-body images',
+                  )}
+                </div>
+
+                <div className="mt-2 grid grid-cols-3 gap-3">
+                  {numberField(
+                    'Run from (hour)',
+                    'autopilot_run_window.startHour',
+                    settings.autopilot_run_window.startHour,
+                  )}
+                  {numberField(
+                    'Run until (hour)',
+                    'autopilot_run_window.endHour',
+                    settings.autopilot_run_window.endHour,
+                  )}
+                  {numberField(
+                    'UTC offset (minutes)',
+                    'autopilot_run_window.timezoneOffsetMinutes',
+                    settings.autopilot_run_window.timezoneOffsetMinutes,
+                  )}
+                </div>
               </div>
 
-              <div className="mt-2 grid grid-cols-3 gap-3">
-                {numberField(
-                  'Run from (hour)',
-                  'autopilot_run_window.startHour',
-                  settings.autopilot_run_window.startHour,
+              <div className="mt-4 border-t border-border pt-3">
+                <h3 className="text-sm font-medium">Review digest</h3>
+                {checkbox(
+                  'review_digest_enabled',
+                  settings.review_digest_enabled,
+                  'Email me when articles are ready to review',
                 )}
-                {numberField(
-                  'Run until (hour)',
-                  'autopilot_run_window.endHour',
-                  settings.autopilot_run_window.endHour,
-                )}
-                {numberField(
-                  'UTC offset (minutes)',
-                  'autopilot_run_window.timezoneOffsetMinutes',
-                  settings.autopilot_run_window.timezoneOffsetMinutes,
-                )}
-              </div>
-            </div>
-
-            <div className="mt-4 border-t border-border pt-3">
-              <h3 className="text-sm font-medium">Review digest</h3>
-              {checkbox(
-                'review_digest_enabled',
-                settings.review_digest_enabled,
-                'Email me when articles are ready to review',
-              )}
-              <div className="mt-2 grid grid-cols-2 gap-3">
-                {numberField(
-                  'Send at (hour, UTC)',
-                  'review_digest_hour_utc',
-                  settings.review_digest_hour_utc,
-                )}
-                {numberField(
-                  'Only if at least N articles',
-                  'review_digest_min_articles',
-                  settings.review_digest_min_articles,
-                )}
-              </div>
-              <div className="mt-2">
-                <Field
-                  label="Recipients"
-                  name="review_digest_recipients"
-                  hint="Comma separated. Leave blank to email every Admin and Editor."
-                >
-                  <input
-                    id="review_digest_recipients"
+                <div className="mt-2 grid grid-cols-2 gap-3">
+                  {numberField(
+                    'Send at (hour, UTC)',
+                    'review_digest_hour_utc',
+                    settings.review_digest_hour_utc,
+                  )}
+                  {numberField(
+                    'Only if at least N articles',
+                    'review_digest_min_articles',
+                    settings.review_digest_min_articles,
+                  )}
+                </div>
+                <div className="mt-2">
+                  <Field
+                    label="Recipients"
                     name="review_digest_recipients"
-                    defaultValue={settings.review_digest_recipients.join(', ')}
-                    disabled={!canEdit}
-                    className={inputClass}
-                  />
-                </Field>
+                    hint="Comma separated. Leave blank to email every Admin and Editor."
+                  >
+                    <input
+                      id="review_digest_recipients"
+                      name="review_digest_recipients"
+                      defaultValue={settings.review_digest_recipients.join(', ')}
+                      disabled={!canEdit}
+                      className={inputClass}
+                    />
+                  </Field>
+                </div>
               </div>
-            </div>
-          </ActionForm>
-        </Card>
+            </ActionForm>
+          </Card>
+        </div>
 
         <div className="grid content-start gap-4">
           <Card
             title="Your password"
-            description="Changing it signs nobody out, and cancels any reset link issued for you."
+            description="Changing it signs out your other devices, disconnects every AI app below, and cancels any reset link issued for you."
           >
             <ActionForm action={changePasswordAction} submitLabel="Change password">
               <Field label="Current password" name="currentPassword">
@@ -405,7 +347,7 @@ export default async function SettingsPage({
 
           <Card
             title="MCP connections (Claude & ChatGPT)"
-            description="Draft and revise articles using your Claude or ChatGPT subscription instead of OpenRouter. Drafts always land in PENDING_REVIEW — MCP clients can never approve or publish."
+            description="Draft and revise articles using your Claude or ChatGPT subscription instead of OpenRouter. Drafts always wait for a person's review: a connected app can never approve or publish."
           >
             <div className="grid gap-3 text-xs">
               <div>
@@ -574,107 +516,8 @@ export default async function SettingsPage({
           </Card>
 
           <Card
-            title="Gemini API key"
-            description="Stored encrypted and used for article and social images."
-          >
-            <div className="grid gap-2 text-sm">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted">Status</span>
-                <Badge tone={geminiCredential.configured ? 'ok' : 'muted'}>
-                  {geminiCredential.configured ? 'configured' : 'not set'}
-                </Badge>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted">Stored key</span>
-                <span>{geminiCredential.hasStoredKey ? 'Yes' : 'No'}</span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted">Env fallback</span>
-                <span>{geminiCredential.hasEnvFallback ? 'Yes' : 'No'}</span>
-              </div>
-            </div>
-            {canEdit ? (
-              <ActionForm
-                action={setGeminiApiKeyAction}
-                submitLabel="Save key"
-                className="mt-3 border-t border-border pt-3"
-              >
-                <Field label="API key" name="geminiApiKey">
-                  <input
-                    id="geminiApiKey"
-                    name="geminiApiKey"
-                    type="password"
-                    required
-                    className={inputClass}
-                    autoComplete="off"
-                  />
-                </Field>
-              </ActionForm>
-            ) : null}
-          </Card>
-
-          <Card
-            title="Reel voice-over"
-            description="Without a provider, reels are made with captions and no voice."
-          >
-            <div className="grid gap-2 text-sm">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted">ElevenLabs key</span>
-                <Badge tone={elevenLabsCredential.configured ? 'ok' : 'muted'}>
-                  {elevenLabsCredential.configured ? 'configured' : 'not set'}
-                </Badge>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted">OpenAI key</span>
-                <Badge tone={openAiCredential.configured ? 'ok' : 'muted'}>
-                  {openAiCredential.configured ? 'configured' : 'not set'}
-                </Badge>
-              </div>
-            </div>
-            {canEdit ? (
-              <ActionForm
-                action={saveVoiceSettingsAction}
-                submitLabel="Save voice"
-                className="mt-3 border-t border-border pt-3"
-              >
-                <Field label="Provider" name="ttsProvider">
-                  <select
-                    id="ttsProvider"
-                    name="ttsProvider"
-                    defaultValue={settings.tts_provider}
-                    className={inputClass}
-                  >
-                    <option value="mock">No voice (captions only)</option>
-                    <option value="elevenlabs">ElevenLabs</option>
-                    <option value="openai">OpenAI</option>
-                  </select>
-                </Field>
-                <Field label="Voice ID (empty for the default voice)" name="ttsVoice">
-                  <input
-                    id="ttsVoice"
-                    name="ttsVoice"
-                    defaultValue={
-                      settings.tts_default_voice === 'default' ? '' : settings.tts_default_voice
-                    }
-                    className={inputClass}
-                  />
-                </Field>
-                <Field label="API key (empty keeps the saved one)" name="voiceApiKey">
-                  <input
-                    id="voiceApiKey"
-                    name="voiceApiKey"
-                    type="password"
-                    className={inputClass}
-                    autoComplete="off"
-                  />
-                </Field>
-              </ActionForm>
-            ) : null}
-          </Card>
-
-          <Card
             title="OpenRouter API key"
-            description="Stored encrypted and used for model sync, style suggestions, and article drafts."
+            description="Stored encrypted. The only AI key Scribe needs: text, pictures, voice, music and video."
           >
             <div className="grid gap-2 text-sm">
               <div className="flex items-center justify-between gap-2">
@@ -759,7 +602,7 @@ export default async function SettingsPage({
 
           <Card
             title="OpenRouter catalog"
-            description="Text-in / text-out models available for brief, draft, and QA generation."
+            description="Which models can be picked, and what they cost. Sync now and then to see new ones."
           >
             <div className="grid gap-2 text-sm">
               <div className="flex items-center justify-between gap-2">
@@ -768,7 +611,7 @@ export default async function SettingsPage({
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-muted">Models synced</span>
-                <span className="tabular-nums">{modelCatalog.length}</span>
+                <span className="tabular-nums">{syncedModels}</span>
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-muted">Last sync</span>

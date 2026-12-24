@@ -7,6 +7,7 @@ import { submitClientFeedbackAction } from '@/server/client-link-actions';
 import { ArticleReader } from '@/components/article-reader';
 import { Badge, Field, buttonClass, inputClass } from '@/components/ui';
 import { longDay } from '@/lib/calendar-days';
+import { clientReviewStatus } from '@/lib/client-review-status';
 import { FORMAT_LABELS } from '@/lib/format-labels';
 import { submitKeepingInput } from '@/lib/submit-keeping-input';
 
@@ -33,10 +34,6 @@ export function ClientReview({ token, share }: { token: string; share: ClientSha
     }
   };
 
-  const ready = share.pieces.filter((piece) => piece.content !== null);
-  const approved = ready.filter((piece) => piece.answer?.decision === 'APPROVED').length;
-  const waiting = ready.filter((piece) => piece.answer === null).length;
-
   return (
     <div className="space-y-8">
       <header>
@@ -51,11 +48,7 @@ export function ClientReview({ token, share }: { token: string; share: ClientSha
           answer later.
         </p>
         <p role="status" className="mt-4 text-sm font-semibold">
-          {waiting > 0
-            ? `${waiting} waiting for your answer, ${approved} approved`
-            : approved === ready.length
-              ? 'You have approved everything. Thank you!'
-              : 'Thank you! We are working on your changes.'}
+          {clientReviewStatus(share.pieces)}
         </p>
         <Field
           label="Your name"
@@ -203,11 +196,15 @@ function SocialPiece({
           className="flex snap-x gap-3 overflow-x-auto pb-2 focus-visible:outline-2 focus-visible:outline-accent"
         >
           {images.map((id, index) => (
-            <li key={id} className={images.length > 1 ? 'shrink-0 snap-start' : 'mx-auto'}>
+            <li
+              key={id}
+              // Never wider than a phone, with the edge of the next one in sight.
+              className={images.length > 1 ? 'max-w-[92%] shrink-0 snap-start' : 'mx-auto'}
+            >
               <img
                 src={media(id)}
                 alt={images.length > 1 ? `${title}, image ${index + 1} of ${images.length}` : title}
-                className="h-[min(440px,110vw)] w-auto rounded-[4px] border border-border"
+                className="h-auto max-h-[440px] w-auto max-w-full rounded-[4px] border border-border"
               />
             </li>
           ))}

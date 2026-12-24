@@ -1,19 +1,15 @@
 import { Buffer } from 'node:buffer';
 import { Prisma, RevisionAuthorType, type PrismaClient } from '@prisma/client';
-import { generateGeminiImage } from '../ai/gemini-image';
+import { generateOpenRouterImage } from '../ai/openrouter-image';
 import { recordAudit } from '../audit/audit-log';
 import { authorize, type Actor } from '../auth/authorize';
 import { auditActorFields } from '../auth/system-actor';
 import { getOrDefaultBrandKitSnapshot } from '../brand/brand-kit-service';
 import type { BrandKitSnapshot } from '../brand/schemas';
 import { collectBrandFacts, generateCampaignBriefWithLlm } from '../campaign/brief-generator';
+import { settleCampaignStatus } from '../campaign/campaign-service';
 import { CampaignBriefSchema, type CampaignBrief } from '../campaign/schemas';
-import {
-  assertWithinBudget,
-  computeImageCostUsd,
-  computeTextCostUsd,
-  recordUsage,
-} from '../cost/usage';
+import { assertWithinBudget, computeTextCostUsd, recordUsage } from '../cost/usage';
 import { getSettings, type Settings } from '../domain/settings';
 import { uploadMediaFile } from '../media/media-service';
 import type { MediaStorage } from '../media/storage';
@@ -33,6 +29,7 @@ import { buildImagePoolPrompt } from './image-pool';
 import { generateAssetSpecWithLlm, type GenerateAssetSpecInput } from './spec-generator';
 import {
   AiDisclosureSchema,
+  postFitsPhoto,
   templateIdForPost,
   type AnyAssetSpec,
   type CarouselSpec,
@@ -46,10 +43,8 @@ const MAX_POOL_IMAGES = 20;
 
 export interface ContentProviders {
   openRouterApiKey: string;
-  /** Without it, assets use the brand's own pictures or a text design. */
-  geminiApiKey?: string;
   textFetchFn?: GenerateAssetSpecInput['fetchFn'];
-  imageFetchFn?: Parameters<typeof generateGeminiImage>[0]['fetchFn'];
+  imageFetchFn?: typeof fetch;
 }
 
 /**
@@ -208,7 +203,7 @@ export async function generateAssetContent(
     facts: context.brief?.facts ?? collectBrandFacts(brandKit),
     doNotSay: context.brief?.doNotSay,
     imagePoolIds: images,
-    canGenerateImage: Boolean(providers.geminiApiKey) && supportsImage(asset.kind),
+    canGenerateImage: supportsImage(asset),
     referenceText: context.referenceText,
     revision:
       feedback?.reason && feedback.version === asset.currentVersion
@@ -231,7 +226,9 @@ export async function generateAssetContent(
 
   let spec = dropUnknownImages(generated.spec, new Set(images.map((image) => image.id)));
   let imageGenerated = false;
-  if (generated.imagePrompt && providers.geminiApiKey && supportsImage(asset.kind)) {
+  const hasPlace = supportsImage(asset) && hasPlaceForImage(asset.kind, spec);
+  if (asset.kind === 'POST' && !hasPlace) spec = { ...(spec as PostSpec), imageId: undefined };
+  if (generated.imagePrompt && hasPlace) {
     // A missing picture is visible and recoverable in review; losing the whole
     // asset over it would not be.
     try {
@@ -241,7 +238,7 @@ export async function generateAssetContent(
         brandKit,
         settings,
         spendScope,
-        providers: { ...providers, geminiApiKey: providers.geminiApiKey },
+        providers,
         scope: resource,
       });
       spec = withImage(spec, asset.kind, mediaFileId);
@@ -317,22 +314,33 @@ export async function markAssetFailed(
   const scoped = await assertAssetInScope(db, assetId, resolveScope(actor, scope));
   const asset = await db.mediaAsset.findUniqueOrThrow({ where: { id: assetId } });
   const to =
-    asset.status === 'GENERATING'
+    asset.status === 'QUEUED' || asset.status === 'GENERATING'
       ? 'GENERATION_FAILED'
       : asset.status === 'RENDERING'
         ? 'RENDER_FAILED'
         : null;
-  if (!to) return;
-  await transitionAsset(db, asset, to, actor, {
-    action: to === 'GENERATION_FAILED' ? 'asset.generate.failed' : 'asset.render.failed',
-    organizationId: scoped.organizationId,
-    renderError: message.slice(0, 500),
-  });
+  if (to) {
+    await transitionAsset(db, asset, to, actor, {
+      action: to === 'GENERATION_FAILED' ? 'asset.generate.failed' : 'asset.render.failed',
+      organizationId: scoped.organizationId,
+      renderError: message.slice(0, 500),
+    });
+  }
+  // This may have been the last piece its campaign was waiting for.
+  if (asset.campaignId) await settleCampaignStatus(db, actor, asset.campaignId, scope);
 }
 
-function supportsImage(kind: string): boolean {
+function supportsImage({ kind, templateId }: { kind: string; templateId: string }): boolean {
   // Only these templates have a picture slot.
-  return kind === 'POST' || kind === 'CAROUSEL' || kind === 'REEL';
+  if (kind === 'CAROUSEL') return templateId === 'carousel.bold-split.v1';
+  return kind === 'POST' || kind === 'REEL';
+}
+
+/** A picture nobody would see is not worth paying for, nor is one that hides text. */
+function hasPlaceForImage(kind: string, spec: AnyAssetSpec): boolean {
+  if (kind === 'POST') return postFitsPhoto(spec as PostSpec);
+  if (kind === 'CAROUSEL') return (spec as CarouselSpec).slides[0]?.layout === 'hook';
+  return true;
 }
 
 function describeBrief(brief: CampaignBrief): string {
@@ -427,12 +435,12 @@ async function generatePoolImage(
       campaignId: string | null;
       assetId: string;
     };
-    providers: ContentProviders & { geminiApiKey: string };
+    providers: ContentProviders;
     scope: TenantScope;
   },
 ): Promise<string> {
   const { settings, spendScope } = args;
-  const model = settings.imageGeneration.model;
+  const { model, quality } = settings.media_models.image;
   const prompt = `${buildImagePoolPrompt(args.prompt, args.brandKit)}. Composition for a ${args.aspectRatio} frame.`;
 
   await assertWithinBudget(db, {
@@ -440,26 +448,25 @@ async function generatePoolImage(
     campaignId: spendScope.campaignId,
     assetId: spendScope.assetId,
   });
-  const result = await generateGeminiImage({
-    apiKey: args.providers.geminiApiKey,
+  const { image, usage, costUsd } = await generateOpenRouterImage({
+    apiKey: args.providers.openRouterApiKey,
     model,
+    quality,
     prompt,
+    aspectRatio: args.aspectRatio,
     fetchFn: args.providers.imageFetchFn,
   });
-  const costUsd = computeImageCostUsd(settings.image_pricing, model, result.images.length);
   await recordUsage(db, {
     ...spendScope,
-    provider: 'gemini',
+    provider: 'openrouter',
     model,
     purpose: 'asset_image',
     unit: 'image',
-    quantity: result.images.length,
-    usage: result.usage,
+    quantity: 1,
+    usage,
     costUsd,
   });
 
-  const image = result.images[0];
-  if (!image) throw new Error('Gemini returned no image.');
   const { file } = await uploadMediaFile(
     db,
     storage,
@@ -470,7 +477,7 @@ async function generatePoolImage(
       source: 'GENERATED',
       tags: [IMAGE_POOL_TAG],
       description: args.prompt.slice(0, 500),
-      provenance: { provider: 'gemini', model, prompt, costUsd },
+      provenance: { provider: 'openrouter', model, prompt, costUsd },
       allowedMimes: ['image/png', 'image/jpeg', 'image/webp'],
     },
     args.scope,

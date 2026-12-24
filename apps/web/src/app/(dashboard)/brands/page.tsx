@@ -23,17 +23,17 @@ export default async function BrandsPage() {
     <>
       <PageHeader
         title="Brands"
-        description="Manage brand identities, language defaults, and connected publishing sites."
+        description="The brands you make content for, and the sites they publish to."
         actions={
           canCreate ? (
             <Link href="/brands/new" className={buttonClass({ variant: 'primary', size: 'sm' })}>
-              Onboard brand
+              Add a brand
             </Link>
           ) : undefined
         }
       />
       <div className="grid gap-4 lg:grid-cols-[1fr_360px]">
-        <Card title="Brands" description="Open a brand to edit its identity settings or inspect its sites.">
+        <Card title="Brands" description="Open a brand to change its settings or see its sites.">
           {brands.length === 0 ? (
             <EmptyState
               title="No brands yet"
@@ -84,7 +84,7 @@ export default async function BrandsPage() {
                             href={`/brands/${brand.id}/kit`}
                             className={buttonClass({ variant: 'secondary', size: 'sm' })}
                           >
-                            Brand Kit
+                            Brand kit
                           </Link>
                           <Link
                             href={`/brands/${brand.id}`}
@@ -104,14 +104,14 @@ export default async function BrandsPage() {
 
         {canCreate ? (
           <Card
-            title="Add a brand"
-            description="Create a brand to scope sites, assets, and upcoming Brand Kits."
+            title="Quick add"
+            description="Only the basics. Colors, fonts and logo come later, in the brand kit."
           >
             <ActionForm action={createBrandAction} submitLabel="Create brand">
               <Field label="Name" name="name">
                 <input id="name" name="name" required className={inputClass} />
               </Field>
-              <Field label="Primary website URL" name="primaryUrl">
+              <Field label="Website address" name="primaryUrl">
                 <input
                   id="primaryUrl"
                   name="primaryUrl"
@@ -121,10 +121,18 @@ export default async function BrandsPage() {
                   className={inputClass}
                 />
               </Field>
-              <Field label="Slug" name="slug" hint="Optional URL-safe slug; auto-generated if left blank.">
+              <Field
+                label="Short name"
+                name="slug"
+                hint="Optional. Small letters and dashes; made from the name if left blank."
+              >
                 <input id="slug" name="slug" placeholder="acme-studio" className={inputClass} />
               </Field>
-              <Field label="Languages" name="languages" hint="Comma-separated BCP-47 codes, e.g. en, ar">
+              <Field
+                label="Languages"
+                name="languages"
+                hint="Codes separated by commas, like en, ar"
+              >
                 <input id="languages" name="languages" defaultValue="en" className={inputClass} />
               </Field>
               <Field label="Timezone" name="timezone">

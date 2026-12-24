@@ -1,13 +1,16 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import {
+  MAX_UPLOAD_BYTES,
   can,
   getBrand,
   getOrDefaultBrandKitSnapshot,
+  listBrandMediaFiles,
   listBrandKitSuggestions,
   listBrandKitVersions,
   prisma,
   scopeFor,
+  type BrandKitSuggestionPayload,
 } from '@scribe/core';
 import type { TemplateBrandKit } from '@scribe/templates';
 import { requireActor } from '@/lib/session';
@@ -23,12 +26,42 @@ import {
 } from '@/components/ui';
 import { ActionForm } from '@/components/action-form';
 import { BrandCheckPreview } from '@/components/brand-check-preview';
+import { FileInput } from '@/components/file-input';
+import { InlineActionForm } from '@/components/inline-action-form';
 import {
   applyBrandKitSuggestionAction,
   dismissBrandKitSuggestionAction,
   extractBrandFromSiteAction,
+  removeBrandLogoAction,
   saveBrandKitAction,
+  setBrandLogoAction,
 } from '@/server/actions';
+
+/** What was found, in the order people check it. Empty parts are left out. */
+function suggestedFacts({
+  voice,
+  context,
+  handles,
+}: BrandKitSuggestionPayload): Array<[label: string, value: string]> {
+  const { linkInBioPolicy: _unused, ...profiles } = handles;
+  const facts: Array<[string, string | undefined]> = [
+    ['About the brand', context.summary],
+    ['Tone of voice', voice.tone],
+    ['Audience', voice.audience],
+    ['What it offers', context.offerings?.map((offering) => offering.name).join(', ')],
+    ['What sets it apart', context.differentiators?.join('; ')],
+    ['Proof points', context.proofPoints?.map((point) => point.claim).join('; ')],
+    ['Preferred terms', context.terminology?.preferred.join(', ')],
+    ['Claims to never make', context.restrictedClaims?.join('; ')],
+    [
+      'Social profiles',
+      Object.entries(profiles)
+        .map(([network, handle]) => `${network} ${handle}`)
+        .join(', '),
+    ],
+  ];
+  return facts.flatMap(([label, value]) => (value ? [[label, value]] : []));
+}
 
 export default async function BrandKitPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -36,11 +69,15 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
   const brand = await getBrand(prisma, actor, id);
   if (!brand) notFound();
 
-  const [snapshot, versions, suggestions] = await Promise.all([
+  const [snapshot, versions, suggestions, mediaFiles] = await Promise.all([
     getOrDefaultBrandKitSnapshot(prisma, actor, brand.id, scopeFor(actor, brand.id)),
     listBrandKitVersions(prisma, actor, brand.id, scopeFor(actor, brand.id)),
     listBrandKitSuggestions(prisma, actor, brand.id, scopeFor(actor, brand.id)),
+    listBrandMediaFiles(prisma, actor, brand.id, {}, scopeFor(actor, brand.id)),
   ]);
+  const libraryImages = mediaFiles.filter(
+    (file) => file.mimeType.startsWith('image/') && file.source !== 'RENDERED',
+  );
 
   const canEdit = can(actor.role, 'brandKit.update');
   const pendingSuggestions = suggestions.filter((s) => s.status === 'pending');
@@ -65,8 +102,8 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
   return (
     <div className="space-y-6">
       <PageHeader
-        title={`${brand.name} — Brand Kit`}
-        description={`Version v${snapshot.version} · Palette contrast verified · Context pack ready`}
+        title={`${brand.name}: brand kit`}
+        description={`Version ${snapshot.version}. The colors, fonts, logo and words used for everything made for this brand.`}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <StatusBadge status={brand.status} />
@@ -83,27 +120,24 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
         }
       />
 
-      <Card
-        title="Live Brand Check"
-        description="Deterministic @scribe/templates previews rendered directly from your Brand Kit tokens."
-      >
+      <Card title="Preview" description="How this brand looks on each kind of content.">
         <BrandCheckPreview brand={templateBrand} languages={brand.languages} />
       </Card>
 
       <div className="grid gap-4 lg:grid-cols-[1.2fr_0.8fr]">
         <Card
-          title="Edit Brand Kit"
-          description="Every save writes an immutable BrandKitVersion and audits the change."
+          title="Edit the brand kit"
+          description="Each save makes a new version. Content that is already made does not change."
         >
           {canEdit ? (
             <ActionForm
               action={saveBrandKitAction.bind(null, brand.id)}
-              submitLabel="Save Brand Kit"
+              submitLabel="Save brand kit"
             >
               <Field
-                label="Palette hex colors"
+                label="Colors"
                 name="paletteColors"
-                hint="1 to 6 comma-separated hex codes (first is primary). WCAG AA contrast is enforced automatically."
+                hint="1 to 6 color codes like #2563eb, separated by commas. The first is the main color. We adjust them where text would be hard to read."
               >
                 <input
                   id="paletteColors"
@@ -134,20 +168,24 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
               </div>
 
               <div className="grid gap-3 sm:grid-cols-3">
-                <Field label="Emoji policy" name="emojiPolicy">
+                {/* A saved form resets, and a select would go back to the value it first
+                    loaded with: the key makes it start again from the saved one. */}
+                <Field label="Emojis" name="emojiPolicy">
                   <select
+                    key={snapshot.voice.emojiPolicy}
                     id="emojiPolicy"
                     name="emojiPolicy"
                     defaultValue={snapshot.voice.emojiPolicy}
                     className={inputClass}
                   >
                     <option value="none">None</option>
-                    <option value="sparing">Sparing</option>
-                    <option value="expressive">Expressive</option>
+                    <option value="sparing">A few</option>
+                    <option value="expressive">Many</option>
                   </select>
                 </Field>
-                <Field label="Imagery style" name="imageryStyle">
+                <Field label="Picture style" name="imageryStyle">
                   <select
+                    key={snapshot.visualStyle.imageryStyle}
                     id="imageryStyle"
                     name="imageryStyle"
                     defaultValue={snapshot.visualStyle.imageryStyle}
@@ -160,7 +198,7 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
                     <option value="abstract">Abstract</option>
                   </select>
                 </Field>
-                <Field label="Corner radius (px)" name="cornerRadiusPx">
+                <Field label="Rounded corners (0 to 48)" name="cornerRadiusPx">
                   <input
                     id="cornerRadiusPx"
                     name="cornerRadiusPx"
@@ -201,7 +239,7 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
                     className={inputClass}
                   />
                 </Field>
-                <Field label="Default CTA" name="defaultCta">
+                <Field label="Usual call to action" name="defaultCta">
                   <input
                     id="defaultCta"
                     name="defaultCta"
@@ -212,9 +250,9 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
               </div>
 
               <Field
-                label="Brand context summary"
+                label="About the brand"
                 name="contextSummary"
-                hint="What this brand does, for whom, and why it matters (fed into every brief & spec)."
+                hint="What it does, for whom, and why it matters. The AI reads this before it writes anything."
               >
                 <textarea
                   id="contextSummary"
@@ -228,7 +266,7 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
               <Field
                 label="Proof points"
                 name="proofPoints"
-                hint="One per line: Claim | https://source-url (only approved facts may be cited)."
+                hint="One per line, like: 4,000 bikes repaired | https://example.com/about. The AI may only use facts from this list."
               >
                 <textarea
                   id="proofPoints"
@@ -242,7 +280,7 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
               </Field>
 
               <div className="grid gap-3 sm:grid-cols-2">
-                <Field label="Differentiators (one per line)" name="differentiators">
+                <Field label="What sets it apart (one per line)" name="differentiators">
                   <textarea
                     id="differentiators"
                     name="differentiators"
@@ -252,9 +290,9 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
                   />
                 </Field>
                 <Field
-                  label="Restricted claims (one per line)"
+                  label="Claims to never make (one per line)"
                   name="restrictedClaims"
-                  hint="Medical, financial, or legal phrases blocked by QA."
+                  hint="For example medical, financial or legal promises."
                 >
                   <textarea
                     id="restrictedClaims"
@@ -267,7 +305,7 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
               </div>
 
               <div className="grid gap-3 sm:grid-cols-2">
-                <Field label="Banned phrases (comma/line)" name="bannedPhrases">
+                <Field label="Banned phrases (separated by commas)" name="bannedPhrases">
                   <input
                     id="bannedPhrases"
                     name="bannedPhrases"
@@ -312,7 +350,7 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
                 </Field>
               </div>
 
-              <Field label="Image style suffix" name="promptSuffix">
+              <Field label="Added to every picture request" name="promptSuffix">
                 <input
                   id="promptSuffix"
                   name="promptSuffix"
@@ -362,7 +400,7 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
                     className={inputClass}
                   />
                 </Field>
-                <Field label="Link-in-bio policy" name="linkInBioPolicy">
+                <Field label="How to mention the link in bio" name="linkInBioPolicy">
                   <input
                     id="linkInBioPolicy"
                     name="linkInBioPolicy"
@@ -373,21 +411,91 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
               </div>
             </ActionForm>
           ) : (
-            <p className="text-sm text-muted">Only Editors and Admins can modify the Brand Kit.</p>
+            <p className="text-sm text-muted">Only Admins can change the brand kit.</p>
           )}
         </Card>
 
         <div className="space-y-4">
+          <Card title="Logo" description="Shown on the posts, stories and slides of this brand.">
+            {logoId ? (
+              <div className="mb-4 space-y-3">
+                {/* On both, because a logo that only works on one is easy to miss. */}
+                <div className="grid grid-cols-2 gap-2">
+                  {['bg-white', 'bg-black'].map((background, index) => (
+                    <div
+                      key={background}
+                      className={`flex h-24 items-center justify-center rounded-[4px] border border-border p-3 ${background}`}
+                    >
+                      <img
+                        src={`/api/media/${logoId}`}
+                        alt={index === 0 ? `${brand.name} logo` : ''}
+                        className="max-h-full max-w-full object-contain"
+                      />
+                    </div>
+                  ))}
+                </div>
+                {canEdit ? (
+                  <InlineActionForm
+                    action={removeBrandLogoAction.bind(null, brand.id)}
+                    submitLabel="Remove logo"
+                  />
+                ) : null}
+              </div>
+            ) : (
+              <p className="mb-4 text-sm text-muted">
+                No logo yet. Content shows the brand name only.
+              </p>
+            )}
+            {canEdit ? (
+              <ActionForm
+                action={setBrandLogoAction.bind(null, brand.id)}
+                submitLabel="Save logo"
+                submitVariant="secondary"
+              >
+                <Field
+                  label="Upload a logo"
+                  name="file"
+                  hint="PNG or SVG with a see-through background works best. Up to 20 MB, or 2 MB for an SVG."
+                >
+                  <FileInput
+                    name="file"
+                    accept="image/png,image/svg+xml,image/jpeg,image/webp,image/gif"
+                    maxBytes={MAX_UPLOAD_BYTES}
+                  />
+                </Field>
+                {libraryImages.length > 0 ? (
+                  <Field label="Or pick one from the library" name="mediaFileId">
+                    <select
+                      id="mediaFileId"
+                      name="mediaFileId"
+                      defaultValue=""
+                      className={inputClass}
+                    >
+                      <option value="">Choose a picture</option>
+                      {libraryImages.map((file) => (
+                        <option key={file.id} value={file.id}>
+                          {file.description ?? 'Picture without a name'}
+                          {file.width && file.height ? ` (${file.width} × ${file.height})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                ) : null}
+              </ActionForm>
+            ) : null}
+          </Card>
+
           <Card
-            title="Website Extraction"
-            description="SSRF-safe crawl creating a pending BrandKitSuggestion. Nothing applies until you confirm."
+            title="Fill in from the website"
+            description="We read the public pages and suggest colors, fonts and facts. Nothing changes until you agree."
           >
             {canEdit ? (
               <ActionForm
                 action={extractBrandFromSiteAction.bind(null, brand.id)}
-                submitLabel="Extract from site"
+                submitLabel="Read the website"
+                pendingLabel="Reading, this can take a minute…"
               >
-                <Field label="Public URL" name="url">
+                <Field label="Website address" name="url">
                   <input
                     id="url"
                     name="url"
@@ -398,15 +506,15 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
                 </Field>
               </ActionForm>
             ) : (
-              <p className="text-sm text-muted">Read-only access.</p>
+              <p className="text-sm text-muted">Only Admins can do this.</p>
             )}
 
             <div className="mt-4 space-y-3 border-t border-border pt-4">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">
-                Pending suggestions ({pendingSuggestions.length})
+                Suggestions to check ({pendingSuggestions.length})
               </h3>
               {pendingSuggestions.length === 0 ? (
-                <p className="text-xs text-muted">No pending extraction suggestions.</p>
+                <p className="text-xs text-muted">Nothing to check.</p>
               ) : (
                 pendingSuggestions.map((s) => (
                   <div key={s.id} className="space-y-2 rounded-md border border-border p-3 text-xs">
@@ -423,18 +531,30 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
                         </Badge>
                       ))}
                     </div>
-                    {s.payload.context.summary ? (
-                      <p className="text-muted">{s.payload.context.summary}</p>
+                    {s.payload.warnings.length > 0 ? (
+                      <ul className="space-y-1 text-warn">
+                        {s.payload.warnings.map((warning) => (
+                          <li key={warning}>{warning}</li>
+                        ))}
+                      </ul>
                     ) : null}
+                    <dl className="space-y-1.5">
+                      {suggestedFacts(s.payload).map(([label, value]) => (
+                        <div key={label}>
+                          <dt className="font-medium text-fg">{label}</dt>
+                          <dd className="text-muted">{value}</dd>
+                        </div>
+                      ))}
+                    </dl>
                     {canEdit ? (
                       <div className="flex flex-wrap gap-2 pt-1">
                         <ActionForm
                           action={applyBrandKitSuggestionAction.bind(null, brand.id, s.id)}
-                          submitLabel="Apply suggestion"
+                          submitLabel="Use these"
                         >
                           <label className="flex items-center gap-1.5 text-xs text-muted">
                             <input type="checkbox" name="useExtractedColors" />
-                            Replace palette with extracted hex colors
+                            Also replace the brand colors
                           </label>
                         </ActionForm>
                         <ActionForm
@@ -452,8 +572,8 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
           </Card>
 
           <Card
-            title="Palette & Contrast Report"
-            description="Pre-derived OKLCH color schemes tested against WCAG AA."
+            title="Colors"
+            description="Checked so that text stays easy to read on every background."
           >
             <div className="flex flex-wrap gap-2">
               {snapshot.palette.inputs.map((hex) => (
@@ -474,24 +594,25 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
                 {snapshot.palette.adjustments.map((adj, idx) => (
                   <li key={`${adj.role}-${idx}`}>
                     <strong>
-                      {adj.scheme}.{adj.role}:
+                      {adj.scheme}, {adj.role}:
                     </strong>{' '}
-                    {adj.originalHex} → {adj.adjustedHex} ({adj.reason})
+                    {adj.originalHex} became {adj.adjustedHex} to stay readable
                   </li>
                 ))}
               </ul>
             ) : (
-              <p className="mt-3 text-xs text-muted">
-                All color schemes pass AA without hue adjustments.
-              </p>
+              <p className="mt-3 text-xs text-muted">Your colors are used as they are.</p>
             )}
           </Card>
 
-          <Card title="Version History" description="Immutable snapshots used by asset renders.">
+          <Card
+            title="Versions"
+            description="Each piece of content keeps the version it was made with."
+          >
             {versions.length === 0 ? (
               <EmptyState
                 title="No saved versions yet"
-                description="Save the Brand Kit once to snapshot v1."
+                description="Save the brand kit once to create the first one."
               />
             ) : (
               <ul className="space-y-1.5 text-xs">
@@ -500,7 +621,7 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
                     key={v.id}
                     className="flex items-center justify-between border-b border-border/60 py-1.5 last:border-0"
                   >
-                    <span className="font-medium text-fg">v{v.version}</span>
+                    <span className="font-medium text-fg">Version {v.version}</span>
                     <span className="text-muted">{v.createdAt.toISOString().slice(0, 10)}</span>
                   </li>
                 ))}

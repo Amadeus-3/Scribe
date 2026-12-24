@@ -1,3 +1,4 @@
+import { unstable_rethrow } from 'next/navigation';
 import {
   ArticleApprovalBlockedError,
   AuthorizationError,
@@ -24,6 +25,9 @@ export type FormState = {
 
 /** Map a thrown error to form feedback; only operator-safe messages reach the UI. */
 export function toState(action: string, e: unknown): FormState {
+  // redirect() and notFound() work by throwing. Swallowing that here would show
+  // a signed-out person an error instead of taking them to the sign-in page.
+  unstable_rethrow(e);
   if (e instanceof AuthorizationError) {
     logger.warn({ action, errorType: 'AuthorizationError' }, 'server action denied');
     return { ok: false, error: 'You are not permitted to perform this action.' };

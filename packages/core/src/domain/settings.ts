@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { Prisma } from '@prisma/client';
 import type { Db } from '../db/types';
+import { DEFAULT_MEDIA_CATALOG, MediaCatalogSchema, RECOMMENDED_MODELS } from '../ai/media-models';
 
 /**
  * Non-secret operational config lives in the Setting table so it changes without
@@ -16,7 +17,8 @@ export const SettingsSchema = z.object({
   monthly_budget_usd: z.number().nonnegative().default(50),
   per_article_cost_ceiling_usd: z.number().nonnegative().default(2),
   per_campaign_cost_ceiling_usd: z.number().nonnegative().default(5),
-  per_asset_cost_ceiling_usd: z.number().nonnegative().default(1),
+  // Room for a reel with a moving picture (up to about $1) and two rewrites.
+  per_asset_cost_ceiling_usd: z.number().nonnegative().default(3),
   campaign_image_pool_size: z.number().int().min(1).max(16).default(6),
 
   // Multi-media campaign autopilot & rendering (Plan §14.4)
@@ -30,15 +32,6 @@ export const SettingsSchema = z.object({
       REEL: z.number().int().nonnegative().max(5).default(1),
     })
     .default({ POST: 3, CAROUSEL: 1, STORY: 1, SLIDES: 0, REEL: 1 }),
-  tts_provider: z.enum(['mock', 'elevenlabs', 'openai']).default('mock'),
-  tts_default_voice: z.string().min(1).default('default'),
-  /** Estimated USD per 1,000 characters of voice-over; adjust to your plan. */
-  tts_pricing: z
-    .object({
-      elevenlabs: z.number().nonnegative().default(0.3),
-      openai: z.number().nonnegative().default(0.02),
-    })
-    .default({ elevenlabs: 0.3, openai: 0.02 }),
   render_max_concurrency: z.number().int().positive().max(8).default(1),
   reel_max_seconds: z.number().int().min(15).max(90).default(60),
   media_retention_days_unapproved: z.number().int().positive().max(365).default(30),
@@ -99,7 +92,7 @@ export const SettingsSchema = z.object({
     })
     .default({
       brief: '~anthropic/claude-sonnet-latest',
-      draft: '~anthropic/claude-sonnet-latest',
+      draft: RECOMMENDED_MODELS.text[0].id,
       qa: '~anthropic/claude-sonnet-latest',
     }),
 
@@ -109,15 +102,30 @@ export const SettingsSchema = z.object({
     })
     .default({ provider: 'openrouter' }),
 
-  imageGeneration: z
+  // Pictures, voice, music and video, all through OpenRouter.
+  media_models: z
     .object({
-      provider: z.literal('gemini'),
-      model: z.string().min(1),
+      image: z.object({ model: z.string().min(1), quality: z.enum(['low', 'high']) }),
+      voice: z.object({
+        enabled: z.boolean(),
+        model: z.string().min(1),
+        /** 'default' is the model's first voice. */
+        voice: z.string().min(1),
+      }),
+      music: z.object({ enabled: z.boolean(), model: z.string().min(1) }),
+      video: z.object({
+        /** Pictures brought to life per reel. 0 keeps them still. */
+        clipsPerReel: z.number().int().min(0).max(3),
+        model: z.string().min(1),
+      }),
     })
     .default({
-      provider: 'gemini',
-      model: 'gemini-3.1-flash-image',
+      image: { model: RECOMMENDED_MODELS.image[0].id, quality: 'high' },
+      voice: { enabled: true, model: RECOMMENDED_MODELS.voice[0].id, voice: 'default' },
+      music: { enabled: true, model: RECOMMENDED_MODELS.music[0].id },
+      video: { clipsPerReel: 1, model: RECOMMENDED_MODELS.video[0].id },
     }),
+  media_catalog: MediaCatalogSchema.default(DEFAULT_MEDIA_CATALOG),
 
   openrouter: z
     .object({
@@ -159,13 +167,17 @@ export const SettingsSchema = z.object({
       }),
     )
     .default({
-      '~anthropic/claude-sonnet-latest': { inputPerMTok: 3, outputPerMTok: 15 },
+      '~anthropic/claude-opus-latest': {
+        inputPerMTok: 4,
+        outputPerMTok: 20,
+        cacheReadPerMTok: 0.2,
+      },
+      '~anthropic/claude-sonnet-latest': {
+        inputPerMTok: 2,
+        outputPerMTok: 10,
+        cacheReadPerMTok: 0.1,
+      },
     }),
-
-  // Flat per-image price in USD (image providers bill per image, not per token).
-  image_pricing: z.record(z.string(), z.object({ perImageUsd: z.number().nonnegative() })).default({
-    'gemini-3.1-flash-image': { perImageUsd: 0.039 },
-  }),
 });
 
 export type Settings = z.infer<typeof SettingsSchema>;

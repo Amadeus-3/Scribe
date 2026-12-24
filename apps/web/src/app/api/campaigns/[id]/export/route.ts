@@ -4,24 +4,22 @@ import {
   CrossTenantAccessError,
   authorize,
   buildCampaignExportBundle,
+  contentDisposition,
   createMediaStorageFromEnv,
   getCampaign,
   prisma,
+  scopeFor,
 } from '@scribe/core';
 import { getActor } from '@/lib/session';
-import { getActiveBrandContext } from '@/lib/brand-context';
 
-export async function GET(
-  _request: NextRequest,
-  context: { params: Promise<{ id: string }> },
-) {
+export async function GET(_request: NextRequest, context: { params: Promise<{ id: string }> }) {
   const actor = await getActor();
   if (!actor) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
   const { id } = await context.params;
-  const { scope } = await getActiveBrandContext(actor);
+  const scope = scopeFor(actor);
 
   try {
     authorize(actor, 'asset.export', scope);
@@ -43,7 +41,7 @@ export async function GET(
       status: 200,
       headers: {
         'Content-Type': 'application/zip',
-        'Content-Disposition': `attachment; filename="${bundle.filename}"`,
+        'Content-Disposition': contentDisposition(bundle.filename),
         'X-Scribe-Clean-Assets': String(bundle.cleanAssetCount),
         'X-Content-Type-Options': 'nosniff',
         'Cache-Control': 'no-store',

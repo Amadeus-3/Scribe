@@ -1,4 +1,4 @@
-import type { PrismaClient } from '@prisma/client';
+import type { AssetStatus, PrismaClient } from '@prisma/client';
 import { authorize, type Actor } from '../auth/authorize';
 import { auditActorFields } from '../auth/system-actor';
 import { recordAudit } from '../audit/audit-log';
@@ -23,12 +23,28 @@ export interface AssetExportBundleResult {
 }
 
 function slugifyName(raw: string): string {
-  return (
-    raw
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/(^-|-$)/g, '') || 'asset'
+  const slug = raw
+    .normalize('NFC')
+    .toLowerCase()
+    // Letters of every alphabet are kept (with their marks), or an Arabic title
+    // would leave nothing to tell files apart.
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, '-');
+  // Short enough for file systems that count bytes, at up to four per letter.
+  const short = [...slug].slice(0, 50).join('');
+  return short.replace(/^-+|-+$/g, '') || 'asset';
+}
+
+/**
+ * The header that names a download. Headers only carry ASCII, so the real name is
+ * encoded, next to a plain one for clients that cannot read it.
+ */
+export function contentDisposition(filename: string): string {
+  const plain = filename.replace(/[^\x20-\x7e]|["\\%]/g, '_');
+  const encoded = encodeURIComponent(filename).replace(
+    /['()*]/g,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
   );
+  return `attachment; filename="${plain}"; filename*=UTF-8''${encoded}`;
 }
 
 function collectAltTexts(kind: string, spec: AnyAssetSpec): string[] {
@@ -140,7 +156,12 @@ export async function buildAssetExportBundle(
       role: 'pptx',
       index: 0,
       mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-      bytes: buildSlideDeckPptx({ title: asset.title, spec: asset.spec as SlidesSpec, brandKit }),
+      bytes: buildSlideDeckPptx({
+        title: asset.title,
+        spec: asset.spec as SlidesSpec,
+        brandKit,
+        language: asset.language,
+      }),
     });
   }
 
@@ -266,7 +287,8 @@ export interface PostingPlanRow {
 export function buildPostingPlanCsv(rows: readonly PostingPlanRow[]): string {
   const sorted = [...rows].sort((a, b) => (a.date ?? '9999').localeCompare(b.date ?? '9999'));
   return [
-    'date,channels,asset_id,title,kind,status,is_clean,bundle_file',
+    // The mark at the start tells Excel this is UTF-8.
+    '\uFEFFdate,channels,asset_id,title,kind,status,is_clean,bundle_file',
     ...sorted.map((row) =>
       [
         row.date ?? '',
@@ -282,6 +304,15 @@ export function buildPostingPlanCsv(rows: readonly PostingPlanRow[]): string {
   ].join('\n');
 }
 
+/** Nothing of these will be posted: turned down, put away, or never finished. */
+const NOT_EXPORTED: ReadonlySet<AssetStatus> = new Set([
+  'PLANNED',
+  'GENERATION_FAILED',
+  'RENDER_FAILED',
+  'REJECTED',
+  'ARCHIVED',
+]);
+
 export async function buildCampaignExportBundle(
   db: PrismaClient,
   storage: MediaStorage,
@@ -295,16 +326,13 @@ export async function buildCampaignExportBundle(
   const archiveEntries: ZipEntryInput[] = [];
   let cleanAssetCount = 0;
 
-  for (let i = 0; i < assetIds.length; i += 1) {
-    const assetId = assetIds[i];
-    if (!assetId) continue;
+  for (const assetId of assetIds) {
+    const detail = await getAsset(db, actor, assetId, s);
+    if (detail && NOT_EXPORTED.has(detail.status)) continue;
     const bundle = await buildAssetExportBundle(db, storage, actor, assetId, { scope: s });
     if (bundle.isClean) cleanAssetCount += 1;
-    archiveEntries.push({
-      path: `assets/${String(i + 1).padStart(2, '0')}-${bundle.filename}`,
-      content: bundle.bytes,
-    });
-    const detail = await getAsset(db, actor, assetId, s);
+    const bundleFile = `${String(archiveEntries.length + 1).padStart(2, '0')}-${bundle.filename}`;
+    archiveEntries.push({ path: `assets/${bundleFile}`, content: bundle.bytes });
     if (detail) {
       planRows.push({
         date: detail.scheduledOn,
@@ -314,7 +342,7 @@ export async function buildCampaignExportBundle(
         kind: detail.kind,
         status: detail.status,
         isClean: bundle.isClean,
-        bundleFile: bundle.filename,
+        bundleFile,
       });
     }
   }

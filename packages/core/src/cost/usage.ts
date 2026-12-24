@@ -20,6 +20,8 @@ export interface LlmUsage {
   outputTokens: number;
   /** Cached/prompt-cache-read input tokens, priced separately when known. */
   cachedTokens: number;
+  /** What the provider says it charged. Preferred over our own price list. */
+  costUsd?: number;
 }
 
 export const EMPTY_USAGE: LlmUsage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
@@ -31,6 +33,7 @@ export type UsagePurpose =
   | 'classify_taxonomy'
   | 'suggest_inline_images'
   | 'style_guide'
+  | 'brand_extract'
   | 'hero_image'
   | 'inline_image'
   | 'discovery_relevance'
@@ -39,16 +42,26 @@ export type UsagePurpose =
   | 'asset_spec'
   | 'asset_image'
   | 'tts_voiceover'
+  | 'reel_music'
+  | 'reel_clip'
   | 'render_asset';
 
-export type CostProvider = 'openrouter' | 'gemini' | 'elevenlabs' | 'openai_tts' | 'renderer';
-export type UsageUnit = 'tokens' | 'image' | 'audio_seconds' | 'video_seconds' | 'render_seconds';
+export type CostProvider = 'openrouter' | 'renderer';
+export type UsageUnit =
+  | 'tokens'
+  | 'image'
+  | 'track'
+  | 'audio_seconds'
+  | 'video_seconds'
+  | 'render_seconds';
 
 /** Raw OpenRouter `usage` object (all fields optional/defensive). */
 interface OpenRouterUsageRaw {
   prompt_tokens?: number | null;
   completion_tokens?: number | null;
   prompt_tokens_details?: { cached_tokens?: number | null } | null;
+  /** USD actually charged for the call. */
+  cost?: number | null;
 }
 
 /** Map OpenRouter usage → LlmUsage, splitting fresh vs cached input tokens. */
@@ -60,30 +73,15 @@ export function mapOpenRouterUsage(usage: OpenRouterUsageRaw | null | undefined)
     inputTokens: Math.max(0, prompt - cached),
     outputTokens: Math.max(0, usage.completion_tokens ?? 0),
     cachedTokens: cached,
-  };
-}
-
-/** Raw Gemini `usageMetadata` object. */
-interface GeminiUsageRaw {
-  promptTokenCount?: number | null;
-  candidatesTokenCount?: number | null;
-}
-
-/** Map Gemini usageMetadata → LlmUsage (Gemini has no cache-read token tier here). */
-export function mapGeminiUsage(meta: GeminiUsageRaw | null | undefined): LlmUsage {
-  if (!meta) return { ...EMPTY_USAGE };
-  return {
-    inputTokens: Math.max(0, meta.promptTokenCount ?? 0),
-    outputTokens: Math.max(0, meta.candidatesTokenCount ?? 0),
-    cachedTokens: 0,
+    ...(typeof usage.cost === 'number' && usage.cost >= 0 ? { costUsd: usage.cost } : {}),
   };
 }
 
 const roundUsd = (n: number): number => Math.round(n * 1e6) / 1e6;
 
 /**
- * Text cost in USD from token usage and the per-model pricing catalog (USD per
- * million tokens). Cached input is priced at cacheReadPerMTok when known, else
+ * Text cost in USD: what the provider charged when it says so, else token usage
+ * times the per-model pricing catalog (USD per million tokens). Cached input is priced at cacheReadPerMTok when known, else
  * at the normal input rate. An unknown model degrades to $0 with a warning so a
  * missing price never blocks generation.
  */
@@ -92,6 +90,7 @@ export function computeTextCostUsd(
   model: string,
   usage: LlmUsage,
 ): number {
+  if (usage.costUsd !== undefined) return roundUsd(usage.costUsd);
   const entry = pricing[model];
   if (!entry) {
     logger.warn({ model }, 'no pricing entry for model — recording usage at $0 cost');
@@ -106,20 +105,6 @@ export function computeTextCostUsd(
   return roundUsd(cost);
 }
 
-/** Flat per-image cost in USD from the image pricing catalog. */
-export function computeImageCostUsd(
-  imagePricing: Settings['image_pricing'],
-  model: string,
-  imageCount: number,
-): number {
-  const entry = imagePricing[model];
-  if (!entry) {
-    logger.warn({ model }, 'no image pricing entry for model — recording usage at $0 cost');
-    return 0;
-  }
-  return roundUsd(entry.perImageUsd * Math.max(0, imageCount));
-}
-
 /** Start of the current calendar month in UTC. */
 export function monthStartUtc(now: Date): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0));
@@ -132,7 +117,7 @@ export class BudgetExceededError extends Error {
   readonly scope: BudgetScope;
   readonly limitUsd: number;
   readonly spentUsd: number;
-  constructor(scope: BudgetScope, limitUsd: number, spentUsd: number) {
+  constructor(scope: BudgetScope, limitUsd: number, spentUsd: number, plannedUsd = 0) {
     const label =
       scope === 'monthly'
         ? 'Monthly AI budget'
@@ -142,7 +127,9 @@ export class BudgetExceededError extends Error {
             ? 'Per-campaign AI budget'
             : 'Per-asset AI budget';
     super(
-      `${label} reached: $${spentUsd.toFixed(2)} of $${limitUsd.toFixed(2)} spent. Raise the budget setting to continue.`,
+      spentUsd >= limitUsd
+        ? `${label} reached: $${spentUsd.toFixed(2)} of $${limitUsd.toFixed(2)} spent. Raise the budget setting to continue.`
+        : `${label} too low: the next step costs about $${plannedUsd.toFixed(2)} and $${spentUsd.toFixed(2)} of $${limitUsd.toFixed(2)} is spent. Raise the budget setting to continue.`,
     );
     this.name = 'BudgetExceededError';
     this.scope = scope;
@@ -197,6 +184,9 @@ async function assetSpendUsd(db: Db, assetId: string): Promise<number> {
   return Number(agg._sum.costUsd ?? 0);
 }
 
+const reached = (spentUsd: number, plannedUsd: number, limitUsd: number): boolean =>
+  spentUsd >= limitUsd || spentUsd + plannedUsd > limitUsd;
+
 /**
  * Budget guard — call BEFORE each AI/TTS request. Throws BudgetExceededError when
  * monthly, per-article, per-campaign, or per-asset spend has reached its ceiling.
@@ -210,9 +200,15 @@ export async function assertWithinBudget(
     assetId?: string | null;
     /** Whose budget this is. Required: the monthly limit and spend are per organisation. */
     organizationId: string;
+    /**
+     * What the next call is expected to cost. Pass it for calls dear enough to
+     * overshoot a ceiling on their own, such as video.
+     */
+    plannedUsd?: number;
     now?: Date;
   },
 ): Promise<void> {
+  const planned = args.plannedUsd ?? 0;
   const settings = await getSettings(db, args.organizationId);
   const now = args.now ?? new Date();
 
@@ -221,32 +217,32 @@ export async function assertWithinBudget(
     // The limit is the organisation's, so the spend is too: summing one brand
     // here would let an org exceed its budget brand by brand.
     const spent = await monthToDateSpendUsd(db, now, { organizationId: args.organizationId });
-    if (spent >= monthlyLimit) {
-      throw new BudgetExceededError('monthly', monthlyLimit, spent);
+    if (reached(spent, planned, monthlyLimit)) {
+      throw new BudgetExceededError('monthly', monthlyLimit, spent, planned);
     }
   }
 
   const articleLimit = settings.per_article_cost_ceiling_usd;
   if (args.articleId && articleLimit > 0) {
     const spent = await articleSpendUsd(db, args.articleId);
-    if (spent >= articleLimit) {
-      throw new BudgetExceededError('article', articleLimit, spent);
+    if (reached(spent, planned, articleLimit)) {
+      throw new BudgetExceededError('article', articleLimit, spent, planned);
     }
   }
 
   const campaignLimit = settings.per_campaign_cost_ceiling_usd;
   if (args.campaignId && campaignLimit > 0) {
     const spent = await campaignSpendUsd(db, args.campaignId);
-    if (spent >= campaignLimit) {
-      throw new BudgetExceededError('campaign', campaignLimit, spent);
+    if (reached(spent, planned, campaignLimit)) {
+      throw new BudgetExceededError('campaign', campaignLimit, spent, planned);
     }
   }
 
   const assetLimit = settings.per_asset_cost_ceiling_usd;
   if (args.assetId && assetLimit > 0) {
     const spent = await assetSpendUsd(db, args.assetId);
-    if (spent >= assetLimit) {
-      throw new BudgetExceededError('asset', assetLimit, spent);
+    if (reached(spent, planned, assetLimit)) {
+      throw new BudgetExceededError('asset', assetLimit, spent, planned);
     }
   }
 }
@@ -258,6 +254,8 @@ export async function assertWithinBudget(
 export async function recordUsage(
   db: Db,
   args: {
+    /** Choose the row's id to find it again later. Generated when left out. */
+    id?: string;
     organizationId: string;
     brandId?: string | null;
     articleId?: string | null;
@@ -274,6 +272,7 @@ export async function recordUsage(
 ): Promise<void> {
   await db.usageRecord.create({
     data: {
+      ...(args.id !== undefined ? { id: args.id } : {}),
       organizationId: args.organizationId,
       ...(args.brandId !== undefined ? { brandId: args.brandId } : {}),
       articleId: args.articleId ?? null,

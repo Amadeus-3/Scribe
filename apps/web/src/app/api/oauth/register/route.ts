@@ -1,5 +1,6 @@
 import { McpAuthError, prisma, registerOAuthClient } from '@scribe/core';
-import { mcpCorsHeaders } from '@/lib/oauth-metadata';
+import { appRegistrationRules, authLimiter } from '@/lib/auth-limits';
+import { mcpCorsHeaders, tooManyOAuthRequests } from '@/lib/oauth-metadata';
 
 export const dynamic = 'force-dynamic';
 
@@ -8,6 +9,9 @@ export async function OPTIONS(): Promise<Response> {
 }
 
 export async function POST(request: Request): Promise<Response> {
+  const waitMs = authLimiter.take(appRegistrationRules(request.headers));
+  if (waitMs > 0) return tooManyOAuthRequests(waitMs);
+
   let body: unknown;
   try {
     body = await request.json();

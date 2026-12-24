@@ -17,7 +17,7 @@ autonomously.
 - `apps/renderer` — Inngest function that draws final images (Chromium) and reels (ffmpeg) from `packages/templates` and stores them. Loads assets from the DB by id + version; events never carry files.
 - `packages/templates` — React layouts for social assets, shared by the dashboard preview and the renderer so both look the same.
 - `packages/core` — Prisma client + schema, Zod schemas, domain types, state machine, LLM + CMS clients, pure pipeline logic. **No framework/UI imports.**
-- Postgres + Prisma · Inngest · OpenRouter text generation · Gemini image generation · Auth.js (email + password and optional Google, JWT sessions) · Zod · pino · Sentry · Vitest + Playwright.
+- Postgres + Prisma · Inngest · OpenRouter for all AI (text, images, voice, music, video) · Auth.js (email + password and optional Google, JWT sessions) · Zod · pino · Sentry · Vitest + Playwright.
 
 ## Layout
 
@@ -86,8 +86,8 @@ admin/root credentials).
   CMS (idempotency key `publish:{articleId}:{currentVersion}`).
 - All LLM calls go through the provider wrapper in `packages/core`: structured
   outputs + Zod validation, provider-specific retries, a `UsageRecord` per call,
-  and the budget guard checked before every call. Text generation routes through
-  OpenRouter; image generation routes through Gemini.
+  and the budget guard checked before every call. Everything (text, images,
+  voice, music, video) routes through OpenRouter; models are picked in Settings.
 
 ## Conventions (Spec §15)
 

@@ -6,10 +6,16 @@ import { HumanActorRequiredError, assertHumanPublishActor } from '../auth/human-
 import { IllegalArticleTransitionError } from '../domain/article-transitions';
 import { ArticleApprovedDataSchema, type ArticleApprovedData } from '../pipeline/events';
 import { encryptSecret } from '../crypto/encryption';
+import { UserFacingError } from '../domain/user-facing-error';
 import {
   approveArticle,
+  generateArticleImage,
+  generateArticleInlineImage,
   publishArticleToCms,
   rejectArticle,
+  updateArticleDraft,
+  uploadArticleImage,
+  uploadArticleInlineImage,
   ArticlePublishError,
 } from './article-service';
 
@@ -31,7 +37,8 @@ afterAll(async () => {
 
 /** A Strapi response good enough for publishToStrapi to succeed. */
 function okFetch() {
-  return vi.fn(async (url: string) => {
+  return vi.fn(async (url: string, init?: { method?: string }) => {
+    if (init?.method === undefined || init.method === 'GET') return Response.json({ data: [] });
     if (String(url).includes('/api/upload')) {
       return {
         ok: true,
@@ -126,6 +133,9 @@ describe('Spec §10.1.1 — no autonomous publishing', () => {
     expect(audit.actorId).toBeNull();
     expect(audit.actorType).toBe('system');
     expect(audit.metadata).toMatchObject({ reason: 'reserved_actor_id', claimedActorId: 'system' });
+    // The Audit page only lists rows filed under the reader's organisation.
+    expect(audit.organizationId).toBe(admin.organizationId);
+    expect(audit.brandId).not.toBeNull();
   });
 
   it('refuses an id that has no User row', async () => {
@@ -188,7 +198,7 @@ describe('Spec §10.1.1 — no autonomous publishing', () => {
 
     for (const approval of [
       undefined,
-      { origin: 'approval_event' as const, reviewId: review.id },
+      { origin: 'approval_event' as const, reviewId: review.id, version: 1 },
     ]) {
       await expect(
         publishArticleToCms(db, { id: outsider.user.id, role: 'ADMIN' }, articleId, {
@@ -370,6 +380,194 @@ describe('approveArticle emitter contract', () => {
   });
 });
 
+describe('only the version a human signed can be published', () => {
+  const PNG =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const picture = { mimeType: 'image/png', dataBase64: PNG };
+  const edits = { title: 'A Title', contentMarkdown: '# Never approved' };
+  const strapiDown = () => vi.fn(async () => new Response('down', { status: 503 }));
+  const read = () => db.article.findUniqueOrThrow({ where: { id: articleId } });
+
+  /** The event the worker gets, for whatever version was approved. */
+  async function approval(): Promise<{
+    origin: 'approval_event';
+    reviewId: string;
+    version: number;
+  }> {
+    const { article } = await approveArticle(db, admin, articleId);
+    const review = await db.review.findFirstOrThrow({
+      where: { articleId, decision: 'APPROVED' },
+      orderBy: { createdAt: 'desc' },
+    });
+    return { origin: 'approval_event', reviewId: review.id, version: article.currentVersion };
+  }
+
+  it('sends an edit made after a failed publish back to review, and never retries it', async () => {
+    const signed = await approval();
+    await expect(
+      publishArticleToCms(db, { id: admin.id }, articleId, {
+        approval: signed,
+        fetchFn: strapiDown(),
+      }),
+    ).rejects.toMatchObject({ name: 'ArticlePublishError', permanent: false });
+
+    const edited = await updateArticleDraft(db, editor, articleId, edits);
+    expect(edited).toMatchObject({ status: 'PENDING_REVIEW', currentVersion: 2 });
+
+    const retry = okFetch();
+    await expect(
+      publishArticleToCms(db, { id: admin.id }, articleId, { approval: signed, fetchFn: retry }),
+    ).rejects.toMatchObject({ name: 'ArticlePublishError', permanent: true });
+    expect(retry).not.toHaveBeenCalled();
+  });
+
+  it('refuses a version nobody signed, from the event and from Try again', async () => {
+    const signed = await approval();
+    // However the content got past the approval, the signature does not cover it.
+    await db.article.update({
+      where: { id: articleId },
+      data: { status: 'PUBLISH_FAILED', currentVersion: 2, contentMarkdown: '# Never approved' },
+    });
+
+    const fetchFn = okFetch();
+    for (const approvalProof of [signed, { ...signed, version: 2 }, undefined]) {
+      await expect(
+        publishArticleToCms(db, { id: admin.id }, articleId, { approval: approvalProof, fetchFn }),
+      ).rejects.toMatchObject({
+        name: 'ArticlePublishError',
+        message: expect.stringMatching(/changed after it was approved/),
+        permanent: true,
+      });
+    }
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(await db.publishRecord.count({ where: { articleId } })).toBe(0);
+    const blocked = await db.auditLog.findMany({ where: { action: 'article.publishBlocked' } });
+    expect(blocked).toHaveLength(3);
+    expect(blocked[0]?.metadata).toMatchObject({ reason: 'version_not_approved', version: 2 });
+  });
+
+  it('refuses an old event once a newer version has been approved', async () => {
+    const first = await approval();
+    await updateArticleDraft(db, editor, articleId, edits);
+    const second = await approval();
+
+    const fetchFn = okFetch();
+    await expect(
+      publishArticleToCms(db, { id: admin.id }, articleId, { approval: first, fetchFn }),
+    ).rejects.toMatchObject({ permanent: true });
+    expect(fetchFn).not.toHaveBeenCalled();
+
+    await expect(
+      publishArticleToCms(db, { id: admin.id }, articleId, { approval: second, fetchFn }),
+    ).resolves.toMatchObject({ status: 'PUBLISHED' });
+  });
+
+  describe('images', () => {
+    const generated = () =>
+      vi.fn(async () => Response.json({ data: [{ b64_json: PNG }], usage: { cost: 0.03 } }));
+    let imageId: string;
+
+    beforeEach(async () => {
+      await db.article.update({ where: { id: articleId }, data: { imagePrompt: 'A desk' } });
+      const image = await db.articleImage.create({
+        data: { articleId, position: 0, prompt: 'A chart', alt: 'Chart' },
+      });
+      imageId = image.id;
+    });
+
+    const changes: Array<[string, () => Promise<unknown>]> = [
+      ['uploading the hero', () => uploadArticleImage(db, editor, articleId, picture)],
+      [
+        'generating the hero',
+        () => generateArticleImage(db, editor, articleId, { apiKey: 'k', fetchFn: generated() }),
+      ],
+      ['uploading an in-body image', () => uploadArticleInlineImage(db, editor, imageId, picture)],
+      [
+        'generating an in-body image',
+        () =>
+          generateArticleInlineImage(db, editor, imageId, { apiKey: 'k', fetchFn: generated() }),
+      ],
+    ];
+
+    it.each(changes)('%s reopens a signed article and is audited', async (_name, change) => {
+      for (const status of ['APPROVED', 'PUBLISHED', 'PUBLISH_FAILED'] as const) {
+        const before = await db.article.update({ where: { id: articleId }, data: { status } });
+        await change();
+        await expect(read()).resolves.toMatchObject({
+          status: 'PENDING_REVIEW',
+          currentVersion: before.currentVersion + 1,
+        });
+      }
+      const reopened = await db.auditLog.findMany({
+        where: { action: 'article.reopenedForReview', entityId: articleId },
+      });
+      expect(reopened).toHaveLength(3);
+      expect(reopened[0]).toMatchObject({ actorId: editor.id });
+      // A picture is not a text revision, so the revision list stays readable.
+      expect(await db.articleRevision.count({ where: { articleId } })).toBe(0);
+    });
+
+    it.each(changes)('%s stops a reviewer who has the old one on screen', async (_name, change) => {
+      const onScreen = await read();
+      await change();
+      await expect(
+        approveArticle(db, admin, articleId, { expectedVersion: onScreen.currentVersion }),
+      ).rejects.toMatchObject({ name: 'ArticleApprovalBlockedError' });
+      await expect(read()).resolves.toMatchObject({ status: 'PENDING_REVIEW' });
+    });
+
+    it.each(changes)('%s waits while the article is being sent', async (_name, change) => {
+      const before = await db.article.update({
+        where: { id: articleId },
+        data: { status: 'PUBLISHING' },
+      });
+      await expect(change()).rejects.toBeInstanceOf(UserFacingError);
+      await expect(read()).resolves.toMatchObject({
+        status: 'PUBLISHING',
+        currentVersion: before.currentVersion,
+        imageDataBase64: null,
+      });
+      // Refused before the AI provider was asked, so nothing was spent.
+      expect(await db.usageRecord.count()).toBe(0);
+    });
+
+    it('keeps the bill when publishing starts while an image is being made', async () => {
+      const fetchFn = vi.fn(async () => {
+        await db.article.update({ where: { id: articleId }, data: { status: 'PUBLISHING' } });
+        return generated()();
+      });
+      await expect(
+        generateArticleImage(db, editor, articleId, { apiKey: 'k', fetchFn }),
+      ).rejects.toBeInstanceOf(UserFacingError);
+      expect(await db.usageRecord.count({ where: { purpose: 'hero_image' } })).toBe(1);
+    });
+
+    it('puts a new image on a published article once it is approved again', async () => {
+      await publishArticleToCms(db, { id: admin.id }, articleId, {
+        approval: await approval(),
+        fetchFn: okFetch(),
+      });
+      await uploadArticleImage(db, editor, articleId, picture);
+
+      const fetchFn = okFetch();
+      await publishArticleToCms(db, { id: admin.id }, articleId, {
+        approval: await approval(),
+        fetchFn,
+      });
+      const methods = fetchFn.mock.calls.map(([, init]) => init?.method);
+      expect(methods).toContain('PUT');
+    });
+  });
+
+  it('refuses text edits while the article is being sent', async () => {
+    await db.article.update({ where: { id: articleId }, data: { status: 'PUBLISHING' } });
+    await expect(updateArticleDraft(db, editor, articleId, edits)).rejects.toBeInstanceOf(
+      UserFacingError,
+    );
+    await expect(read()).resolves.toMatchObject({ contentMarkdown: '# Body', currentVersion: 1 });
+  });
+});
+
 describe('publish idempotency', () => {
   it('uses a deterministic key scoped to the article version', async () => {
     await approveArticle(db, admin, articleId);
@@ -417,6 +615,58 @@ describe('publish idempotency', () => {
     });
     expect(published.status).toBe('PUBLISHED');
     await expect(db.publishRecord.count({ where: { articleId } })).resolves.toBe(1);
+  });
+
+  it('records a category lookup that fails as a failed publish, with the reason', async () => {
+    await db.article.update({ where: { id: articleId }, data: { categorySlug: 'guides' } });
+    await approveArticle(db, admin, articleId);
+    const fetchFn = vi.fn(async () =>
+      Response.json({ error: { message: 'Forbidden' } }, { status: 403 }),
+    );
+
+    await expect(
+      publishArticleToCms(db, { id: admin.id }, articleId, { fetchFn }),
+    ).rejects.toMatchObject({ name: 'ArticlePublishError', permanent: true });
+
+    await expect(db.article.findUniqueOrThrow({ where: { id: articleId } })).resolves.toMatchObject(
+      { status: 'PUBLISH_FAILED' },
+    );
+    const record = await db.publishRecord.findFirstOrThrow({ where: { articleId } });
+    expect(record).toMatchObject({
+      status: 'failed',
+      error: expect.stringMatching(/categories.*403/),
+    });
+  });
+
+  it('finds the post an earlier attempt created when the answer got lost', async () => {
+    await approveArticle(db, admin, articleId);
+    let created: string | null = null;
+    const methods: string[] = [];
+    const fetchFn = vi.fn(async (_url: string, init?: { method?: string }) => {
+      if (init?.method === undefined) {
+        return Response.json({
+          data: created
+            ? [{ documentId: 'doc_lost', title: 'A Title', slug: 'a-title', createdAt: created }]
+            : [],
+        });
+      }
+      methods.push(init.method);
+      if (init.method === 'POST') {
+        created = new Date().toISOString();
+        throw new TypeError('fetch failed');
+      }
+      return Response.json({ data: { documentId: 'doc_lost', slug: 'a-title' } });
+    });
+
+    await expect(
+      publishArticleToCms(db, { id: admin.id }, articleId, { fetchFn }),
+    ).rejects.toMatchObject({ permanent: false });
+    await publishArticleToCms(db, { id: admin.id }, articleId, { fetchFn });
+
+    expect(methods).toEqual(['POST', 'PUT']);
+    await expect(
+      db.publishRecord.findFirstOrThrow({ where: { articleId } }),
+    ).resolves.toMatchObject({ status: 'success', cmsPostId: 'doc_lost' });
   });
 
   it('leaves a paused site at APPROVED rather than PUBLISH_FAILED', async () => {

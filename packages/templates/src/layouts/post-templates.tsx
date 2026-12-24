@@ -1,3 +1,4 @@
+import { artworkLabels } from '../labels';
 import { defineTemplate } from '../registry';
 import { fitTextSlot } from '../text-fit';
 import { TemplateCanvas, resolveFontStack } from './shared';
@@ -130,6 +131,43 @@ export const PostStatTemplate = defineTemplate({
   },
 });
 
+/** A cross or a tick with its word. The mark carries the meaning when there is no word. */
+function VerdictLabel({
+  verdict,
+  word,
+  color,
+}: {
+  verdict: 'myth' | 'fact';
+  word?: string;
+  color: string;
+}) {
+  return (
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 16,
+        fontSize: 34,
+        fontWeight: 800,
+        color,
+      }}
+    >
+      <svg
+        width="44"
+        height="44"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke={color}
+        strokeWidth="3.5"
+        strokeLinecap="round"
+      >
+        <path d={verdict === 'myth' ? 'M5 5l14 14M19 5L5 19' : 'M4 12.5l5.5 5.5L20 7'} />
+      </svg>
+      {word ? <span>{word}</span> : null}
+    </div>
+  );
+}
+
 export const PostTipTemplate = defineTemplate({
   id: 'post.tip.v1',
   name: 'Actionable Tip Card',
@@ -145,6 +183,10 @@ export const PostTipTemplate = defineTemplate({
     const body = data.body ?? '';
     const hFit = fitTextSlot(headline, POST_SLOTS.headline);
     const bFit = fitTextSlot(body, POST_SLOTS.body);
+    const labels = artworkLabels(language);
+    // The headline of these is false: unlabelled, it would read as our advice.
+    const mythVsFact = data.layout === 'myth_vs_fact';
+    const pill = data.kicker ?? (mythVsFact ? undefined : labels.tip);
     return (
       <TemplateCanvas brand={brand} scheme={scheme} aspectRatio={aspectRatio} language={language}>
         <div
@@ -156,21 +198,26 @@ export const PostTipTemplate = defineTemplate({
             gap: 32,
           }}
         >
-          <div>
-            <span
-              style={{
-                display: 'inline-block',
-                padding: '10px 22px',
-                borderRadius: 999,
-                backgroundColor: tokens.accent,
-                color: tokens.onAccent,
-                fontSize: 24,
-                fontWeight: 700,
-              }}
-            >
-              {data.kicker ?? 'TIP'}
-            </span>
-          </div>
+          {pill ? (
+            <div>
+              <span
+                style={{
+                  display: 'inline-block',
+                  padding: '10px 22px',
+                  borderRadius: 999,
+                  backgroundColor: tokens.accent,
+                  color: tokens.onAccent,
+                  fontSize: 24,
+                  fontWeight: 700,
+                }}
+              >
+                {pill}
+              </span>
+            </div>
+          ) : null}
+          {mythVsFact ? (
+            <VerdictLabel verdict="myth" word={labels.myth} color={tokens.text} />
+          ) : null}
           <h1
             style={{
               margin: 0,
@@ -192,9 +239,15 @@ export const PostTipTemplate = defineTemplate({
               fontSize: bFit.fittedFontPx,
               lineHeight: 1.45,
               color: tokens.text,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 20,
             }}
           >
-            {body}
+            {mythVsFact ? (
+              <VerdictLabel verdict="fact" word={labels.fact} color={tokens.text} />
+            ) : null}
+            <div>{body}</div>
           </div>
         </div>
       </TemplateCanvas>
@@ -284,10 +337,12 @@ export const PostPhotoHeadlineTemplate = defineTemplate({
     const hFit = fitTextSlot(headline, POST_SLOTS.headline);
     return (
       <TemplateCanvas brand={brand} scheme={scheme} aspectRatio={aspectRatio} language={language}>
-        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 32 }}>
+        <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 32 }}>
+          {/* The words take the room they need, the picture gets the rest. */}
           <div
             style={{
-              flex: '1 1 55%',
+              flex: '1 1 0',
+              minHeight: 0,
               borderRadius: brand.cornerRadiusPx,
               overflow: 'hidden',
               backgroundColor: tokens.surface,

@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { randomUUID } from 'node:crypto';
 import type {
   Article,
   ArticleImage,
@@ -21,9 +22,11 @@ import { type ArticleApprovedData } from '../pipeline/events';
 import { recordAudit } from '../audit/audit-log';
 import { logger } from '../observability/logger';
 import { decryptSecret } from '../crypto/encryption';
-import { getSettings } from '../domain/settings';
+import type { Db } from '../db/types';
+import { getSettings, type Settings } from '../domain/settings';
 import { renderBasicMarkdownToHtml } from '../domain/markdown';
-import { parseKeywordSeedList } from '../domain/keyword';
+import { KeywordTermSchema, parseKeywordSeedList } from '../domain/keyword';
+import { UserFacingError } from '../domain/user-facing-error';
 import {
   buildArticleUrl,
   findDisallowedInternalLinks,
@@ -44,17 +47,22 @@ import {
   SEO_DRAFTING_RULES,
   type DraftArticle,
 } from '../ai/article-drafter';
-import { generateGeminiImage } from '../ai/gemini-image';
+import { NO_API_KEY_MESSAGE } from '../ai/openrouter-chat';
+import { generateOpenRouterImage } from '../ai/openrouter-image';
 import {
   assertWithinBudget,
-  computeImageCostUsd,
   computeTextCostUsd,
   recordUsage,
   type LlmUsage,
+  type UsagePurpose,
 } from '../cost/usage';
 import { publishToStrapi, StrapiPublishError } from '../cms/strapi-publisher';
-import { fetchStrapiCollection, resolveDocumentIdsBySlug } from '../cms/strapi-taxonomy';
-import { findUnresolvedVerifyMarkers, scoreArticleSeo } from '../seo/seo-score';
+import {
+  fetchStrapiCollection,
+  resolveDocumentIdsBySlug,
+  StrapiTaxonomyError,
+} from '../cms/strapi-taxonomy';
+import { findUnresolvedVerifyMarkers, includesDisclaimer, scoreArticleSeo } from '../seo/seo-score';
 import { ArticleLintGateError, lintArticle, type ArticleLintReport } from '../seo/article-lint';
 import { parseSeoReport, type SeoReport } from '../seo/seo-report';
 import type { MediaStorage } from '../media/storage';
@@ -69,7 +77,13 @@ import {
   type ScopeNarrowing,
   type TenantScope,
 } from '../tenancy/scope';
-import { claimNextKeyword, reclaimStaleKeywords } from './pipeline-service';
+import {
+  claimKeyword,
+  claimNextKeyword,
+  reclaimStaleKeywords,
+  type ClaimedKeyword,
+} from './pipeline-service';
+import { hasOpenRouterApiKey } from './provider-credential-service';
 
 export interface ArticleDTO {
   id: string;
@@ -132,18 +146,11 @@ export interface PublishRecordDTO {
 
 export interface GenerateArticleDraftInput {
   siteId: string;
-  /**
-   * Free-text keyword from the dashboard form. Parsed as a seed list (the first
-   * entry wins). Ignored when `keywordId` is set.
-   */
+  /** One keyword as text, commas included. Ignored when `keywordId` is set. */
   keyword: string;
   /**
-   * Automated path: draft this exact Keyword row, using its term verbatim.
-   *
-   * The free-text path splits on commas (parseKeywordSeedList), so a discovered
-   * term containing a comma would draft only the fragment before it and then
-   * upsert a DIFFERENT Keyword row — orphaning the claimed one in IN_PROGRESS
-   * forever. Addressing the row by id avoids both.
+   * Draft this exact Keyword row, using its term verbatim. The worker always
+   * passes it: the row it claimed must be the row that ends up DONE.
    */
   keywordId?: string;
   instructions?: string;
@@ -176,9 +183,13 @@ export interface RegenerateArticleInput {
 }
 
 export class ArticlePublishError extends Error {
-  constructor(message: string) {
+  /** True when trying again cannot help until somebody changes something. */
+  readonly permanent: boolean;
+
+  constructor(message: string, options: { permanent?: boolean } = {}) {
     super(message);
     this.name = 'ArticlePublishError';
+    this.permanent = options.permanent ?? false;
   }
 }
 
@@ -228,18 +239,18 @@ function decodeValidatedImage(input: { mimeType: string; dataBase64: string }): 
   bytes: number;
 } {
   if (!isArticleImageMimeType(input.mimeType)) {
-    throw new Error('Upload a JPEG, PNG, WebP, AVIF, or GIF image.');
+    throw new UserFacingError('Upload a JPEG, PNG, WebP, AVIF, or GIF image.');
   }
   const dataBase64 = input.dataBase64.trim();
   if (!dataBase64) {
-    throw new Error('Choose an image file to upload.');
+    throw new UserFacingError('Choose an image file to upload.');
   }
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(dataBase64) || dataBase64.length % 4 !== 0) {
-    throw new Error('Uploaded image data is not valid base64.');
+    throw new UserFacingError('Uploaded image data is not valid base64.');
   }
   const bytes = Buffer.byteLength(dataBase64, 'base64');
   if (bytes > MAX_ARTICLE_IMAGE_BYTES) {
-    throw new Error('Upload an image smaller than 5 MB.');
+    throw new UserFacingError('Upload an image smaller than 5 MB.');
   }
   return { mimeType: input.mimeType, dataBase64, bytes };
 }
@@ -304,7 +315,9 @@ function parseStoredCmsCredentials(
   ciphertext: string | null,
 ): CmsCredentials {
   if (!ciphertext) {
-    throw new ArticlePublishError('Add CMS credentials to the site before publishing.');
+    throw new ArticlePublishError('Add CMS credentials to the site before publishing.', {
+      permanent: true,
+    });
   }
   const raw = JSON.parse(decryptSecret(ciphertext)) as unknown;
   const base = raw && typeof raw === 'object' ? raw : {};
@@ -467,6 +480,16 @@ async function listInternalLinkTargets(
   return targets;
 }
 
+const ARTICLE_EXISTS_MESSAGE = 'An article already exists for this keyword.';
+const STYLE_GUIDE_MISSING_MESSAGE = 'Add a style guide to this site before writing articles.';
+
+/** Append the site's disclaimer when the model left it out or reworded it. */
+function withDisclaimer(contentMarkdown: string, disclaimer: string | null): string {
+  const text = disclaimer?.trim();
+  if (!text || includesDisclaimer(contentMarkdown, text)) return contentMarkdown;
+  return `${contentMarkdown.trimEnd()}\n\n${text}\n`;
+}
+
 async function createDraftRecords(
   db: PrismaClient,
   actor: Actor,
@@ -476,7 +499,7 @@ async function createDraftRecords(
   draft: DraftArticle,
   seoReport: SeoReport,
   taxonomySelection: { categorySlug: string | null; tagSlugs: string[] },
-  usageEntry: { usage: LlmUsage; costUsd: number },
+  paid: { usageId: string; costUsd: number } | null,
 ): Promise<Article> {
   return db.$transaction(async (tx) => {
     // Automated path: consume the exact row that was claimed, so the claim is
@@ -491,7 +514,7 @@ async function createDraftRecords(
 
     const existingArticle = await tx.article.findUnique({ where: { keywordId: keyword.id } });
     if (existingArticle) {
-      throw new Error('An article already exists for this keyword.');
+      throw new UserFacingError(ARTICLE_EXISTS_MESSAGE);
     }
 
     const contentHtml = renderBasicMarkdownToHtml(draft.contentMarkdown);
@@ -511,6 +534,7 @@ async function createDraftRecords(
         categorySlug: taxonomySelection.categorySlug,
         tagSlugs: taxonomySelection.tagSlugs,
         llmModel: model,
+        costUsd: paid?.costUsd ?? 0,
         currentVersion: 1,
         // Provenance for reporting and the review digest. Pacing deliberately
         // ignores this and counts every article, human or not.
@@ -536,16 +560,10 @@ async function createDraftRecords(
       include: { keyword: true },
     });
 
-    await recordUsage(tx, {
-      organizationId: tenant.organizationId,
-      brandId: tenant.brandId,
-      articleId: created.id,
-      provider: 'openrouter',
-      model,
-      purpose: 'draft',
-      usage: usageEntry.usage,
-      costUsd: usageEntry.costUsd,
-    });
+    // Recorded before the article existed, so tie the two together now.
+    if (paid) {
+      await tx.usageRecord.update({ where: { id: paid.usageId }, data: { articleId: created.id } });
+    }
 
     const transitioned = await transitionArticle(
       tx,
@@ -645,6 +663,31 @@ export async function listArticleImages(
   return images.map(toArticleImageDTO);
 }
 
+/** Records one paid text call for an article, whether or not its answer is usable. */
+function articleUsageRecorder(
+  db: PrismaClient,
+  tenant: { organizationId: string; brandId: string },
+  articleId: string,
+  settings: Settings,
+  purpose: UsagePurpose,
+) {
+  return async (usage: LlmUsage): Promise<void> => {
+    const model = settings.models.draft;
+    await db.$transaction((tx) =>
+      recordUsage(tx, {
+        organizationId: tenant.organizationId,
+        brandId: tenant.brandId,
+        articleId,
+        provider: 'openrouter',
+        model,
+        purpose,
+        usage,
+        costUsd: computeTextCostUsd(settings.pricing, model, usage),
+      }),
+    );
+  };
+}
+
 /**
  * Propose in-body images for an EXISTING article via the LLM (no content
  * rewrite), creating one ArticleImage row per suggestion for the reviewer to
@@ -678,34 +721,23 @@ export async function suggestArticleInlineImages(
     throw new Error('Article not found.');
   }
   if (article._count.images > 0) {
-    throw new Error('This article already has in-body images.');
+    throw new UserFacingError('This article already has in-body images.');
   }
   if (!article.contentMarkdown?.trim()) {
-    throw new Error('Add article content before suggesting images.');
+    throw new UserFacingError('Add article content before suggesting images.');
   }
 
   await assertWithinBudget(db, { organizationId: scoped.organizationId, articleId: id });
-  const { images: suggestions, usage } = await suggestInlineImagesWithOpenRouter({
+  const suggestions = await suggestInlineImagesWithOpenRouter({
     apiKey: options.apiKey,
     model: settings.models.draft,
     title: article.title ?? '',
     contentMarkdown: article.contentMarkdown,
     keyword: article.keyword.term,
     imagePromptInstructions: article.site.styleGuide?.imagePromptInstructions,
+    onUsage: articleUsageRecorder(db, scoped, id, settings, 'suggest_inline_images'),
     fetchFn: options.fetchFn,
   });
-  await db.$transaction((tx) =>
-    recordUsage(tx, {
-      organizationId: scoped.organizationId,
-      brandId: scoped.brandId,
-      articleId: id,
-      provider: 'openrouter',
-      model: settings.models.draft,
-      purpose: 'suggest_inline_images',
-      usage,
-      costUsd: computeTextCostUsd(settings.pricing, settings.models.draft, usage),
-    }),
-  );
 
   if (suggestions.length === 0) {
     return [];
@@ -804,6 +836,85 @@ export async function listSiteTaxonomy(
   };
 }
 
+/** A field that takes one keyword: a comma is part of it, not a separator. */
+function parseSingleKeyword(text: string): string {
+  const parsed = KeywordTermSchema.safeParse(text);
+  if (parsed.success) return parsed.data;
+  throw new UserFacingError(
+    text.trim() ? 'Keep the keyword under 200 characters.' : 'Type a keyword first.',
+  );
+}
+
+/**
+ * Check that an article can be written now, then claim its keyword for the
+ * worker. Writing takes minutes, so everything that would stop it is checked
+ * here, while the person is still looking. The caller sends the work, and
+ * releases the claim if that fails.
+ */
+export async function claimArticleRequest(
+  db: PrismaClient,
+  actor: Actor,
+  input: { siteId: string; keywordId?: string; keyword?: string },
+): Promise<ClaimedKeyword> {
+  const s = scopeFor(actor);
+  authorize(actor, 'article.create', s);
+  const site = await assertSiteInScope(db, input.siteId, s);
+  const styleGuide = await db.styleGuide.findUnique({
+    where: { siteId: input.siteId },
+    select: { id: true },
+  });
+  if (!styleGuide) throw new UserFacingError(STYLE_GUIDE_MISSING_MESSAGE);
+  await assertAiReady(db, site.organizationId);
+
+  const term = input.keywordId ? null : parseSingleKeyword(input.keyword ?? '');
+  return db.$transaction(async (tx) => {
+    const select = { id: true, article: { select: { id: true } } } as const;
+    const existing = await tx.keyword.findFirst({
+      where: {
+        siteId: input.siteId,
+        // Another casing is the same article to a reader, and would be paid twice.
+        ...(term ? { term: { equals: term, mode: 'insensitive' } } : { id: input.keywordId }),
+      },
+      select,
+    });
+    if (!existing && !term) throw new UserFacingError('This keyword was removed.');
+    if (existing?.article) throw new UserFacingError(ARTICLE_EXISTS_MESSAGE);
+    const { id } =
+      existing ??
+      (await tx.keyword.upsert({
+        where: { siteId_term: { siteId: input.siteId, term: term ?? '' } },
+        create: { siteId: input.siteId, term: term ?? '' },
+        update: {},
+        select,
+      }));
+
+    const claimed = await claimKeyword(tx, id, site.organizationId);
+    if (!claimed) throw new UserFacingError('This article is already being written.');
+    await recordAudit(tx, {
+      ...auditActorFields(actor),
+      action: 'article.requested',
+      entityType: 'Keyword',
+      entityId: id,
+      organizationId: site.organizationId,
+      brandId: site.brandId,
+      metadata: { term: claimed.term },
+    });
+    return claimed;
+  });
+}
+
+/** Refuse to start AI work that is certain to fail: no key, or no budget left. */
+export async function assertAiReady(
+  db: PrismaClient,
+  organizationId: string,
+  articleId?: string,
+): Promise<void> {
+  if (!(await hasOpenRouterApiKey(db, organizationId))) {
+    throw new UserFacingError(NO_API_KEY_MESSAGE);
+  }
+  await assertWithinBudget(db, { organizationId, articleId });
+}
+
 export async function generateArticleDraft(
   db: PrismaClient,
   actor: Actor,
@@ -812,6 +923,8 @@ export async function generateArticleDraft(
     apiKey?: string;
     fetchFn?: Parameters<typeof draftArticleWithOpenRouter>[0]['fetchFn'];
     scope?: ScopeNarrowing;
+    /** How long to wait for the answer. The default fits inside a page request. */
+    timeoutMs?: number;
   },
 ): Promise<ArticleDTO> {
   const s = resolveScope(actor, options.scope);
@@ -831,9 +944,16 @@ export async function generateArticleDraft(
     }
   }
 
-  const keyword = claimedKeyword?.term ?? parseKeywordSeedList(input.keyword)[0];
-  if (!keyword) {
-    throw new Error('Keyword is required.');
+  const keyword = claimedKeyword?.term ?? parseSingleKeyword(input.keyword);
+  // Checked again when saving, but by then the article has been paid for.
+  const existing = await db.article.findFirst({
+    where: claimedKeyword
+      ? { keywordId: claimedKeyword.id }
+      : { keyword: { siteId: input.siteId, term: keyword } },
+    select: { id: true },
+  });
+  if (existing) {
+    throw new UserFacingError(ARTICLE_EXISTS_MESSAGE);
   }
 
   const [site, styleGuide, settings] = await Promise.all([
@@ -846,7 +966,7 @@ export async function generateArticleDraft(
     throw new Error('Site not found.');
   }
   if (!styleGuide) {
-    throw new Error('Create or suggest a style guide before generating articles.');
+    throw new UserFacingError(STYLE_GUIDE_MISSING_MESSAGE);
   }
 
   // Offer the site's existing CMS taxonomy so the model can self-assign a
@@ -866,7 +986,10 @@ export async function generateArticleDraft(
   await assertWithinBudget(db, { organizationId: scopedSite.organizationId });
 
   const model = settings.models.draft;
-  const { draft, usage } = await draftArticleWithOpenRouter({
+  // The article does not exist yet, so the payment is tied to it afterwards.
+  const usageId = randomUUID();
+  let paid: { usageId: string; costUsd: number } | null = null;
+  const draft = await draftArticleWithOpenRouter({
     apiKey: options.apiKey,
     model,
     siteName: site.name,
@@ -876,16 +999,33 @@ export async function generateArticleDraft(
     styleGuide,
     taxonomy: taxonomy ?? undefined,
     internalLinks,
+    onUsage: async (usage) => {
+      const costUsd = computeTextCostUsd(settings.pricing, model, usage);
+      await recordUsage(db, {
+        id: usageId,
+        organizationId: scopedSite.organizationId,
+        brandId: scopedSite.brandId,
+        provider: 'openrouter',
+        model,
+        purpose: 'draft',
+        usage,
+        costUsd,
+      });
+      paid = { usageId, costUsd };
+    },
+    timeoutMs: options.timeoutMs,
     fetchFn: options.fetchFn,
   });
-  const draftCostUsd = computeTextCostUsd(settings.pricing, model, usage);
 
   // Hard guarantee: drop any internal link the model invented (only allowlisted
   // published posts survive) so the article never references a page that 404s.
-  draft.contentMarkdown = stripDisallowedInternalLinks(draft.contentMarkdown, {
-    siteBaseUrl: site.baseUrl,
-    allowedUrls: internalLinks.map((link) => link.url),
-  });
+  draft.contentMarkdown = withDisclaimer(
+    stripDisallowedInternalLinks(draft.contentMarkdown, {
+      siteBaseUrl: site.baseUrl,
+      allowedUrls: internalLinks.map((link) => link.url),
+    }),
+    styleGuide.requiredDisclaimer,
+  );
 
   // Keep only choices that match an existing slug (no hallucinated/auto-created taxonomy).
   const allowedCategories = new Set(taxonomy?.categories.map((entry) => entry.slug) ?? []);
@@ -924,7 +1064,7 @@ export async function generateArticleDraft(
     draft,
     seoReport,
     taxonomySelection,
-    { usage, costUsd: draftCostUsd },
+    paid,
   );
   return toArticleDTO(article);
 }
@@ -954,51 +1094,44 @@ export async function autoAssignArticleTaxonomy(
     throw new Error('Article not found.');
   }
   if (!article.contentMarkdown?.trim() && !article.title?.trim()) {
-    throw new Error('Add article content before classifying it.');
+    throw new UserFacingError('Add article content before classifying it.');
   }
 
   const taxonomy = await listSiteTaxonomy(db, actor, article.siteId, { fetchFn: options.fetchFn });
   if (!taxonomy || (taxonomy.categories.length === 0 && taxonomy.tags.length === 0)) {
-    throw new Error(
-      "No CMS categories or tags found to classify against. Configure the site's Strapi taxonomy first.",
+    throw new UserFacingError(
+      'No categories or tags found in Strapi. Add some there first, then try again.',
     );
   }
 
   await assertWithinBudget(db, { organizationId: scoped.organizationId, articleId: id });
-  const { classification, usage } = await classifyArticleTaxonomyWithOpenRouter({
+  const classification = await classifyArticleTaxonomyWithOpenRouter({
     apiKey: options.apiKey,
     model: settings.models.draft,
     title: article.title ?? '',
     contentMarkdown: article.contentMarkdown ?? '',
     keyword: article.keyword.term,
     taxonomy,
+    onUsage: articleUsageRecorder(db, scoped, id, settings, 'classify_taxonomy'),
     fetchFn: options.fetchFn,
   });
-  const classifyCostUsd = computeTextCostUsd(settings.pricing, settings.models.draft, usage);
 
   const allowedCategories = new Set(taxonomy.categories.map((entry) => entry.slug));
   const allowedTags = new Set(taxonomy.tags.map((entry) => entry.slug));
-  const categorySlug =
-    classification.categorySlug && allowedCategories.has(classification.categorySlug)
-      ? classification.categorySlug
-      : null;
+  const category = classification.categorySlug;
   const tagSlugs = classification.tagSlugs.filter((slug) => allowedTags.has(slug));
+  // Finding nothing that fits is no reason to clear what is already chosen.
+  const choice = {
+    ...(category && allowedCategories.has(category) && category !== article.categorySlug
+      ? { categorySlug: category }
+      : {}),
+    ...(tagSlugs.length > 0 && tagSlugs.join() !== article.tagSlugs.join() ? { tagSlugs } : {}),
+  };
+  if (Object.keys(choice).length === 0) return toArticleDTO(article);
 
   const updated = await db.$transaction(async (tx) => {
-    const saved = await tx.article.update({
-      where: { id },
-      data: { categorySlug, tagSlugs },
-    });
-    await recordUsage(tx, {
-      organizationId: scoped.organizationId,
-      brandId: scoped.brandId,
-      articleId: id,
-      provider: 'openrouter',
-      model: settings.models.draft,
-      purpose: 'classify_taxonomy',
-      usage,
-      costUsd: classifyCostUsd,
-    });
+    await startNewVersion(tx, id);
+    const saved = await tx.article.update({ where: { id }, data: choice });
     await recordAudit(tx, {
       ...auditActorFields(actor),
       action: 'article.taxonomyAssigned',
@@ -1006,9 +1139,10 @@ export async function autoAssignArticleTaxonomy(
       entityId: id,
       organizationId: scoped.organizationId,
       brandId: scoped.brandId,
-      metadata: { categorySlug, tagSlugs },
+      metadata: { categorySlug: saved.categorySlug, tagSlugs: saved.tagSlugs },
     });
-    return saved;
+    const reason = 'category or tags changed after approval';
+    return (await reopenReview(tx, saved, actor, reason, scoped)) ?? saved;
   });
 
   return toArticleDTO(updated);
@@ -1027,10 +1161,7 @@ export async function updateArticleKeyword(
 ): Promise<ArticleDTO> {
   const s = scopeFor(actor);
   authorize(actor, 'article.edit', s);
-  const [term] = parseKeywordSeedList(newKeyword);
-  if (!term) {
-    throw new Error('Keyword is required.');
-  }
+  const term = parseSingleKeyword(newKeyword);
   const scoped = await assertArticleInScope(db, id, s);
 
   const article = await db.article.findUnique({
@@ -1052,7 +1183,9 @@ export async function updateArticleKeyword(
     where: { siteId_term: { siteId: article.siteId, term } },
   });
   if (clash && clash.id !== article.keywordId) {
-    throw new Error('Another keyword with that term already exists for this site.');
+    throw new UserFacingError(
+      'This keyword already exists on this site. Use a different one, or remove the other keyword first.',
+    );
   }
 
   const internalLinkCandidates = (await listInternalLinkTargets(db, article.site, id)).length;
@@ -1092,6 +1225,64 @@ export async function updateArticleKeyword(
   return toArticleDTO(updated);
 }
 
+/**
+ * Count a change to what the site would receive as a new version.
+ *
+ * A signature covers one version, so this is what stops an approval, or a
+ * publish retry, from carrying content its reviewer never saw. Call it first in
+ * the transaction: the write locks the article, so the status it returns stays
+ * true until the change commits.
+ */
+async function startNewVersion(
+  tx: Prisma.TransactionClient,
+  id: string,
+): Promise<Pick<Article, 'id' | 'status' | 'currentVersion'>> {
+  const article = await tx.article.update({
+    where: { id },
+    data: { currentVersion: { increment: 1 } },
+    select: { id: true, status: true, currentVersion: true },
+  });
+  assertNotBeingSent(article.status);
+  return article;
+}
+
+/** What is on its way to the site must stay what it is until it arrives. */
+function assertNotBeingSent(status: Article['status']): void {
+  if (status === 'PUBLISHING') {
+    throw new UserFacingError(
+      'This article is being sent to the site right now. Try again in a minute.',
+    );
+  }
+}
+
+/**
+ * Send changed content back through the review gate before it can be
+ * (re)published; null when it is not past the gate. Routed through
+ * transitionArticle so the move is audited: approval implies publishing, so a
+ * silent revert is the whole difference between "published" and "not published".
+ *
+ * A failed publish counts as past the gate, because it can be retried without
+ * another approval.
+ */
+async function reopenReview(
+  tx: Prisma.TransactionClient,
+  article: Pick<Article, 'id' | 'status' | 'currentVersion'>,
+  actor: Actor,
+  reason: string,
+  tenant: { organizationId: string; brandId: string },
+): Promise<Article | null> {
+  if (!['APPROVED', 'PUBLISHED', 'PUBLISH_FAILED'].includes(article.status)) return null;
+  return transitionArticle(tx, article, 'PENDING_REVIEW', actor, {
+    action: 'article.reopenedForReview',
+    reason,
+    organizationId: tenant.organizationId,
+    brandId: tenant.brandId,
+    metadata: { version: article.currentVersion },
+  });
+}
+
+const IMAGE_CHANGED = 'image changed after approval';
+
 export async function updateArticleDraft(
   db: PrismaClient,
   actor: Actor,
@@ -1102,16 +1293,17 @@ export async function updateArticleDraft(
   const s = resolveScope(actor, scope);
   authorize(actor, 'article.edit', s);
   if (!input.title.trim()) {
-    throw new Error('Title is required.');
+    throw new UserFacingError('Title is required.');
   }
   if (!input.contentMarkdown.trim()) {
-    throw new Error('Article content is required.');
+    throw new UserFacingError('Article content is required.');
   }
 
   const contentMarkdown = normalizeNewlines(input.contentMarkdown);
 
   return db.$transaction(async (tx) => {
     const scoped = await assertArticleInScope(tx, id, s);
+    const { currentVersion: version } = await startNewVersion(tx, id);
     const current = await tx.article.findUniqueOrThrow({
       where: { id },
       include: {
@@ -1120,7 +1312,6 @@ export async function updateArticleDraft(
         _count: { select: { images: true } },
       },
     });
-    const version = current.currentVersion + 1;
     const nextSlug = input.slug ? normalizeSlug(input.slug) : current.slug;
     const nextMeta = normalizeNewlines(input.metaDescription ?? '').trim() || null;
     const nextImagePrompt = normalizeNewlines(input.imagePrompt ?? '').trim() || null;
@@ -1153,7 +1344,6 @@ export async function updateArticleDraft(
           ? { categorySlug: input.categorySlug.trim() || null }
           : {}),
         ...(input.tagSlugs !== undefined ? { tagSlugs: input.tagSlugs } : {}),
-        currentVersion: version,
         revisions: {
           create: {
             version,
@@ -1176,23 +1366,146 @@ export async function updateArticleDraft(
       metadata: { version },
     });
 
-    // Editing approved/published content sends it back through the review gate
-    // before it can be (re)published. Routed through transitionArticle so the
-    // status move is audited: previously it was a silent side effect of a save,
-    // and now that approval implies publishing, that silent revert is the whole
-    // difference between "published" and "not published".
-    if (current.status === 'APPROVED' || current.status === 'PUBLISHED') {
-      const reopened = await transitionArticle(tx, current, 'PENDING_REVIEW', actor, {
-        action: 'article.reopenedForReview',
-        reason: 'edited after approval',
-        organizationId: scoped.organizationId,
-        brandId: scoped.brandId,
-        metadata: { version },
-      });
-      return toArticleDTO(reopened);
-    }
+    const reopened = await reopenReview(tx, article, actor, 'edited after approval', scoped);
+    return toArticleDTO(reopened ?? article);
+  });
+}
 
-    return toArticleDTO(article);
+function assertCanRegenerate(
+  article: Pick<Article, 'status' | 'contentMarkdown'>,
+  actor: Actor,
+): void {
+  if (article.status === 'PUBLISHING') {
+    throw new UserFacingError(
+      'This article is being published. Wait for it to finish before regenerating.',
+    );
+  }
+  if (!findTransitionRule(article.status, 'PENDING_REVIEW', actorClassOf(actor))) {
+    throw new UserFacingError(
+      `An article that is ${article.status.toLowerCase().replaceAll('_', ' ')} cannot be regenerated.`,
+    );
+  }
+  if (!article.contentMarkdown?.trim()) {
+    throw new UserFacingError('Add article content before regenerating.');
+  }
+}
+
+/** Far longer than a rewrite takes. After this it counts as lost, so work can go on. */
+const LOST_REGENERATION_MS = 15 * 60_000;
+/** A failure is news for a day. After that it only gets in the way. */
+const FAILED_REGENERATION_SHOWN_MS = 24 * 60 * 60_000;
+const RegenerationFailureSchema = z.object({ reason: z.string().min(1) });
+
+export type ArticleRegeneration =
+  | { state: 'idle' }
+  | { state: 'running' }
+  | { state: 'failed'; reason: string };
+
+/** Where the last rewrite stands. The audit log already records each step. */
+async function loadRegeneration(db: Db, id: string): Promise<ArticleRegeneration> {
+  const last = await db.auditLog.findFirst({
+    where: {
+      entityType: 'Article',
+      entityId: id,
+      action: {
+        in: ['article.regenerateRequested', 'article.regenerated', 'article.regenerateFailed'],
+      },
+    },
+    orderBy: { createdAt: 'desc' },
+    select: { action: true, createdAt: true, metadata: true },
+  });
+  const age = last ? Date.now() - last.createdAt.getTime() : Infinity;
+  if (!last || last.action === 'article.regenerated' || age > FAILED_REGENERATION_SHOWN_MS) {
+    return { state: 'idle' };
+  }
+  if (last.action === 'article.regenerateRequested') {
+    return age > LOST_REGENERATION_MS
+      ? { state: 'failed', reason: 'It took too long. Try again.' }
+      : { state: 'running' };
+  }
+  const failure = RegenerationFailureSchema.safeParse(last.metadata);
+  return { state: 'failed', reason: failure.success ? failure.data.reason : 'Try again.' };
+}
+
+export async function getArticleRegeneration(
+  db: PrismaClient,
+  actor: Actor,
+  id: string,
+): Promise<ArticleRegeneration> {
+  const s = scopeFor(actor);
+  authorize(actor, 'article.read', s);
+  await assertArticleInScope(db, id, s);
+  return loadRegeneration(db, id);
+}
+
+/**
+ * Check that an article can be rewritten now and note that it was asked for.
+ * The caller sends the work to the worker: a rewrite can take longer than a
+ * page request may last.
+ */
+export async function requestArticleRegeneration(
+  db: PrismaClient,
+  actor: Actor,
+  id: string,
+): Promise<void> {
+  const s = scopeFor(actor);
+  authorize(actor, 'article.edit', s);
+  const scoped = await assertArticleInScope(db, id, s);
+  const { site } = await db.article.findUniqueOrThrow({
+    where: { id },
+    select: { site: { select: { styleGuide: { select: { id: true } } } } },
+  });
+  if (!site.styleGuide) throw new UserFacingError(STYLE_GUIDE_MISSING_MESSAGE);
+  await assertAiReady(db, scoped.organizationId, id);
+
+  await db.$transaction(async (tx) => {
+    // Locks the article, so a second click waits here and then finds the first.
+    const article = await tx.article.update({ where: { id }, data: { updatedAt: new Date() } });
+    assertCanRegenerate(article, actor);
+    if ((await loadRegeneration(tx, id)).state === 'running') {
+      throw new UserFacingError('This article is already being rewritten.');
+    }
+    const tenant = { organizationId: scoped.organizationId, brandId: scoped.brandId };
+    // Only a person may bring a rejected article back, and the worker is not one.
+    if (article.status === 'REJECTED') {
+      await transitionArticle(tx, article, 'PENDING_REVIEW', actor, {
+        action: 'article.reopenedForReview',
+        reason: 'regeneration requested',
+        ...tenant,
+      });
+    }
+    await recordAudit(tx, {
+      ...auditActorFields(actor),
+      action: 'article.regenerateRequested',
+      entityType: 'Article',
+      entityId: id,
+      ...tenant,
+      metadata: { version: article.currentVersion },
+    });
+  });
+}
+
+/** Note why a requested rewrite did not happen. Does nothing once it has ended. */
+export async function failArticleRegeneration(
+  db: PrismaClient,
+  actor: Actor,
+  id: string,
+  reason: string,
+): Promise<void> {
+  const s = scopeFor(actor);
+  authorize(actor, 'article.edit', s);
+  const scoped = await assertArticleInScope(db, id, s);
+  await db.$transaction(async (tx) => {
+    if ((await loadRegeneration(tx, id)).state !== 'running') return;
+    await recordAudit(tx, {
+      ...auditActorFields(actor),
+      action: 'article.regenerateFailed',
+      entityType: 'Article',
+      entityId: id,
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
+      metadata: RegenerationFailureSchema.parse({ reason }),
+    });
   });
 }
 
@@ -1211,6 +1524,7 @@ export async function regenerateArticleDraft(
     apiKey?: string;
     fetchFn?: Parameters<typeof draftArticleWithOpenRouter>[0]['fetchFn'];
     scope?: ScopeNarrowing;
+    timeoutMs?: number;
   },
 ): Promise<ArticleDTO> {
   const s = resolveScope(actor, options.scope);
@@ -1227,17 +1541,9 @@ export async function regenerateArticleDraft(
   if (!article) {
     throw new Error('Article not found.');
   }
-  if (article.status === 'PUBLISHING') {
-    throw new Error('This article is publishing — wait for it to finish before regenerating.');
-  }
-  if (!findTransitionRule(article.status, 'PENDING_REVIEW', actorClassOf(actor))) {
-    throw new Error(`Article in status ${article.status} cannot be regenerated.`);
-  }
+  assertCanRegenerate(article, actor);
   if (!article.site.styleGuide) {
-    throw new Error('Create or suggest a style guide before regenerating articles.');
-  }
-  if (!article.contentMarkdown?.trim()) {
-    throw new Error('Add article content before regenerating.');
+    throw new UserFacingError(STYLE_GUIDE_MISSING_MESSAGE);
   }
 
   const styleGuide = article.site.styleGuide;
@@ -1270,7 +1576,7 @@ export async function regenerateArticleDraft(
     .map((check) => check.detail);
 
   await assertWithinBudget(db, { organizationId: scoped.organizationId, articleId: id });
-  const { draft, usage } = await draftArticleWithOpenRouter({
+  const draft = await draftArticleWithOpenRouter({
     apiKey: options.apiKey,
     model,
     siteName: article.site.name,
@@ -1287,15 +1593,19 @@ export async function regenerateArticleDraft(
       comments: input.comments,
       seoIssues,
     },
+    onUsage: articleUsageRecorder(db, scoped, id, settings, 'regenerate'),
+    timeoutMs: options.timeoutMs,
     fetchFn: options.fetchFn,
   });
-  const regenCostUsd = computeTextCostUsd(settings.pricing, model, usage);
 
   // Hard guarantee: strip any invented internal link from the regenerated output.
-  draft.contentMarkdown = stripDisallowedInternalLinks(draft.contentMarkdown, {
-    siteBaseUrl: article.site.baseUrl,
-    allowedUrls: internalLinks.map((link) => link.url),
-  });
+  draft.contentMarkdown = withDisclaimer(
+    stripDisallowedInternalLinks(draft.contentMarkdown, {
+      siteBaseUrl: article.site.baseUrl,
+      allowedUrls: internalLinks.map((link) => link.url),
+    }),
+    styleGuide.requiredDisclaimer,
+  );
 
   const nextSlug = normalizeSlug(draft.slug);
   const seoReport = buildSeoReport({
@@ -1313,55 +1623,60 @@ export async function regenerateArticleDraft(
   });
 
   const updated = await db.$transaction(async (tx) => {
-    const current = await tx.article.findUniqueOrThrow({ where: { id } });
-    const version = current.currentVersion + 1;
-    const saved = await transitionArticle(
-      tx,
-      { id: current.id, status: current.status },
-      'PENDING_REVIEW',
-      actor,
-      {
-        action: 'article.regenerated',
-        organizationId: scoped.organizationId,
-        brandId: scoped.brandId,
-        metadata: {
-          version,
-          hasComments: Boolean(input.comments?.trim()),
-          seoIssueCount: seoIssues.length,
-        },
-        data: {
-          title: draft.title,
-          slug: nextSlug,
-          metaDescription: draft.metaDescription,
-          imagePrompt: draft.imagePrompt,
-          contentMarkdown: draft.contentMarkdown,
-          contentHtml: renderBasicMarkdownToHtml(draft.contentMarkdown),
-          wordCount: wordCount(draft.contentMarkdown),
-          qaReport: seoReport as Prisma.InputJsonValue,
-          regenAttempts: { increment: 1 },
-          currentVersion: version,
-          revisions: {
-            create: {
-              version,
-              contentMarkdown: draft.contentMarkdown,
-              authorType: 'AI',
-              note: input.comments?.trim()
-                ? 'ai regeneration (comments + SEO)'
-                : 'ai regeneration (SEO)',
-            },
+    const { status, currentVersion: version } = await startNewVersion(tx, id);
+    const current = await tx.article.findUniqueOrThrow({
+      where: { id },
+      select: {
+        title: true,
+        slug: true,
+        metaDescription: true,
+        imagePrompt: true,
+        contentMarkdown: true,
+      },
+    });
+    // Writing takes minutes. A person's edit or decision made meanwhile wins.
+    const decided = status !== article.status && status !== 'PENDING_REVIEW';
+    const edited =
+      current.title !== article.title ||
+      current.slug !== article.slug ||
+      current.metaDescription !== article.metaDescription ||
+      current.imagePrompt !== article.imagePrompt ||
+      current.contentMarkdown !== article.contentMarkdown;
+    if (decided || edited) {
+      throw new UserFacingError(
+        'Someone changed this article while the AI was rewriting it, so their version was kept. Regenerate again if you still want a rewrite.',
+      );
+    }
+    const saved = await transitionArticle(tx, { id, status }, 'PENDING_REVIEW', actor, {
+      action: 'article.regenerated',
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
+      metadata: {
+        version,
+        hasComments: Boolean(input.comments?.trim()),
+        seoIssueCount: seoIssues.length,
+      },
+      data: {
+        title: draft.title,
+        slug: nextSlug,
+        metaDescription: draft.metaDescription,
+        imagePrompt: draft.imagePrompt,
+        contentMarkdown: draft.contentMarkdown,
+        contentHtml: renderBasicMarkdownToHtml(draft.contentMarkdown),
+        wordCount: wordCount(draft.contentMarkdown),
+        qaReport: seoReport as Prisma.InputJsonValue,
+        regenAttempts: { increment: 1 },
+        revisions: {
+          create: {
+            version,
+            contentMarkdown: draft.contentMarkdown,
+            authorType: 'AI',
+            note: input.comments?.trim()
+              ? 'ai regeneration (comments + SEO)'
+              : 'ai regeneration (SEO)',
           },
         },
       },
-    );
-    await recordUsage(tx, {
-      organizationId: scoped.organizationId,
-      brandId: scoped.brandId,
-      articleId: id,
-      provider: 'openrouter',
-      model,
-      purpose: 'regenerate',
-      usage,
-      costUsd: regenCostUsd,
     });
     return saved;
   });
@@ -1417,6 +1732,11 @@ async function recordReviewDecision(
     if (expectedVersion !== undefined && article.currentVersion !== expectedVersion) {
       throw new ArticleApprovalBlockedError(DRAFT_CHANGED_MESSAGE);
     }
+    // Read under the same lock, so this is the version that was decided on.
+    await tx.review.update({
+      where: { id: review.id },
+      data: { articleVersion: article.currentVersion },
+    });
 
     return { article: toArticleDTO(article), reviewId: review.id };
   });
@@ -1864,6 +2184,7 @@ export async function uploadArticleImage(
 
   const updated = await db.$transaction(async (tx) => {
     const scoped = await assertArticleInScope(tx, id, s);
+    await startNewVersion(tx, id);
     const saved = await tx.article.update({
       where: { id },
       data: {
@@ -1880,7 +2201,7 @@ export async function uploadArticleImage(
       brandId: scoped.brandId,
       metadata: { mimeType, imageBytes: bytes },
     });
-    return saved;
+    return (await reopenReview(tx, saved, actor, IMAGE_CHANGED, scoped)) ?? saved;
   });
 
   return toArticleDTO(updated);
@@ -1897,6 +2218,10 @@ export async function uploadArticleImage(
  *
  * `actor` is typed HumanClaimActor so passing a system actor is a compile error
  * at the call site. That is a deterrent; the runtime guard is the control.
+ *
+ * What is sent is exactly what a human signed: the approval must be of the
+ * version the article is at now, whether this is the event, one of its retries,
+ * or somebody pressing Try again.
  */
 export async function publishArticleToCms(
   db: PrismaClient,
@@ -1905,7 +2230,7 @@ export async function publishArticleToCms(
   options: {
     fetchFn?: Parameters<typeof publishToStrapi>[0]['fetchFn'];
     /** Present when this publish came from an `article.approved` event. */
-    approval?: { origin: PublishOrigin; reviewId: string };
+    approval?: { origin: PublishOrigin; reviewId: string; version: number };
     storage?: MediaStorage;
   } = {},
 ): Promise<ArticleDTO> {
@@ -1927,8 +2252,10 @@ export async function publishArticleToCms(
       images: { orderBy: { position: 'asc' }, include: { mediaFile: true } },
     },
   });
+  // None of these can change by waiting, so the worker must not retry them.
+  const refuse = (message: string) => new ArticlePublishError(message, { permanent: true });
   if (!article) {
-    throw new ArticlePublishError('Article not found.');
+    throw refuse('Article not found.');
   }
 
   // Deterministic key, as the domain rules prescribe. The previous
@@ -1943,19 +2270,52 @@ export async function publishArticleToCms(
     return toArticleDTO(article);
   }
   if (article.status === 'PUBLISHED') {
-    throw new ArticlePublishError('This article is already published.');
+    throw refuse('This article is already published.');
+  }
+  if (article.status === 'PUBLISHING') {
+    throw refuse('This article is already being sent.');
   }
   if (article.status !== 'APPROVED' && article.status !== 'PUBLISH_FAILED') {
-    throw new ArticlePublishError('Approve the article before publishing it.');
+    throw refuse('Approve the article before publishing it.');
   }
+
+  const signed = await db.review.findFirst({
+    where: {
+      articleId: id,
+      decision: 'APPROVED',
+      articleVersion: article.currentVersion,
+      ...(options.approval ? { id: options.approval.reviewId } : {}),
+    },
+    select: { id: true },
+  });
+  if (!signed || (options.approval && options.approval.version !== article.currentVersion)) {
+    await recordAudit(db, {
+      ...auditActorFields(grant.actor),
+      action: 'article.publishBlocked',
+      entityType: 'Article',
+      entityId: id,
+      organizationId: grant.actor.organizationId,
+      brandId: article.site.brandId,
+      metadata: {
+        reason: 'version_not_approved',
+        origin: grant.origin,
+        version: article.currentVersion,
+        approvedVersion: options.approval?.version ?? null,
+      },
+    });
+    throw refuse(
+      'This article changed after it was approved. Save it to send it back to review, then approve it again.',
+    );
+  }
+
   if (article.site.status !== 'ACTIVE') {
-    throw new ArticlePublishError('The site is paused. Activate it before publishing.');
+    throw refuse('The site is paused. Activate it before publishing.');
   }
   if (!article.title?.trim()) {
-    throw new ArticlePublishError('Add an article title before publishing.');
+    throw refuse('Add an article title before publishing.');
   }
   if (!article.contentMarkdown?.trim() && !article.contentHtml?.trim()) {
-    throw new ArticlePublishError('Add article content before publishing.');
+    throw refuse('Add article content before publishing.');
   }
 
   const credentials = parseStoredCmsCredentials(
@@ -1963,85 +2323,7 @@ export async function publishArticleToCms(
     article.site.cmsCredentialsEnc,
   );
   if (credentials.cmsType !== 'STRAPI') {
-    throw new ArticlePublishError('Publishing is currently available for Strapi sites only.');
-  }
-
-  // Resolve the reviewer's chosen category/tag slugs to Strapi v5 documentIds.
-  // Existing taxonomy only — unknown slugs are silently skipped (no auto-create).
-  let categoryDocumentId: string | null = null;
-  let tagDocumentIds: string[] = [];
-  if (article.categorySlug) {
-    const categories = await fetchStrapiCollection({
-      baseUrl: article.site.baseUrl,
-      credentials,
-      pluralApiId: credentials.categoryApiId,
-      fetchFn: options.fetchFn,
-    });
-    categoryDocumentId = resolveDocumentIdsBySlug(categories, [article.categorySlug])[0] ?? null;
-  }
-  if (article.tagSlugs.length > 0) {
-    const tags = await fetchStrapiCollection({
-      baseUrl: article.site.baseUrl,
-      credentials,
-      pluralApiId: credentials.tagApiId,
-      fetchFn: options.fetchFn,
-    });
-    tagDocumentIds = resolveDocumentIdsBySlug(tags, article.tagSlugs);
-  }
-
-  // In-body images that have an asset (object storage first, legacy base64 fallback).
-  const inlineImages: Array<{
-    mimeType: string;
-    dataBase64: string;
-    alt: string | null;
-    placement: string | null;
-    filename: string;
-  }> = [];
-  for (const image of article.images) {
-    let mimeType = image.mimeType;
-    let dataBase64 = image.dataBase64;
-    if (options.storage && image.mediaFile) {
-      const obj = await options.storage.get(image.mediaFile.storageKey);
-      if (obj) {
-        mimeType = image.mediaFile.mimeType;
-        dataBase64 = obj.body.toString('base64');
-      }
-    }
-    if (!dataBase64 || !mimeType) continue;
-    const ext = mimeType.split('/')[1] ?? 'png';
-    inlineImages.push({
-      mimeType,
-      dataBase64,
-      alt: image.alt,
-      placement: image.placement,
-      filename: `${article.slug ?? article.id}-inline-${image.position}.${ext}`,
-    });
-  }
-
-  let heroImagePayload: {
-    mimeType: string;
-    dataBase64: string;
-    filename: string;
-    alt: string;
-  } | null = null;
-  if (options.storage && article.heroMediaFile) {
-    const obj = await options.storage.get(article.heroMediaFile.storageKey);
-    if (obj) {
-      const mime = article.heroMediaFile.mimeType;
-      heroImagePayload = {
-        mimeType: mime,
-        dataBase64: obj.body.toString('base64'),
-        filename: `${article.slug ?? article.id}.${mime.split('/')[1] ?? 'png'}`,
-        alt: article.title,
-      };
-    }
-  } else if (article.imageMimeType && article.imageDataBase64) {
-    heroImagePayload = {
-      mimeType: article.imageMimeType,
-      dataBase64: article.imageDataBase64,
-      filename: `${article.slug ?? article.id}.${article.imageMimeType.split('/')[1] ?? 'png'}`,
-      alt: article.title,
-    };
+    throw refuse('Publishing is currently available for Strapi sites only.');
   }
 
   // If this article was published before, update that CMS entry in place rather
@@ -2053,6 +2335,11 @@ export async function publishArticleToCms(
     orderBy: { createdAt: 'desc' },
   });
   const existingDocumentId = priorPublish?.cmsPostId ?? null;
+  // An attempt whose answer got lost may have created the post all the same.
+  const earlierAttempts = await db.auditLog.findMany({
+    where: { action: 'article.publishing', entityType: 'Article', entityId: id },
+    select: { createdAt: true },
+  });
 
   // Claim BEFORE calling the CMS, in the same transaction that moves the
   // article to PUBLISHING. The claim, not the completion, is what makes retries
@@ -2064,20 +2351,108 @@ export async function publishArticleToCms(
       create: { articleId: id, idempotencyKey, status: 'pending' },
       update: { status: 'pending', error: null },
     });
-    await transitionArticle(tx, article, 'PUBLISHING', grant.actor, {
+    const claimed = await transitionArticle(tx, article, 'PUBLISHING', grant.actor, {
       action: 'article.publishing',
       publishGrant: grant,
       organizationId: grant.actor.organizationId,
       brandId: article.site.brandId,
       metadata: { idempotencyKey },
     });
+    // Edited and approved again since it was read above: what is in memory is no
+    // longer what was signed. From here on, PUBLISHING itself blocks changes.
+    if (claimed.currentVersion !== article.currentVersion) {
+      throw new ArticlePublishError('This article changed just now. Try again.');
+    }
   });
 
   try {
+    // Everything below is part of the recorded attempt, so a CMS that cannot
+    // answer shows up as a failed publish with its reason.
+    //
+    // Resolve the reviewer's chosen category/tag slugs to Strapi v5 documentIds.
+    // Existing taxonomy only — unknown slugs are silently skipped (no auto-create).
+    let categoryDocumentId: string | null = null;
+    let tagDocumentIds: string[] = [];
+    if (article.categorySlug) {
+      const categories = await fetchStrapiCollection({
+        baseUrl: article.site.baseUrl,
+        credentials,
+        pluralApiId: credentials.categoryApiId,
+        fetchFn: options.fetchFn,
+      });
+      categoryDocumentId = resolveDocumentIdsBySlug(categories, [article.categorySlug])[0] ?? null;
+    }
+    if (article.tagSlugs.length > 0) {
+      const tags = await fetchStrapiCollection({
+        baseUrl: article.site.baseUrl,
+        credentials,
+        pluralApiId: credentials.tagApiId,
+        fetchFn: options.fetchFn,
+      });
+      tagDocumentIds = resolveDocumentIdsBySlug(tags, article.tagSlugs);
+    }
+
+    // In-body images that have an asset (object storage first, legacy base64 fallback).
+    const inlineImages: Array<{
+      mimeType: string;
+      dataBase64: string;
+      alt: string | null;
+      placement: string | null;
+      filename: string;
+    }> = [];
+    for (const image of article.images) {
+      let mimeType = image.mimeType;
+      let dataBase64 = image.dataBase64;
+      if (options.storage && image.mediaFile) {
+        const obj = await options.storage.get(image.mediaFile.storageKey);
+        if (obj) {
+          mimeType = image.mediaFile.mimeType;
+          dataBase64 = obj.body.toString('base64');
+        }
+      }
+      if (!dataBase64 || !mimeType) continue;
+      const ext = mimeType.split('/')[1] ?? 'png';
+      inlineImages.push({
+        mimeType,
+        dataBase64,
+        alt: image.alt,
+        placement: image.placement,
+        filename: `${article.slug ?? article.id}-inline-${image.position}.${ext}`,
+      });
+    }
+
+    let heroImagePayload: {
+      mimeType: string;
+      dataBase64: string;
+      filename: string;
+      alt: string;
+    } | null = null;
+    if (options.storage && article.heroMediaFile) {
+      const obj = await options.storage.get(article.heroMediaFile.storageKey);
+      if (obj) {
+        const mime = article.heroMediaFile.mimeType;
+        heroImagePayload = {
+          mimeType: mime,
+          dataBase64: obj.body.toString('base64'),
+          filename: `${article.slug ?? article.id}.${mime.split('/')[1] ?? 'png'}`,
+          alt: article.title,
+        };
+      }
+    } else if (article.imageMimeType && article.imageDataBase64) {
+      heroImagePayload = {
+        mimeType: article.imageMimeType,
+        dataBase64: article.imageDataBase64,
+        filename: `${article.slug ?? article.id}.${article.imageMimeType.split('/')[1] ?? 'png'}`,
+        alt: article.title,
+      };
+    }
+
     const result = await publishToStrapi({
       baseUrl: article.site.baseUrl,
+      articlePathPrefix: article.site.articlePathPrefix,
       credentials,
       existingDocumentId,
+      earlierAttempts: earlierAttempts.map((attempt) => attempt.createdAt),
       article: {
         title: article.title,
         slug: article.slug,
@@ -2123,10 +2498,9 @@ export async function publishArticleToCms(
 
     return toArticleDTO(published);
   } catch (e) {
-    const message =
-      e instanceof StrapiPublishError || e instanceof Error
-        ? e.message
-        : 'Publishing failed with an unknown error.';
+    const message = e instanceof Error ? e.message : 'Publishing failed with an unknown error.';
+    const permanent =
+      (e instanceof StrapiPublishError || e instanceof StrapiTaxonomyError) && e.permanent;
     await db.$transaction(async (tx) => {
       await tx.publishRecord.update({
         where: { idempotencyKey },
@@ -2142,9 +2516,12 @@ export async function publishArticleToCms(
         metadata: { cmsType: credentials.cmsType, error: message.slice(0, 240) },
       });
     });
-    throw new ArticlePublishError(message);
+    throw new ArticlePublishError(message, { permanent });
   }
 }
+
+/** Blog and share previews are wide. */
+const HERO_IMAGE_ASPECT_RATIO = '16:9';
 
 export async function generateArticleImage(
   db: PrismaClient,
@@ -2152,7 +2529,7 @@ export async function generateArticleImage(
   id: string,
   options: {
     apiKey?: string;
-    fetchFn?: Parameters<typeof generateGeminiImage>[0]['fetchFn'];
+    fetchFn?: typeof fetch;
   },
 ): Promise<ArticleDTO> {
   const s = scopeFor(actor);
@@ -2166,43 +2543,45 @@ export async function generateArticleImage(
     throw new Error('Article not found.');
   }
   if (!article.imagePrompt?.trim()) {
-    throw new Error('Add an image prompt before generating an image.');
+    throw new UserFacingError('Add an image prompt before generating an image.');
   }
+  assertNotBeingSent(article.status);
 
   await assertWithinBudget(db, { organizationId: scoped.organizationId, articleId: id });
-  const result = await generateGeminiImage({
-    apiKey: options.apiKey ?? '',
-    model: settings.imageGeneration.model,
+  const { model, quality } = settings.media_models.image;
+  const { image, usage, costUsd } = await generateOpenRouterImage({
+    apiKey: options.apiKey,
+    model,
+    quality,
     prompt: article.imagePrompt,
+    aspectRatio: HERO_IMAGE_ASPECT_RATIO,
     fetchFn: options.fetchFn,
   });
-  const image = result.images[0];
-  if (!image) {
-    throw new Error('Gemini returned no image.');
-  }
-  const imageCostUsd = computeImageCostUsd(
-    settings.image_pricing,
-    settings.imageGeneration.model,
-    result.images.length,
+
+  // Recorded on its own: the picture is paid for even if it cannot be saved.
+  await db.$transaction((tx) =>
+    recordUsage(tx, {
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
+      articleId: id,
+      provider: 'openrouter',
+      model,
+      purpose: 'hero_image',
+      unit: 'image',
+      quantity: 1,
+      usage,
+      costUsd,
+    }),
   );
 
   const updated = await db.$transaction(async (tx) => {
+    await startNewVersion(tx, id);
     const saved = await tx.article.update({
       where: { id },
       data: {
         imageMimeType: image.mimeType,
         imageDataBase64: image.dataBase64,
       },
-    });
-    await recordUsage(tx, {
-      organizationId: scoped.organizationId,
-      brandId: scoped.brandId,
-      articleId: id,
-      provider: 'gemini',
-      model: settings.imageGeneration.model,
-      purpose: 'hero_image',
-      usage: result.usage,
-      costUsd: imageCostUsd,
     });
     await recordAudit(tx, {
       ...auditActorFields(actor),
@@ -2211,9 +2590,9 @@ export async function generateArticleImage(
       entityId: id,
       organizationId: scoped.organizationId,
       brandId: scoped.brandId,
-      metadata: { model: settings.imageGeneration.model, mimeType: image.mimeType },
+      metadata: { model, mimeType: image.mimeType },
     });
-    return saved;
+    return (await reopenReview(tx, saved, actor, IMAGE_CHANGED, scoped)) ?? saved;
   });
 
   return toArticleDTO(updated);
@@ -2241,6 +2620,8 @@ export async function uploadArticleInlineImage(
     if (!image) {
       throw new CrossTenantAccessError('Image not found.');
     }
+    const { brandId } = image.article.site;
+    const article = await startNewVersion(tx, image.articleId);
     const saved = await tx.articleImage.update({
       where: { id: imageId },
       data: { mimeType, dataBase64 },
@@ -2251,8 +2632,12 @@ export async function uploadArticleInlineImage(
       entityType: 'Article',
       entityId: image.articleId,
       organizationId: s.organizationId,
-      brandId: image.article.site.brandId,
+      brandId,
       metadata: { imageId, mimeType, imageBytes: bytes },
+    });
+    await reopenReview(tx, article, actor, IMAGE_CHANGED, {
+      organizationId: s.organizationId,
+      brandId,
     });
     return saved;
   });
@@ -2266,7 +2651,7 @@ export async function generateArticleInlineImage(
   imageId: string,
   options: {
     apiKey?: string;
-    fetchFn?: Parameters<typeof generateGeminiImage>[0]['fetchFn'];
+    fetchFn?: typeof fetch;
   },
 ): Promise<ArticleImageDTO> {
   const s = scopeFor(actor);
@@ -2275,7 +2660,7 @@ export async function generateArticleInlineImage(
   const [image, settings] = await Promise.all([
     db.articleImage.findFirst({
       where: { id: imageId, article: articleWhere(s) },
-      include: { article: { select: { site: { select: { brandId: true } } } } },
+      include: { article: { select: { status: true, site: { select: { brandId: true } } } } },
     }),
     getSettings(db, s.organizationId),
   ]);
@@ -2284,43 +2669,49 @@ export async function generateArticleInlineImage(
   }
   const brandId = image.article.site.brandId;
   if (!image.prompt.trim()) {
-    throw new Error('This image has no prompt to generate from.');
+    throw new UserFacingError('This image has no prompt to generate from.');
   }
+  assertNotBeingSent(image.article.status);
 
   await assertWithinBudget(db, { organizationId: s.organizationId, articleId: image.articleId });
-  const result = await generateGeminiImage({
-    apiKey: options.apiKey ?? '',
-    model: settings.imageGeneration.model,
+  const { model, quality } = settings.media_models.image;
+  const {
+    image: generated,
+    usage,
+    costUsd,
+  } = await generateOpenRouterImage({
+    apiKey: options.apiKey,
+    model,
+    quality,
     prompt: image.prompt,
+    aspectRatio: image.aspectRatio,
     fetchFn: options.fetchFn,
   });
-  const generated = result.images[0];
-  if (!generated) {
-    throw new Error('Gemini returned no image.');
-  }
-  const inlineImageCostUsd = computeImageCostUsd(
-    settings.image_pricing,
-    settings.imageGeneration.model,
-    result.images.length,
+
+  // Recorded on its own: the picture is paid for even if it cannot be saved.
+  await db.$transaction((tx) =>
+    recordUsage(tx, {
+      organizationId: s.organizationId,
+      brandId,
+      articleId: image.articleId,
+      provider: 'openrouter',
+      model,
+      purpose: 'inline_image',
+      unit: 'image',
+      quantity: 1,
+      usage,
+      costUsd,
+    }),
   );
 
   const updated = await db.$transaction(async (tx) => {
+    const article = await startNewVersion(tx, image.articleId);
     const saved = await tx.articleImage.update({
       where: { id: imageId },
       data: {
         mimeType: generated.mimeType,
         dataBase64: generated.dataBase64,
       },
-    });
-    await recordUsage(tx, {
-      organizationId: s.organizationId,
-      brandId,
-      articleId: image.articleId,
-      provider: 'gemini',
-      model: settings.imageGeneration.model,
-      purpose: 'inline_image',
-      usage: result.usage,
-      costUsd: inlineImageCostUsd,
     });
     await recordAudit(tx, {
       ...auditActorFields(actor),
@@ -2329,7 +2720,11 @@ export async function generateArticleInlineImage(
       entityId: image.articleId,
       organizationId: s.organizationId,
       brandId,
-      metadata: { imageId, model: settings.imageGeneration.model, mimeType: generated.mimeType },
+      metadata: { imageId, model, mimeType: generated.mimeType },
+    });
+    await reopenReview(tx, article, actor, IMAGE_CHANGED, {
+      organizationId: s.organizationId,
+      brandId,
     });
     return saved;
   });
@@ -3024,27 +3419,30 @@ export async function updateExternalArticleDraft(
   if (!current) {
     throw new Error('Article not found.');
   }
-  if (current.status === 'PUBLISHING') {
-    throw new Error('This article is publishing — wait for it to finish before editing.');
-  }
-  if (current.status === 'ARCHIVED') {
-    throw new Error('Archived articles cannot be edited.');
-  }
-  if (
-    (current.status === 'APPROVED' || current.status === 'PUBLISHED') &&
-    isMcpActor(actor) &&
-    !input.allowReopenPublished
-  ) {
-    throw new Error(
-      `Article is ${current.status}. Pass allowReopenPublished: true to reopen it for review.`,
-    );
-  }
-  if (
-    current.status !== 'PENDING_REVIEW' &&
-    !findTransitionRule(current.status, 'PENDING_REVIEW', actorClassOf(actor))
-  ) {
-    throw new Error(`Article in status ${current.status} cannot be reopened for review.`);
-  }
+  const assertCanUpdate = (status: Article['status']): void => {
+    if (status === 'PUBLISHING') {
+      throw new Error('This article is publishing — wait for it to finish before editing.');
+    }
+    if (status === 'ARCHIVED') {
+      throw new Error('Archived articles cannot be edited.');
+    }
+    if (
+      (status === 'APPROVED' || status === 'PUBLISHED') &&
+      isMcpActor(actor) &&
+      !input.allowReopenPublished
+    ) {
+      throw new Error(
+        `Article is ${status}. Pass allowReopenPublished: true to reopen it for review.`,
+      );
+    }
+    if (
+      status !== 'PENDING_REVIEW' &&
+      !findTransitionRule(status, 'PENDING_REVIEW', actorClassOf(actor))
+    ) {
+      throw new Error(`Article in status ${status} cannot be reopened for review.`);
+    }
+  };
+  assertCanUpdate(current.status);
 
   const internalLinks = await listInternalLinkTargets(db, current.site, id);
   const allowedInternalUrls = internalLinks.map((link) => link.url);
@@ -3109,7 +3507,10 @@ export async function updateExternalArticleDraft(
   }
 
   const saved = await db.$transaction(async (tx) => {
-    const version = current.currentVersion + 1;
+    const latest = await startNewVersion(tx, id);
+    const version = latest.currentVersion;
+    // It may have been approved since it was read above.
+    assertCanUpdate(latest.status);
 
     if (input.inlineImages !== undefined) {
       await tx.articleImage.deleteMany({
@@ -3147,7 +3548,6 @@ export async function updateExternalArticleDraft(
         : {}),
       ...(input.tagSlugs !== undefined ? { tagSlugs: input.tagSlugs } : {}),
       ...(input.model ? { llmModel: input.model } : {}),
-      currentVersion: version,
       revisions: {
         create: {
           version,
@@ -3179,8 +3579,8 @@ export async function updateExternalArticleDraft(
       } as Prisma.InputJsonValue,
     });
 
-    if (current.status !== 'PENDING_REVIEW') {
-      const reopened = await transitionArticle(tx, current, 'PENDING_REVIEW', actor, {
+    if (latest.status !== 'PENDING_REVIEW') {
+      const reopened = await transitionArticle(tx, latest, 'PENDING_REVIEW', actor, {
         action: 'article.reopenedForReview',
         reason: 'updated via MCP',
         organizationId: scoped.organizationId,

@@ -9,6 +9,12 @@ describe('assets/specs', () => {
     }
   });
 
+  it('accepts the longest title an asset may have', () => {
+    for (const kind of ['POST', 'CAROUSEL', 'STORY', 'SLIDES', 'REEL'] as const) {
+      expect(() => defaultAssetSpec(kind, 'x'.repeat(200))).not.toThrow();
+    }
+  });
+
   it('requires factId on carousel stat and quote slides (facts rule)', () => {
     expect(() =>
       CarouselSpecSchema.parse({

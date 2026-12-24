@@ -71,12 +71,11 @@ function toPerMTok(value: number): number {
   return Number((value * 1_000_000).toFixed(6));
 }
 
-// The pipeline only ever sends text prompts and only ever consumes text
-// completions, so a model that also accepts images/audio or emits non-text
-// output is noise in the picker (and a cost/behaviour surprise). Keep the
-// catalog to strictly text -> text models.
-function isTextOnlyModality(modalities: string[]): boolean {
-  return modalities.length > 0 && modalities.every((modality) => modality === 'text');
+// The pipeline sends text and reads text. What else a model can read does not
+// matter (nearly every leading model also reads images), but one that also
+// emits images or audio would be a cost and behaviour surprise.
+function readsAndWritesText(input: string[], output: string[]): boolean {
+  return input.includes('text') && output.length > 0 && output.every((m) => m === 'text');
 }
 
 export function normalizeOpenRouterTextModel(
@@ -84,9 +83,9 @@ export function normalizeOpenRouterTextModel(
 ): OpenRouterTextModel | null {
   const inputModalities = model.architecture?.input_modalities ?? [];
   const outputModalities = model.architecture?.output_modalities ?? [];
-  if (!isTextOnlyModality(inputModalities) || !isTextOnlyModality(outputModalities)) {
-    return null;
-  }
+  if (!readsAndWritesText(inputModalities, outputModalities)) return null;
+  // Batch variants answer hours later, which no pipeline step waits for.
+  if (model.id.endsWith(':batch')) return null;
 
   const supported = new Set(model.supported_parameters ?? []);
   return {

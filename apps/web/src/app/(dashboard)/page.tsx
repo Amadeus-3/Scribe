@@ -134,7 +134,7 @@ export default async function DashboardHome() {
                   label: 'Connect a site',
                   description: step1Done
                     ? `Done · ${configuredSites} site${configuredSites === 1 ? '' : 's'} with CMS credentials saved`
-                    : 'Add your blog URL and Strapi or WordPress credentials',
+                    : 'Add your website address and your Strapi key',
                   href: '/sites',
                   done: step1Done,
                   actionLabel: step1Done ? 'Edit' : 'Connect site',
@@ -147,8 +147,8 @@ export default async function DashboardHome() {
                   actionLabel: step2Done ? 'Edit' : 'Write style guide',
                 },
                 {
-                  label: 'Add API keys',
-                  description: 'OpenRouter for text, Gemini for images',
+                  label: 'Add your OpenRouter key',
+                  description: 'One key for text, pictures, voice, music and video',
                   href: '/settings',
                   done: step3Done,
                   actionLabel: step3Done ? 'Edit' : 'Open settings',
@@ -195,7 +195,9 @@ export default async function DashboardHome() {
       ? '1 draft is waiting for your signature.'
       : pendingReview > 1
         ? `${pendingReview} drafts are waiting for your signature.`
-        : 'Inbox zero. Every draft has a decision.';
+        : failed > 0
+          ? `${failed === 1 ? '1 article' : `${failed} articles`} could not be published.`
+          : 'Inbox zero. Every draft has a decision.';
 
   return (
     <div className="flex flex-col gap-6">
@@ -206,6 +208,10 @@ export default async function DashboardHome() {
           pendingReview > 0 ? (
             <Link href="/inbox" className={buttonClass({ variant: 'primary' })}>
               Open inbox
+            </Link>
+          ) : failed > 0 ? (
+            <Link href="/articles" className={buttonClass({ variant: 'primary' })}>
+              See articles
             </Link>
           ) : (
             <Link href="/sites" className={buttonClass({ variant: 'primary' })}>

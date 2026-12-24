@@ -51,10 +51,13 @@ export interface PacingInputs {
   unreviewed: number;
   /** Claimable QUEUED keywords for this site. */
   queuedKeywords: number;
+  /** Keywords claimed and not finished: articles on their way. */
+  inProgress: number;
 }
 
 export type PacingSkipReason =
   | 'paused'
+  | 'already_writing'
   | 'outside_run_window'
   | 'weekly_target_met'
   | 'unreviewed_backlog_full'
@@ -148,6 +151,9 @@ export function decidePacing(config: PacingConfig, inputs: PacingInputs): Pacing
   const skip = (reason: PacingSkipReason): PacingDecision => ({ slots: 0, reason, detail });
 
   if (config.articlesPerWeek <= 0) return skip('paused');
+  // An article being written has no row to count yet, so without this a slow
+  // draft would look like an idle site and start a second one.
+  if (inputs.inProgress > 0) return skip('already_writing');
   if (!isWithinRunWindow(inputs.now, config.runWindow)) return skip('outside_run_window');
   if (remainingThisWeek <= 0) return skip('weekly_target_met');
   // Self-limiting: stop producing for a reviewer who has stopped reviewing, so

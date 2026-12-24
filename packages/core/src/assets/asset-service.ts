@@ -23,6 +23,7 @@ function assertHumanActor(actor: Actor, actionDescription: string): void {
   }
 }
 import { recordAudit } from '../audit/audit-log';
+import { defaultTemplateForKind } from '../campaign/schemas';
 import {
   assertBrandInScope,
   assertAssetInScope,
@@ -54,7 +55,8 @@ export const CreateAssetInputSchema = z.object({
   title: z.string().trim().min(1).max(200),
   language: z.string().trim().min(2).max(16).default('en'),
   templateId: z.string().trim().min(1),
-  aspectRatio: z.enum(['4:5', '1:1', '9:16', '16:9']).default('4:5'),
+  /** Left out, it is the shape this kind is posted in. */
+  aspectRatio: z.enum(['4:5', '1:1', '9:16', '16:9']).optional(),
   formatProfiles: z.array(z.string().min(1)).default([]),
   spec: z.unknown().optional(),
   copy: PlatformCopySchema.optional(),
@@ -190,7 +192,7 @@ export async function createAsset(
         title: input.title,
         language: input.language,
         templateId: input.templateId,
-        aspectRatio: input.aspectRatio,
+        aspectRatio: input.aspectRatio ?? defaultTemplateForKind(input.kind).aspectRatio,
         formatProfiles: input.formatProfiles,
         spec: parsedSpec as unknown as Prisma.InputJsonValue,
         copy: copy as Prisma.InputJsonValue,
@@ -318,6 +320,9 @@ export async function updateAssetSpec(
       'This is still an idea. Start writing it before editing the content.',
     );
   }
+  if (existing.status === 'ARCHIVED') {
+    throw new UserFacingError('This is archived, so it cannot be edited.');
+  }
   const parsedSpec = parseAssetSpec(existing.kind, input.spec);
   const nextCopy =
     input.copy !== undefined
@@ -326,20 +331,11 @@ export async function updateAssetSpec(
   const nextVersion = existing.currentVersion + 1;
   const nextTemplateId = input.templateId ?? existing.templateId;
 
-  const targetStatus: AssetStatus =
-    existing.status === 'PENDING_REVIEW' ||
-    existing.status === 'CHANGES_REQUESTED' ||
-    existing.status === 'APPROVED'
-      ? 'RENDERING'
-      : existing.status === 'QUEUED'
-        ? isMcpActor(actor)
-          ? 'GENERATING'
-          : existing.status
-        : existing.status;
-
   return db.$transaction(async (tx) => {
-    if (targetStatus !== existing.status) {
-      await transitionAsset(tx, existing, targetStatus, actor, {
+    // The words are already written, so whatever state it was in, all that is
+    // left to do is draw it.
+    if (existing.status !== 'RENDERING') {
+      await transitionAsset(tx, existing, 'RENDERING', actor, {
         action: 'asset.edit.rerender',
         organizationId: scoped.organizationId,
         reason: input.note ?? 'Spec updated',
@@ -497,10 +493,27 @@ export async function rejectAsset(
 const REQUEUEABLE: readonly AssetStatus[] = [
   'PLANNED',
   'GENERATION_FAILED',
-  'RENDER_FAILED',
   'CHANGES_REQUESTED',
   'REJECTED',
 ];
+
+/** Writing takes a minute or two, retries included. */
+const STUCK_GENERATING_MS = 15 * 60 * 1000;
+
+/**
+ * True when nothing can still be writing this asset, e.g. its run was lost in a
+ * deploy. `updatedAt` moves when writing starts and again with every paid call,
+ * so it is the last sign of life. The long wait for reel clips does not count:
+ * it happens later, while the status is RENDERING.
+ */
+export function isStuckGenerating(
+  asset: Pick<MediaAsset, 'status' | 'updatedAt'>,
+  now: Date = new Date(),
+): boolean {
+  return (
+    asset.status === 'GENERATING' && now.getTime() - asset.updatedAt.getTime() > STUCK_GENERATING_MS
+  );
+}
 
 /**
  * Put an asset back in the queue after a failure or a change request, and say
@@ -529,19 +542,58 @@ export async function requeueAsset(
   if (existing.status === 'RENDERING') {
     return { asset: toAssetDTO(existing), organizationId, mode: 'render' };
   }
-  if (!REQUEUEABLE.includes(existing.status)) {
+  if (existing.status === 'GENERATING' && !isStuckGenerating(existing)) {
+    throw new UserFacingError(
+      'This is still being written. If nothing happens, you can restart it in 15 minutes.',
+    );
+  }
+  // Drawing keeps its own state all the way: from QUEUED, pressing the button
+  // twice would have the content written again.
+  const mode = existing.status === 'RENDER_FAILED' ? 'render' : 'generate';
+  if (
+    mode === 'generate' &&
+    existing.status !== 'GENERATING' &&
+    !REQUEUEABLE.includes(existing.status)
+  ) {
     throw new UserFacingError('This asset cannot be restarted in its current state.');
   }
-  const queued = await transitionAsset(db, existing, 'QUEUED', actor, {
-    action: 'asset.requeued',
-    organizationId,
-    renderError: null,
-  });
-  return {
-    asset: toAssetDTO(queued),
-    organizationId,
-    mode: existing.status === 'RENDER_FAILED' ? 'render' : 'generate',
-  };
+  const restarted = await transitionAsset(
+    db,
+    existing,
+    mode === 'render' ? 'RENDERING' : 'QUEUED',
+    actor,
+    { action: 'asset.requeued', organizationId, renderError: null },
+  );
+  return { asset: toAssetDTO(restarted), organizationId, mode };
+}
+
+/**
+ * A piece whose current content shows this library picture, or null. Deleting the
+ * picture would make every later drawing of that piece fail. Looks across the
+ * whole organisation, since a picture without a brand can be used by any of its
+ * brands; archived pieces are never drawn again.
+ */
+export async function findAssetUsingImage(
+  db: PrismaClient,
+  actor: Actor,
+  mediaFileId: string,
+): Promise<{ id: string; title: string } | null> {
+  const { organizationId } = resolveScope(actor);
+  authorize(actor, 'asset.read', { organizationId });
+  const rows = await db.$queryRaw<Array<{ id: string; title: string }>>`
+    SELECT a."id", a."title"
+    FROM "MediaAsset" a
+    JOIN "Brand" b ON b."id" = a."brandId"
+    WHERE b."organizationId" = ${organizationId}
+      AND a."status" <> 'ARCHIVED'
+      AND jsonb_path_exists(
+        a."spec",
+        '$.**.imageId ? (@ == $id)',
+        jsonb_build_object('id', ${mediaFileId}::text)
+      )
+    ORDER BY a."updatedAt" DESC
+    LIMIT 1`;
+  return rows[0] ?? null;
 }
 
 export async function archiveAsset(

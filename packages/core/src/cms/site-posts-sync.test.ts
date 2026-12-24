@@ -13,12 +13,18 @@ describe('fetchStrapiPublishedPosts', () => {
     const pages: Record<string, unknown> = {
       '1': {
         data: [
-          { documentId: 'doc_1', title: 'Irregular Income Budget', slug: 'irregular-income-budget' },
+          {
+            documentId: 'doc_1',
+            title: 'Irregular Income Budget',
+            slug: 'irregular-income-budget',
+          },
         ],
         meta: { pagination: { page: 1, pageCount: 2 } },
       },
       '2': {
-        data: [{ documentId: 'doc_2', title: 'Emergency Fund Tiers', slug: 'emergency-fund-tiers' }],
+        data: [
+          { documentId: 'doc_2', title: 'Emergency Fund Tiers', slug: 'emergency-fund-tiers' },
+        ],
         meta: { pagination: { page: 2, pageCount: 2 } },
       },
     };
@@ -113,6 +119,24 @@ describe('fetchStrapiPublishedPosts', () => {
         externalId: '42',
       },
     ]);
+  });
+
+  it('refuses a private address instead of calling it', async () => {
+    const credentials = StrapiCredentialsSchema.parse({
+      cmsType: 'STRAPI',
+      apiToken: 'tok_test',
+      apiBaseUrl: 'http://192.168.1.20:1337',
+    });
+    await expect(
+      fetchStrapiPublishedPosts({
+        baseUrl: 'https://wiselyrich.com',
+        articlePathPrefix: null,
+        credentials,
+      }),
+    ).rejects.toMatchObject({
+      name: 'SitePostsSyncError',
+      message: expect.stringMatching(/private or local address/),
+    });
   });
 
   it('aborts and throws SitePostsSyncError when Strapi exceeds timeoutMs', async () => {

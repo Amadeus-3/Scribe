@@ -12,13 +12,12 @@ import {
   resolveScope,
   type ScopeNarrowing,
 } from '../tenancy/scope';
+import { findMediaModel } from '../ai/media-models';
 import {
-  ElevenLabsTtsProvider,
   MockTtsProvider,
-  OpenAiTtsProvider,
+  OpenRouterTtsProvider,
   WordTimestampSchema,
   hashVoiceoverCacheKey,
-  type TtsProvider,
 } from './tts';
 import type { VoiceoverTrack } from './voiceover-track';
 
@@ -28,35 +27,24 @@ const CachedTrackSchema = z.object({
   voiceWords: z.array(WordTimestampSchema),
 });
 
-export interface VoiceProviderKeys {
-  elevenLabsApiKey?: string;
-  openAiApiKey?: string;
-}
-
-const DEFAULT_VOICES = { openai: 'alloy', elevenlabs: 'JBFqnCBsd6RMkjVDRZzb' } as const;
-
-/** Pick the configured voice provider; without a key, fall back to silent timing. */
-export function selectVoiceProvider(
-  settings: Pick<Settings, 'tts_provider' | 'tts_default_voice'>,
-  keys: VoiceProviderKeys,
-  fetchFn: typeof fetch = fetch,
-): { provider: TtsProvider; voiceId: string; silent: boolean } {
-  const custom = settings.tts_default_voice === 'default' ? null : settings.tts_default_voice;
-  if (settings.tts_provider === 'elevenlabs' && keys.elevenLabsApiKey) {
-    return {
-      provider: new ElevenLabsTtsProvider(keys.elevenLabsApiKey, fetchFn),
-      voiceId: custom ?? DEFAULT_VOICES.elevenlabs,
-      silent: false,
-    };
+/** The chosen voice, or null when voice-over is off or no key is saved. */
+export function selectVoice(
+  settings: Pick<Settings, 'media_models' | 'media_catalog'>,
+  apiKey: string | undefined,
+  fetchFn?: typeof fetch,
+): { provider: OpenRouterTtsProvider; model: string; voiceId: string; usdPerChar: number } | null {
+  const { enabled, model: id, voice } = settings.media_models.voice;
+  if (!enabled || !apiKey) return null;
+  const model = findMediaModel(settings.media_catalog, 'voice', id);
+  if (!model) {
+    throw new Error(`Scribe does not know the voice model ${id}. Pick another in Settings.`);
   }
-  if (settings.tts_provider === 'openai' && keys.openAiApiKey) {
-    return {
-      provider: new OpenAiTtsProvider(keys.openAiApiKey, fetchFn),
-      voiceId: custom ?? DEFAULT_VOICES.openai,
-      silent: false,
-    };
-  }
-  return { provider: new MockTtsProvider(), voiceId: 'silent', silent: true };
+  return {
+    provider: new OpenRouterTtsProvider(apiKey, model, fetchFn),
+    model: id,
+    voiceId: voice,
+    usdPerChar: model.usdPerMillionChars / 1_000_000,
+  };
 }
 
 /**
@@ -68,13 +56,13 @@ export async function synthesizeReelVoiceover(
   storage: MediaStorage,
   actor: Actor,
   args: { assetId: string; campaignId: string | null; spec: ReelSpec; language: string },
-  options: VoiceProviderKeys & { fetchFn?: typeof fetch; scope?: ScopeNarrowing } = {},
+  options: { apiKey?: string; fetchFn?: typeof fetch; scope?: ScopeNarrowing } = {},
 ): Promise<VoiceoverTrack[]> {
   const scoped = await assertAssetInScope(db, args.assetId, resolveScope(actor, options.scope));
   const tenant = { organizationId: scoped.organizationId, brandId: scoped.brandId };
   const settings = await getSettings(db, scoped.organizationId);
-  const { provider, voiceId, silent } = selectVoiceProvider(settings, options, options.fetchFn);
-  const speed = args.spec.voice.speed;
+  const voice = selectVoice(settings, options.apiKey, options.fetchFn);
+  const speed = voice?.provider.speedFor(args.spec.voice.speed) ?? args.spec.voice.speed;
   // The budget is the organisation's; the brand only labels the spend.
   const budgetScope = {
     organizationId: scoped.organizationId,
@@ -96,8 +84,8 @@ export async function synthesizeReelVoiceover(
       continue;
     }
 
-    if (silent) {
-      const timing = await provider.synthesize({ text, voiceId, speed });
+    if (!voice) {
+      const timing = await new MockTtsProvider().synthesize({ text, voiceId: 'silent', speed });
       tracks.push({
         sceneIndex,
         mediaFileId: null,
@@ -107,7 +95,9 @@ export async function synthesizeReelVoiceover(
       continue;
     }
 
-    const cacheTag = `tts:${hashVoiceoverCacheKey({ provider: provider.id, voiceId, text, speed }).slice(0, 32)}`;
+    const { provider, model, voiceId, usdPerChar } = voice;
+    const cacheKey = hashVoiceoverCacheKey({ provider: provider.id, model, voiceId, text, speed });
+    const cacheTag = `tts:${cacheKey.slice(0, 32)}`;
     const cached = await db.mediaFile.findFirst({
       where: { ...mediaFileWhere(tenant), tags: { has: cacheTag } },
     });
@@ -124,16 +114,12 @@ export async function synthesizeReelVoiceover(
 
     await assertWithinBudget(db, budgetScope);
     const audio = await provider.synthesize({ text, voiceId, speed, language: args.language });
-    const costUsd =
-      Math.round(
-        (text.length / 1000) *
-          settings.tts_pricing[provider.id === 'openai' ? 'openai' : 'elevenlabs'] *
-          1e6,
-      ) / 1e6;
+    // Speech replies carry no cost, so it is worked out from the list price.
+    const costUsd = Math.round(text.length * usdPerChar * 1e6) / 1e6;
     await recordUsage(db, {
       ...spendScope,
-      provider: provider.id === 'openai' ? 'openai_tts' : 'elevenlabs',
-      model: voiceId,
+      provider: 'openrouter',
+      model,
       purpose: 'tts_voiceover',
       unit: 'audio_seconds',
       quantity: Math.round(audio.durationMs / 1000),
@@ -152,12 +138,12 @@ export async function synthesizeReelVoiceover(
         durationMs: audio.durationMs,
         provenance: {
           provider: provider.id,
-          model: voiceId,
+          model,
           costUsd,
           voiceDurationMs: audio.durationMs,
           voiceWords: audio.words,
         },
-        allowedMimes: ['audio/mpeg', 'audio/wav'],
+        allowedMimes: ['audio/mpeg'],
       },
       tenant,
     );

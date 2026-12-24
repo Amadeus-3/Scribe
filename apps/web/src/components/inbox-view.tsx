@@ -180,7 +180,7 @@ export function InboxView({
           >
             {articles.length === 0 ? (
               <EmptyState
-                title="Inbox zero"
+                title={assets.length > 0 ? 'No articles waiting' : 'Inbox zero'}
                 description="Every draft has a decision. Autopilot drops the next one here when it finishes QA."
                 action={
                   <Link href="/sites" className={buttonClass({ variant: 'secondary', size: 'sm' })}>
@@ -294,7 +294,7 @@ export function InboxView({
             {assets.length === 0 ? (
               <EmptyState
                 title="No media assets waiting"
-                description="Create an asset or run a campaign fan-out to generate posts, carousels, or reels."
+                description="Create a post, a carousel or a reel, or start a campaign that makes several."
                 action={
                   <Link
                     href="/campaigns"

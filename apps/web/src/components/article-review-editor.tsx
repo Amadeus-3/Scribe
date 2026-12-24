@@ -1,9 +1,10 @@
 'use client';
 
-import { Suspense, useActionState, useEffect, useState, type FormEvent } from 'react';
+import { Suspense, useActionState, useEffect, useRef, useState, type FormEvent } from 'react';
 import clsx from 'clsx';
 import type { SiteTaxonomyDTO } from '@scribe/core';
 import type { FormState } from '@/server/form-state';
+import { submitKeepingInput } from '@/lib/submit-keeping-input';
 import { inputClass } from '@/components/ui';
 import { CropMarks, CrossMark } from '@/components/brand';
 import { ArticleReader } from '@/components/article-reader';
@@ -78,9 +79,15 @@ export function ArticleReviewEditor({
   // unsaved edits, so approving over someone else's newer version is refused.
   const [baseVersion, setBaseVersion] = useState(currentVersion);
 
+  const form = useRef<HTMLFormElement>(null);
+
   useEffect(() => {
     if (state.ok) {
       setDirty(false);
+      // A field someone typed in ignores later changes to its saved value. Reset
+      // it now that they are the same, or the text of a later regeneration would
+      // show in Read while Approve still signs the old text.
+      form.current?.reset();
     }
   }, [state]);
 
@@ -142,7 +149,15 @@ export function ArticleReviewEditor({
     <article className="relative min-w-0 flex-[999_1_600px] rounded-[4px] border border-border bg-panel px-5 pb-7 pt-8 sm:px-9 sm:pb-9">
       <CropMarks offset={10} size={14} />
 
-      <form id={formId} action={formAction} onChange={onFormChange} className="grid gap-6">
+      <form
+        ref={form}
+        id={formId}
+        action={formAction}
+        // Without this a failed save would put the old text back in the fields.
+        onSubmit={submitKeepingInput(formAction)}
+        onChange={onFormChange}
+        className="grid gap-6"
+      >
         <input type="hidden" name="id" value={articleId} />
         <input type="hidden" name="expectedVersion" value={baseVersion} />
 
@@ -291,7 +306,7 @@ export function ArticleReviewEditor({
               <span className="text-[13px] font-semibold text-fg">
                 Hero image prompt{' '}
                 <span className="font-normal text-muted">
-                  · copy into Gemini or your image tool
+                  · or copy it into your own image tool
                 </span>
               </span>
               <textarea

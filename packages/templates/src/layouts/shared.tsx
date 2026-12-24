@@ -8,12 +8,43 @@ import {
   type TemplateBrandKit,
 } from '../types';
 
-export function resolveFontStack(brand: TemplateBrandKit, language: string, role: 'heading' | 'body'): string {
+export function resolveFontStack(
+  brand: TemplateBrandKit,
+  language: string,
+  role: 'heading' | 'body',
+): string {
   const primary = role === 'heading' ? brand.headingFont : brand.bodyFont;
   if (isRtlLanguage(language)) {
     return `"${primary}", "Cairo", "Noto Sans Arabic", Tahoma, sans-serif`;
   }
   return `"${primary}", "Inter", system-ui, -apple-system, sans-serif`;
+}
+
+/** The brand's logo, for designs without the footer that usually carries it. */
+export function BrandLogo({
+  brand,
+  heightPx,
+  style,
+}: {
+  brand: TemplateBrandKit;
+  heightPx: number;
+  style?: CSSProperties;
+}) {
+  if (!brand.logoUrl) return null;
+  return (
+    <img
+      src={brand.logoUrl}
+      alt={brand.brandName}
+      style={{
+        alignSelf: 'flex-start',
+        height: heightPx,
+        width: 'auto',
+        maxWidth: heightPx * 6,
+        objectFit: 'contain',
+        ...style,
+      }}
+    />
+  );
 }
 
 export function TemplateCanvas({
@@ -29,6 +60,8 @@ export function TemplateCanvas({
   safeZoneTop = 0,
   safeZoneBottom = 0,
   safeZoneRight = 0,
+  backdropUrl,
+  seeThrough = false,
   children,
 }: {
   brand: TemplateBrandKit;
@@ -43,6 +76,10 @@ export function TemplateCanvas({
   safeZoneTop?: number;
   safeZoneBottom?: number;
   safeZoneRight?: number;
+  /** Picture that fills the canvas behind the content. */
+  backdropUrl?: string | null;
+  /** No background at all, for frames laid over a video. */
+  seeThrough?: boolean;
   children: ReactNode;
 }) {
   const tokens: ColorSchemeTokens = brand.schemes[scheme];
@@ -54,7 +91,8 @@ export function TemplateCanvas({
     height,
     position: 'relative',
     overflow: 'hidden',
-    backgroundColor: tokens.background,
+    isolation: 'isolate',
+    backgroundColor: seeThrough ? 'transparent' : tokens.background,
     color: tokens.text,
     fontFamily: resolveFontStack(brand, language, 'body'),
     display: 'flex',
@@ -68,6 +106,21 @@ export function TemplateCanvas({
 
   return (
     <div dir={rtl ? 'rtl' : 'ltr'} data-scheme={scheme} data-aspect={aspectRatio} style={rootStyle}>
+      {backdropUrl && !seeThrough ? (
+        <img
+          src={backdropUrl}
+          alt=""
+          style={{
+            position: 'absolute',
+            inset: 0,
+            zIndex: -1,
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+          }}
+        />
+      ) : null}
+
       {/* Subtle geometric accent bar */}
       <div
         style={{
@@ -80,7 +133,9 @@ export function TemplateCanvas({
         }}
       />
 
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>{children}</div>
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+        {children}
+      </div>
 
       {showFooter ? (
         <footer
@@ -121,7 +176,7 @@ export function TemplateCanvas({
               </span>
             )}
             <span style={{ fontWeight: 700, color: tokens.text }}>{brand.brandName}</span>
-            {brand.handle ? <span>{brand.handle}</span> : null}
+            {brand.handle ? <span dir="ltr">{brand.handle}</span> : null}
           </div>
           {slideIndex !== undefined && slideCount !== undefined ? (
             <span style={{ fontWeight: 700, color: tokens.accent }}>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseInline, parseMarkdownBlocks, type Inline } from './markdown-blocks';
+import { parseInline, parseMarkdownBlocks, type Inline } from './markdown';
 
 const text = (value: string): Inline => ({ type: 'text', text: value });
 
@@ -45,6 +45,34 @@ describe('parseInline', () => {
     expect(parseInline(source)).toEqual([text(source)]);
   });
 
+  it('reads __bold__, bold italic, titled, mail and in-page links', () => {
+    expect(parseInline('__a__ ***b***')).toEqual([
+      { type: 'strong', children: [text('a')] },
+      text(' '),
+      { type: 'strong', children: [{ type: 'em', children: [text('b')] }] },
+    ]);
+    for (const [source, href] of [
+      ['[x](https://a.test/p "Title")', 'https://a.test/p'],
+      ["[x](https://a.test/p 'Title')", 'https://a.test/p'],
+      ['[x](mailto:hi@a.test)', 'mailto:hi@a.test'],
+      ['[x](#costs)', '#costs'],
+      ['[x](https://a.test/Foo_(bar))', 'https://a.test/Foo_(bar)'],
+      ['[x](<https://a.test/a b>)', 'https://a.test/a%20b'],
+    ]) {
+      expect(parseInline(source ?? '')).toEqual([{ type: 'link', href, children: [text('x')] }]);
+    }
+  });
+
+  it('reads brackets inside image descriptions and link labels', () => {
+    expect(parseInline('![Chart \\[2026\\]](https://a.test/c.png)')).toEqual([
+      { type: 'image', src: 'https://a.test/c.png', alt: 'Chart [2026]' },
+    ]);
+    // A link cannot hold another link.
+    expect(parseInline('[see [1](https://a.test) now](https://b.test)')).toEqual([
+      { type: 'link', href: 'https://b.test', children: [text('see 1 now')] },
+    ]);
+  });
+
   it('shows escaped characters literally', () => {
     expect(parseInline('\\$5 and \\*not bold\\*')).toEqual([text('$5 and *not bold*')]);
   });
@@ -82,9 +110,52 @@ describe('parseMarkdownBlocks', () => {
         type: 'list',
         ordered: true,
         start: 3,
-        items: [[text('c')], [text('d wrapped')]],
+        items: [
+          { children: [text('c')], lists: [] },
+          { children: [text('d wrapped')], lists: [] },
+        ],
       },
       { type: 'paragraph', children: [text('After')] },
+    ]);
+  });
+
+  it('keeps nested bullets inside the numbered item they belong to', () => {
+    const bullets = (...items: string[]) => ({
+      type: 'list',
+      ordered: false,
+      start: 1,
+      items: items.map((item) => ({ children: [text(item)], lists: [] })),
+    });
+    const expected = [
+      {
+        type: 'list',
+        ordered: true,
+        start: 1,
+        items: [
+          { children: [text('a')], lists: [bullets('x', 'y')] },
+          { children: [text('b')], lists: [] },
+        ],
+      },
+    ];
+    expect(parseMarkdownBlocks('1. a\n   - x\n   - y\n2. b')).toEqual(expected);
+    expect(parseMarkdownBlocks('1. a\n\n   - x\n   - y\n\n2. b')).toEqual(expected);
+  });
+
+  it('keeps code fences verbatim, closed or not', () => {
+    expect(parseMarkdownBlocks('```sh\n# not a heading\n\n  - *x*\n```\nAfter')).toEqual([
+      { type: 'code', text: '# not a heading\n\n  - *x*' },
+      { type: 'paragraph', children: [text('After')] },
+    ]);
+    expect(parseMarkdownBlocks('~~~\nopen')).toEqual([{ type: 'code', text: 'open' }]);
+  });
+
+  it('keeps an escaped pipe inside its table cell', () => {
+    expect(parseMarkdownBlocks('| A | B |\n|---|---|\n| x \\| y | `p \\| q` |')).toEqual([
+      {
+        type: 'table',
+        header: [[text('A')], [text('B')]],
+        rows: [[[text('x | y')], [{ type: 'code', text: 'p | q' }]]],
+      },
     ]);
   });
 

@@ -4,6 +4,8 @@ import {
   claimNextKeyword,
   listAutopilotOrganizations,
   planAutopilotTick,
+  reclaimStaleKeywords,
+  ABANDONED_CLAIM_MINUTES,
   PIPELINE_EVENTS,
   TickRequestedDataSchema,
 } from '@scribe/core';
@@ -53,6 +55,14 @@ export const pipelineTick = inngest.createFunction(
         ? TickRequestedDataSchema.parse(event.data)
         : null;
 
+    // People start articles by hand with autopilot off, and those claims can be
+    // orphaned too, so the cron cleans up for everyone before pacing anyone.
+    if (!requested) {
+      await step.run('release-abandoned-claims', () =>
+        reclaimStaleKeywords(prisma, ABANDONED_CLAIM_MINUTES),
+      );
+    }
+
     // A manual request only narrows the run, to the organisation of the site
     // or user it names, both read from the database.
     const organizationIds = await step.run('list-organizations', () =>
@@ -77,10 +87,16 @@ export const pipelineTick = inngest.createFunction(
               { organizationId, ...plan.budget },
               'autopilot paused: monthly budget reserve reached',
             );
+          } else if (plan.skipped === 'no_api_key' || plan.reason) {
+            logger.warn(
+              { organizationId, skipped: plan.skipped, reason: plan.reason },
+              'autopilot is waiting for a person',
+            );
           }
           organizations.push({
             organizationId,
             skipped: plan.skipped,
+            ...(plan.reason ? { reason: plan.reason } : {}),
             reclaimed: plan.reclaimed,
             ...(plan.budget ?? {}),
           });

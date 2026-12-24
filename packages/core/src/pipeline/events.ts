@@ -21,6 +21,7 @@ import { VoiceoverTrackSchema } from '../speech/voiceover-track';
 export const PIPELINE_EVENTS = {
   keywordClaimed: 'scribe/keyword.claimed',
   articleDrafted: 'scribe/article.drafted',
+  regenerateRequested: 'scribe/article.regenerate.requested',
   discoveryRequested: 'scribe/discovery.requested',
   tickRequested: 'scribe/pipeline.tick.requested',
   /** Named exactly as Spec §10.1.1 names it. */
@@ -42,6 +43,8 @@ export const KeywordClaimedDataSchema = z.object({
   claimedAt: z.string().datetime(),
   /** Correlates every claim emitted by one tick run. */
   tickId: z.string().min(1),
+  /** What the person who asked for this article typed for the writer. */
+  instructions: z.string().max(4000).optional(),
 });
 export type KeywordClaimedData = z.infer<typeof KeywordClaimedDataSchema>;
 
@@ -64,6 +67,13 @@ export const ArticleDraftedDataSchema = z.object({
   }),
 });
 export type ArticleDraftedData = z.infer<typeof ArticleDraftedDataSchema>;
+
+/** A person asked for a rewrite. Who, and when, is in the audit log. */
+export const RegenerateRequestedDataSchema = z.object({
+  articleId: z.string().min(1),
+  comments: z.string().max(4000).optional(),
+});
+export type RegenerateRequestedData = z.infer<typeof RegenerateRequestedDataSchema>;
 
 export const DiscoveryRequestedDataSchema = z.object({
   siteId: z.string().min(1),
@@ -138,6 +148,11 @@ export const AssetRenderRequestedDataSchema = z.object({
   version: z.number().int().positive(),
   /** Reels only: one entry per scene. */
   voiceover: z.array(VoiceoverTrackSchema).optional(),
+  /** Reels only: background track, and the scenes whose picture moves. */
+  musicFileId: z.string().min(1).nullish(),
+  clips: z
+    .array(z.object({ sceneIndex: z.number().int().nonnegative(), mediaFileId: z.string().min(1) }))
+    .optional(),
 });
 export type AssetRenderRequestedData = z.infer<typeof AssetRenderRequestedDataSchema>;
 

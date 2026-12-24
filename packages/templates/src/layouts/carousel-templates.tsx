@@ -1,6 +1,7 @@
 import { defineTemplate } from '../registry';
+import { swipeHint } from '../labels';
 import { fitTextSlot } from '../text-fit';
-import { isRtlLanguage, type TemplateRenderProps } from '../types';
+import type { TemplateRenderProps } from '../types';
 import { TemplateCanvas, resolveFontStack } from './shared';
 
 const CAROUSEL_SLOTS = {
@@ -16,16 +17,24 @@ function CarouselSlideBody({
   variant,
 }: TemplateRenderProps & { variant: 'bold' | 'minimal' | 'card' }) {
   const tokens = brand.schemes[scheme];
-  const rtl = isRtlLanguage(language);
   const layout = data.layout ?? 'point';
   const headline = data.headline ?? '';
-  const hFit = fitTextSlot(headline, CAROUSEL_SLOTS.headline);
+  const quote = data.quote ?? headline;
+  const hFit = fitTextSlot(layout === 'quote' ? quote : headline, CAROUSEL_SLOTS.headline);
   const bFit = fitTextSlot(data.body ?? '', CAROUSEL_SLOTS.body);
   const isFirst = (data.slideIndex ?? 0) === 0;
 
   if (layout === 'stat') {
     return (
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 28 }}>
+      <div
+        style={{
+          flex: 1,
+          display: 'flex',
+          flexDirection: 'column',
+          justifyContent: 'center',
+          gap: 28,
+        }}
+      >
         <div
           style={{
             fontFamily: resolveFontStack(brand, language, 'heading'),
@@ -46,8 +55,18 @@ function CarouselSlideBody({
 
   if (layout === 'quote') {
     return (
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 28 }}>
-        <div style={{ fontSize: 96, lineHeight: 0.7, color: tokens.accent, fontWeight: 800 }}>“</div>
+      <div
+        style={{
+          flex: 1,
+          display: 'flex',
+          flexDirection: 'column',
+          justifyContent: 'center',
+          gap: 28,
+        }}
+      >
+        <div style={{ fontSize: 96, lineHeight: 0.7, color: tokens.accent, fontWeight: 800 }}>
+          “
+        </div>
         <blockquote
           style={{
             margin: 0,
@@ -57,7 +76,7 @@ function CarouselSlideBody({
             fontWeight: 700,
           }}
         >
-          {data.quote ?? headline}
+          {quote}
         </blockquote>
         {data.attribution ? (
           <div style={{ fontSize: 28, color: tokens.textMuted }}>— {data.attribution}</div>
@@ -68,7 +87,15 @@ function CarouselSlideBody({
 
   if (layout === 'list' && data.items && data.items.length > 0) {
     return (
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 28 }}>
+      <div
+        style={{
+          flex: 1,
+          display: 'flex',
+          flexDirection: 'column',
+          justifyContent: 'center',
+          gap: 28,
+        }}
+      >
         <h2
           style={{
             margin: 0,
@@ -129,7 +156,8 @@ function CarouselSlideBody({
           display: 'flex',
           flexDirection: 'column',
           justifyContent: 'center',
-          alignItems: rtl ? 'flex-end' : 'flex-start',
+          // Follows the reading direction by itself.
+          alignItems: 'flex-start',
           gap: 32,
           backgroundColor: tokens.surface,
           border: `2px solid ${tokens.border}`,
@@ -148,19 +176,21 @@ function CarouselSlideBody({
         >
           {headline}
         </h2>
-        <span
-          style={{
-            display: 'inline-block',
-            padding: '20px 38px',
-            borderRadius: brand.cornerRadiusPx,
-            backgroundColor: tokens.primary,
-            color: tokens.onPrimary,
-            fontSize: 32,
-            fontWeight: 700,
-          }}
-        >
-          {data.ctaText ?? data.body ?? 'Save & Share'}
-        </span>
+        {data.ctaText ? (
+          <span
+            style={{
+              display: 'inline-block',
+              padding: '20px 38px',
+              borderRadius: brand.cornerRadiusPx,
+              backgroundColor: tokens.primary,
+              color: tokens.onPrimary,
+              fontSize: 32,
+              fontWeight: 700,
+            }}
+          >
+            {data.ctaText}
+          </span>
+        ) : null}
       </div>
     );
   }
@@ -169,6 +199,7 @@ function CarouselSlideBody({
     <div
       style={{
         flex: 1,
+        minHeight: 0,
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'center',
@@ -189,13 +220,19 @@ function CarouselSlideBody({
       {variant === 'bold' && data.imageUrl ? (
         <div
           style={{
-            height: 360,
+            // Smaller when the words need the room.
+            flex: '0 1 360px',
+            minHeight: 0,
             borderRadius: brand.cornerRadiusPx,
             overflow: 'hidden',
             border: `2px solid ${tokens.border}`,
           }}
         >
-          <img src={data.imageUrl} alt={headline} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+          <img
+            src={data.imageUrl}
+            alt={headline}
+            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+          />
         </div>
       ) : null}
       <h1
@@ -211,13 +248,20 @@ function CarouselSlideBody({
         {headline}
       </h1>
       {data.body ? (
-        <p style={{ margin: 0, fontSize: bFit.fittedFontPx, lineHeight: 1.45, color: tokens.textMuted }}>
+        <p
+          style={{
+            margin: 0,
+            fontSize: bFit.fittedFontPx,
+            lineHeight: 1.45,
+            color: tokens.textMuted,
+          }}
+        >
           {data.body}
         </p>
       ) : null}
       {isFirst ? (
         <div style={{ marginTop: 12, fontSize: 24, fontWeight: 700, color: tokens.accent }}>
-          {rtl ? 'اسحب لليسار ←' : 'Swipe →'}
+          {swipeHint(language)}
         </div>
       ) : null}
     </div>

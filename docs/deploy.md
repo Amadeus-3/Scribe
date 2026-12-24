@@ -21,12 +21,12 @@ The VPS never builds anything. CI builds the image on GitHub, the VPS pulls it.
 
 ## Requirements
 
-- Ubuntu 22.04 or 24.04, **2 GB RAM minimum** (4 GB comfortable), 20 GB disk.
+- Ubuntu 22.04 or 24.04, **4 GB RAM minimum** (8 GB comfortable), 40 GB disk.
 - A domain (or subdomain) you control, e.g. `scribe.example.com`.
 - Optional: an SMTP provider (Resend, Postmark, Mailgun, SES, your mail host)
   so invitations, password resets and the review digest can be emailed. Set it
   from the dashboard whenever you like; nothing in setup depends on it.
-- OpenRouter and Gemini API keys.
+- An OpenRouter API key (text, images, voice, music and video).
 
 ## 1. DNS
 
@@ -100,7 +100,7 @@ secrets on the server with:
 
 ```bash
 openssl rand -base64 32   # AUTH_SECRET, and separately ENCRYPTION_KEY
-openssl rand -base64 24   # POSTGRES_PASSWORD
+openssl rand -hex 24      # POSTGRES_PASSWORD (hex: a / or + would break the database URL)
 openssl rand -hex 32      # INNGEST_EVENT_KEY, and separately INNGEST_SIGNING_KEY
 ```
 
@@ -116,8 +116,8 @@ worker and renderer share. There is nothing to set for it. (To use S3 or R2
 instead, set `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID` and
 `S3_SECRET_ACCESS_KEY`.)
 
-The renderer runs Chromium and ffmpeg and is capped at 2 GB of memory (a reel
-peaks around 1.3 GB). On a box with little free memory and no swap, add a swap
+The renderer runs Chromium and ffmpeg and is capped at 3 GB of memory (a reel
+with moving pictures can pass 2 GB). On a box with little free memory and no swap, add a swap
 file before the first deploy that includes it:
 
 ```bash
@@ -215,7 +215,7 @@ before you can get to it, set `SETUP_TOKEN` in `.env` (any string of 8+
 characters) and the page will ask for it.
 
 From there: Settings → Email (optional, with "Send test email to me"), the
-OpenRouter and Gemini keys, a site, and invitations from the Team page. Every
+OpenRouter key, a site, and invitations from the Team page. Every
 invitation is a link; Scribe emails it when SMTP is configured and always shows
 it to you to pass on by hand. The invitee opens it, chooses a password, and is
 in. Nobody can sign up on their own.
@@ -230,13 +230,14 @@ ssh -i ~/.ssh/scribe_deploy -L 8288:127.0.0.1:8288 deploy@YOUR_VPS_IP
 
 Open http://localhost:8288 → **Apps**. `scribe` must list `pipeline-tick`,
 `article-autodraft`, `discovery-run`, `discovery-weekly`, `review-digest`,
-`publish-run`. An empty list means the server could not sync the worker: check
+`publish-run` among others, and `scribe-renderer` must list `render-asset`. An
+empty list means the server could not sync the worker: check
 
 ```bash
 docker compose -f /opt/scribe/docker-compose.yml logs inngest worker | tail -n 50
 ```
 
-Then in the dashboard: Settings → fill the OpenRouter/Gemini keys if not in
+Then in the dashboard: Settings → fill the OpenRouter key if not in
 `.env`, create a site with its CMS credentials and a style guide, add a few
 keywords, and turn on **Autopilot** globally and on the site. The dashboard's
 autopilot panel shows the next tick's decision and why it is or isn't drafting.
@@ -293,34 +294,65 @@ columns is not supported.
 
 ### Backups
 
-Nightly database dump, kept 14 days. As `deploy`:
+The `backup` service writes a database dump to `backups/` in the stack folder
+every night and keeps 14 days. Each deploy also writes one before it migrates
+(`before-sha-….sql.gz`, the last five). Check that last night's is there:
 
 ```bash
-mkdir -p /opt/scribe/backups && (crontab -l 2>/dev/null; echo '15 3 * * * docker exec scribe-postgres pg_dump -U scribe scribe | gzip > /opt/scribe/backups/scribe-$(date +\%F).sql.gz && find /opt/scribe/backups -name "*.sql.gz" -mtime +14 -delete') | crontab -
+ls -lh backups
 ```
 
-Restore:
-
-```bash
-gunzip -c /opt/scribe/backups/scribe-YYYY-MM-DD.sql.gz | docker exec -i scribe-postgres psql -U scribe scribe
-```
-
-Images and videos live in the `scribe_media` volume. Back it up too, for
+Those files are on the same disk as the database, so also copy them, the media
+and `.env` (it holds `ENCRYPTION_KEY`) to another machine. From your laptop, for
 example weekly:
 
 ```bash
-docker run --rm -v scribe_scribe_media:/media:ro -v /opt/scribe/backups:/out alpine tar czf /out/media-$(date +%F).tar.gz -C /media .
+rsync -az deploy@YOUR_VPS_IP:/opt/scribe/backups/ ~/scribe-backups/
+```
+
+```bash
+ssh deploy@YOUR_VPS_IP 'docker run --rm -v scribe_scribe_media:/media:ro alpine tar cz -C /media .' > ~/scribe-backups/media-$(date +%F).tar.gz
 ```
 
 (The volume name starts with the compose project name, usually the stack
 folder's name: check with `docker volume ls | grep media`.)
 
-Also back up `/opt/scribe/.env` (it holds `ENCRYPTION_KEY`) off the box.
+**Restore.** This replaces everything in the database. Try it once on a spare
+machine before you need it. Stop what writes to the database:
+
+```bash
+docker compose stop web worker renderer inngest backup
+```
+
+Empty the database (a dump does not load over existing tables):
+
+```bash
+docker compose exec postgres sh -c 'dropdb -U scribe scribe && createdb -U scribe scribe'
+```
+
+Load the dump. It stops at the first error and then changes nothing:
+
+```bash
+gunzip -c backups/scribe-YYYY-MM-DD.sql.gz | docker compose exec -T postgres psql -q -U scribe -v ON_ERROR_STOP=1 --single-transaction scribe
+```
+
+Start everything again:
+
+```bash
+docker compose up -d
+```
+
+### Alerts
+
+Set `ALERT_WEBHOOK_URL` in `.env` to a Slack or Discord incoming webhook, then
+run `docker compose up -d`. Scribe posts there when a draft, publish or render
+fails for good. Add an outside check too (UptimeRobot, for example) on
+`https://<DOMAIN>/login`: a server that is down cannot report it.
 
 ### Updating the host
 
 ```bash
-sudo apt-get update && sudo apt-get upgrade -y && docker compose pull && docker compose up -d
+sudo apt-get update && sudo apt-get upgrade -y
 ```
 
 ## Troubleshooting

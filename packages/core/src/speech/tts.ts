@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import type { VoiceModel } from '../ai/media-models';
+import { openRouterMediaRequest } from '../ai/openrouter-http';
 
 export const WordTimestampSchema = z.object({
   word: z.string(),
@@ -37,12 +39,14 @@ export interface TtsProvider {
  */
 export function hashVoiceoverCacheKey(args: {
   provider: string;
+  model?: string;
   voiceId: string;
   text: string;
   speed: number;
 }): string {
   const normalized = JSON.stringify({
     provider: args.provider,
+    model: args.model,
     voiceId: args.voiceId,
     text: args.text.trim(),
     speed: Number(args.speed.toFixed(2)),
@@ -72,25 +76,37 @@ export function buildSilentWavHeader(durationMs: number, sampleRate = 16000): Bu
   return Buffer.concat([header, Buffer.alloc(Math.min(dataSize, 4096))]);
 }
 
-/** Real length of a PCM WAV, or null if it is not one. */
-export function wavDurationMs(bytes: Buffer): number | null {
-  if (bytes.byteLength < 44 || bytes.toString('ascii', 0, 4) !== 'RIFF') return null;
-  let offset = 12;
-  let byteRate = 0;
-  while (offset + 8 <= bytes.byteLength) {
-    const id = bytes.toString('ascii', offset, offset + 4);
-    const size = bytes.readUInt32LE(offset + 4);
-    if (id === 'fmt ' && offset + 20 <= bytes.byteLength)
-      byteRate = bytes.readUInt32LE(offset + 16);
-    if (id === 'data') {
-      if (byteRate === 0) return null;
-      // Streamed WAVs declare a placeholder size, so trust the bytes we have.
-      const available = Math.min(size, bytes.byteLength - offset - 8);
-      return Math.round((available / byteRate) * 1000);
-    }
-    offset += 8 + size + (size % 2);
+const MP3_KBPS = {
+  v1: [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320],
+  v2: [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160],
+} as const;
+const MP3_SAMPLE_RATES = [44100, 48000, 32000] as const;
+
+/** Real length of an MP3, read frame by frame, or null if it is not one. */
+export function mp3DurationMs(bytes: Buffer): number | null {
+  let offset = 0;
+  if (bytes.byteLength >= 10 && bytes.toString('latin1', 0, 3) === 'ID3') {
+    // The tag's size is stored in 7-bit bytes.
+    const size = [6, 7, 8, 9].reduce((sum, at) => sum * 128 + (bytes.readUInt8(at) & 0x7f), 0);
+    offset = 10 + size;
   }
-  return null;
+  let seconds = 0;
+  while (offset + 4 <= bytes.byteLength) {
+    const header = bytes.readUInt32BE(offset);
+    const version = (header >>> 19) & 3; // 3 = MPEG 1, 2 = MPEG 2, 0 = MPEG 2.5
+    const isLayer3 = header >>> 21 === 0x7ff && ((header >>> 17) & 3) === 1 && version !== 1;
+    const kbps = MP3_KBPS[version === 3 ? 'v1' : 'v2'][(header >>> 12) & 15];
+    const baseRate = MP3_SAMPLE_RATES[(header >>> 10) & 3];
+    if (!isLayer3 || !kbps || !baseRate) {
+      offset += 1;
+      continue;
+    }
+    const sampleRate = baseRate / (version === 3 ? 1 : version === 2 ? 2 : 4);
+    const samples = version === 3 ? 1152 : 576;
+    seconds += samples / sampleRate;
+    offset += Math.floor((samples * kbps * 125) / sampleRate) + ((header >>> 9) & 1);
+  }
+  return seconds > 0 ? Math.round(seconds * 1000) : null;
 }
 
 export function estimateProportionalWordTimestamps(
@@ -143,149 +159,80 @@ export class MockTtsProvider implements TtsProvider {
   }
 }
 
-/** ElevenLabs TTS with native `/with-timestamps` word alignment (M0 decision D5). */
-export class ElevenLabsTtsProvider implements TtsProvider {
-  readonly id = 'elevenlabs';
+const TimedSpeechSchema = z.object({
+  audio: z.string().min(1),
+  words: z.array(z.object({ text: z.string(), start: z.number(), end: z.number() })).default([]),
+});
+const SPEECH_TIMEOUT_MS = 120_000;
+
+/** Any voice model on OpenRouter; `model` says what it can do. */
+export class OpenRouterTtsProvider implements TtsProvider {
+  readonly id = 'openrouter';
 
   constructor(
     private readonly apiKey: string,
+    private readonly model: VoiceModel,
     private readonly fetchFn: typeof fetch = fetch,
   ) {}
 
+  /** The speed this model will really speak at. */
+  speedFor(requested = 1): number {
+    const range = this.model.speed;
+    return range ? Math.min(range.max, Math.max(range.min, requested)) : 1;
+  }
+
   async synthesize(input: TtsSynthesizeInput): Promise<TtsSynthesizeResult> {
-    const speed = input.speed ?? 1;
-    const url = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(input.voiceId)}/with-timestamps`;
-    const res = await this.fetchFn(url, {
-      method: 'POST',
-      headers: {
-        'xi-api-key': this.apiKey,
-        'Content-Type': 'application/json',
+    const { id: model, voices, wordTimings } = this.model;
+    const speed = this.speedFor(input.speed);
+    const voice = input.voiceId === 'default' ? voices[0] : input.voiceId;
+    const response = await openRouterMediaRequest({
+      apiKey: this.apiKey,
+      path: '/audio/speech',
+      model,
+      body: {
+        model,
+        input: input.text,
+        response_format: 'mp3',
+        ...(voice ? { voice } : {}),
+        ...(speed !== 1 ? { speed } : {}),
+        ...(wordTimings ? { timestamp_granularities: ['word'] } : {}),
       },
-      body: JSON.stringify({
-        text: input.text,
-        model_id: 'eleven_multilingual_v2',
-        voice_settings: { stability: 0.5, similarity_boost: 0.75, speed },
-      }),
+      timeoutMs: SPEECH_TIMEOUT_MS,
+      fetchFn: this.fetchFn,
     });
 
-    if (!res.ok) {
-      throw new Error(`ElevenLabs TTS failed with HTTP ${res.status}`);
-    }
-
-    const json = (await res.json()) as {
-      audio_base64: string;
-      alignment?: {
-        characters: string[];
-        character_start_times_seconds: number[];
-        character_end_times_seconds: number[];
-      };
-    };
-
-    const audioBytes = Buffer.from(json.audio_base64, 'base64');
-    const words: WordTimestamp[] = [];
-
-    if (json.alignment && json.alignment.characters.length > 0) {
-      const chars = json.alignment.characters;
-      const starts = json.alignment.character_start_times_seconds;
-      const ends = json.alignment.character_end_times_seconds;
-      let buf = '';
-      let wordStart = 0;
-      let wordEnd = 0;
-
-      for (let i = 0; i < chars.length; i += 1) {
-        const ch = chars[i] ?? '';
-        const s = Math.round((starts[i] ?? 0) * 1000);
-        const e = Math.round((ends[i] ?? 0) * 1000);
-        if (/\s/.test(ch)) {
-          if (buf.length > 0) {
-            words.push({ word: buf, startMs: wordStart, endMs: Math.max(wordStart + 1, wordEnd) });
-            buf = '';
-          }
-        } else {
-          if (buf.length === 0) wordStart = s;
-          wordEnd = e;
-          buf += ch;
-        }
-      }
-      if (buf.length > 0) {
-        words.push({ word: buf, startMs: wordStart, endMs: Math.max(wordStart + 1, wordEnd) });
-      }
-    }
-
-    const lastEnd =
-      words[words.length - 1]?.endMs ??
-      Math.max(1500, Math.round((input.text.split(/\s+/).length / 2.5) * 1000));
-    const finalWords =
-      words.length > 0 ? words : estimateProportionalWordTimestamps(input.text, lastEnd);
+    // With timings the reply is JSON; without, it is the audio itself.
+    const timed = wordTimings ? TimedSpeechSchema.parse(await response.json()) : null;
+    const audioBytes = timed
+      ? Buffer.from(timed.audio, 'base64')
+      : Buffer.from(await response.arrayBuffer());
+    const nativeWords = (timed?.words ?? []).flatMap(({ text, start, end }) => {
+      const word = text.trim();
+      const startMs = Math.max(0, Math.round(start * 1000));
+      return word ? [{ word, startMs, endMs: Math.max(startMs + 1, Math.round(end * 1000)) }] : [];
+    });
+    const audioMs = mp3DurationMs(audioBytes);
+    if (audioMs === null) throw new Error(`${model} returned audio that is not an MP3.`);
+    const durationMs = Math.max(audioMs, nativeWords.at(-1)?.endMs ?? 0);
 
     return {
       provider: this.id,
       voiceId: input.voiceId,
       cacheKey: hashVoiceoverCacheKey({
         provider: this.id,
+        model,
         voiceId: input.voiceId,
         text: input.text,
         speed,
       }),
       mimeType: 'audio/mpeg',
       audioBytes,
-      durationMs: lastEnd,
-      words: finalWords,
-      nativeTimestamps: words.length > 0,
-    };
-  }
-}
-
-/** OpenAI Audio Speech provider with proportional alignment fallback. */
-export class OpenAiTtsProvider implements TtsProvider {
-  readonly id = 'openai';
-
-  constructor(
-    private readonly apiKey: string,
-    private readonly fetchFn: typeof fetch = fetch,
-  ) {}
-
-  async synthesize(input: TtsSynthesizeInput): Promise<TtsSynthesizeResult> {
-    const speed = input.speed ?? 1;
-    const res = await this.fetchFn('https://api.openai.com/v1/audio/speech', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${this.apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'gpt-4o-mini-tts',
-        voice: input.voiceId || 'alloy',
-        input: input.text,
-        speed,
-        response_format: 'wav',
-      }),
-    });
-
-    if (!res.ok) {
-      throw new Error(`OpenAI TTS failed with HTTP ${res.status}`);
-    }
-
-    const audioBytes = Buffer.from(await res.arrayBuffer());
-    const wordLen = Math.max(1, input.text.trim().split(/\s+/).filter(Boolean).length);
-    const durationMs =
-      wavDurationMs(audioBytes) ?? Math.max(1500, Math.round((wordLen / (2.5 * speed)) * 1000));
-    const words = estimateProportionalWordTimestamps(input.text, durationMs);
-
-    return {
-      provider: this.id,
-      voiceId: input.voiceId,
-      cacheKey: hashVoiceoverCacheKey({
-        provider: this.id,
-        voiceId: input.voiceId,
-        text: input.text,
-        speed,
-      }),
-      mimeType: 'audio/wav',
-      audioBytes,
       durationMs,
-      words,
-      nativeTimestamps: false,
+      words:
+        nativeWords.length > 0
+          ? nativeWords
+          : estimateProportionalWordTimestamps(input.text, durationMs),
+      nativeTimestamps: nativeWords.length > 0,
     };
   }
 }

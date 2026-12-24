@@ -25,5 +25,10 @@ declare module 'next-auth/jwt' {
     organizationId?: string;
     /** Epoch ms of the last role/status re-read from the database. */
     accessCheckedAt?: number;
+    /**
+     * When the password had last been set at sign-in (epoch ms, 0 for never).
+     * Absent on tokens from before this was saved.
+     */
+    passwordChangedAt?: number;
   }
 }

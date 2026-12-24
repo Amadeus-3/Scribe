@@ -23,7 +23,7 @@ interface PlaywrightBrowserLike {
         html: string,
         options?: { waitUntil?: 'load' | 'domcontentloaded' },
       ): Promise<void>;
-      screenshot(options: { type: 'png' }): Promise<Buffer>;
+      screenshot(options: { type: 'png'; omitBackground?: boolean }): Promise<Buffer>;
     }>;
     close(): Promise<void>;
   }>;
@@ -80,7 +80,10 @@ export class PlaywrightChromiumRenderer implements Renderer {
         }
         await page.setViewportSize({ width: frame.width, height: frame.height });
         await page.setContent(frame.html, { waitUntil: 'load' });
-        const pngBytes = await page.screenshot({ type: 'png' });
+        const pngBytes = await page.screenshot({
+          type: 'png',
+          omitBackground: frame.transparent ?? false,
+        });
 
         results.push({
           role: job.frames.length === 1 ? 'cover' : 'slide',

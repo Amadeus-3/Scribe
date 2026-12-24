@@ -17,6 +17,7 @@ export * from './auth/human-actor';
 export * from './auth/mcp-actor';
 export * from './auth/password';
 export * from './auth/auth-token';
+export * from './auth/rate-limit';
 
 // Observability
 export * from './observability/logger';
@@ -39,9 +40,11 @@ export * from './tenancy/scope';
 // Pipeline (autopilot)
 export * from './pipeline/pacing';
 export * from './pipeline/events';
+export * from './pipeline/inngest-server';
 
 // Notifications
 export * from './notify/review-digest';
+export * from './notify/failure-alert';
 export * from './notify/mailer';
 export * from './notify/email-config';
 export * from './notify/test-email';
@@ -50,7 +53,12 @@ export * from './notify/auth-emails';
 // AI providers
 export * from './ai/openrouter';
 export * from './ai/openrouter-chat';
-export * from './ai/gemini-image';
+export * from './ai/media-models';
+export * from './ai/media-catalog';
+export * from './ai/openrouter-http';
+export * from './ai/openrouter-image';
+export * from './ai/openrouter-music';
+export * from './ai/openrouter-video';
 export * from './ai/style-guide-suggester';
 export * from './ai/article-drafter';
 
@@ -87,6 +95,7 @@ export * from './services/style-guide-service';
 export * from './services/keyword-service';
 export * from './services/article-service';
 export * from './services/article-image-file';
+export * from './services/publish-recovery';
 export * from './services/settings-service';
 export * from './services/provider-credential-service';
 export * from './services/keyword-discovery-service';
@@ -106,6 +115,7 @@ export * from './media/media-service';
 export * from './brand/palette';
 export * from './brand/schemas';
 export * from './brand/brand-kit-service';
+export * from './brand/brand-logo';
 export * from './brand/brand-extract';
 
 // Rendering
@@ -121,6 +131,7 @@ export * from './assets/spec-generator';
 export * from './assets/image-pool';
 export * from './assets/asset-service';
 export * from './assets/content-service';
+export * from './assets/reel-media';
 export * from './export/zip';
 export * from './export/watermark';
 export * from './export/bundle';
@@ -133,6 +144,7 @@ export * from './calendar/calendar-service';
 
 // Client approval links
 export * from './client-share/client-share-service';
+export * from './client-share/client-feedback-email';
 
 // Campaigns, Slide Decks (PPTX), TTS & Reel Timeline
 export * from './campaign/schemas';

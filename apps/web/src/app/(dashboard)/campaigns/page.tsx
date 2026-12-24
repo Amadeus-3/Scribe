@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { can, listCampaigns, prisma } from '@scribe/core';
 import { requireActor } from '@/lib/session';
 import { getActiveBrandContext } from '@/lib/brand-context';
+import { CAMPAIGN_SOURCE_LABELS } from '@/lib/format-labels';
 import {
   Badge,
   Card,
@@ -29,14 +30,14 @@ export default async function CampaignsPage() {
         description={
           activeBrand
             ? `One brief feeding posts, carousels, stories, decks, and reels for ${activeBrand.name}.`
-            : 'Multi-format brand campaigns across accessible brands.'
+            : 'One brief feeding posts, carousels, stories, decks and reels, for all your brands.'
         }
       />
 
       <div className="grid gap-4 lg:grid-cols-[1.2fr_380px]">
         <Card
           title={`Campaigns (${campaigns.length})`}
-          description="Each asset inside a campaign keeps its own independent review gate."
+          description="Every piece in a campaign is reviewed on its own."
         >
           {campaigns.length === 0 ? (
             <EmptyState
@@ -49,8 +50,8 @@ export default async function CampaignsPage() {
                 <thead>
                   <tr className="border-b border-border text-left text-xs text-muted">
                     <th className="pb-2 font-medium">Campaign</th>
-                    <th className="pb-2 font-medium">Source</th>
-                    <th className="pb-2 font-medium">Assets</th>
+                    <th className="pb-2 font-medium">Made from</th>
+                    <th className="pb-2 font-medium">Pieces</th>
                     <th className="pb-2 font-medium">Status</th>
                     <th className="pb-2 font-medium">Cost</th>
                     <th className="pb-2 text-right font-medium">Action</th>
@@ -68,7 +69,7 @@ export default async function CampaignsPage() {
                         </Link>
                       </td>
                       <td>
-                        <Badge tone="muted">{c.source}</Badge>
+                        <Badge tone="muted">{CAMPAIGN_SOURCE_LABELS[c.source]}</Badge>
                       </td>
                       <td className="text-xs tabular-nums text-muted">{c.assetCount}</td>
                       <td>
@@ -195,7 +196,9 @@ export default async function CampaignsPage() {
               </div>
             </ActionForm>
           ) : (
-            <p className="text-xs text-muted">Onboard a brand first or check permissions.</p>
+            <p className="text-xs text-muted">
+              {canCreate ? 'Add a brand first.' : 'Your role cannot create campaigns.'}
+            </p>
           )}
         </Card>
       </div>

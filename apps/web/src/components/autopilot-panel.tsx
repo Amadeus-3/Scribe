@@ -1,8 +1,11 @@
 import Link from 'next/link';
 import {
+  NO_API_KEY_MESSAGE,
   prisma,
   decidePacing,
+  getAutopilotPause,
   getSettings,
+  hasOpenRouterApiKey,
   listAutopilotSites,
   listAutopilotSitesBlockedOnStyleGuide,
   loadSiteThroughput,
@@ -13,6 +16,7 @@ import {
 import { Card, Badge, buttonClass } from '@/components/ui';
 import { GateLine } from '@/components/brand';
 import { ActionForm } from '@/components/action-form';
+import { describeNextRun } from '@/lib/next-run';
 import { runAutopilotNowAction } from '@/server/actions';
 
 /**
@@ -25,6 +29,7 @@ import { runAutopilotNowAction } from '@/server/actions';
 
 const REASON_LABEL: Record<PacingDecision['reason'], string> = {
   ok: 'Drafting next tick',
+  already_writing: 'Writing an article',
   paused: 'Paused (0 / week)',
   outside_run_window: 'Outside run window',
   weekly_target_met: 'Weekly target met',
@@ -33,18 +38,19 @@ const REASON_LABEL: Record<PacingDecision['reason'], string> = {
   no_queued_keywords: 'No keywords queued',
 };
 
-function formatShortWhen(date: Date | null): string {
-  if (!date) return '—';
-  return date.toISOString().slice(11, 16) + ' UTC';
+function formatDayAndTime(iso: string): string {
+  return `${iso.slice(0, 10)} at ${iso.slice(11, 16)} UTC`;
 }
 
 export async function AutopilotPanel({ canRun, actor }: { canRun: boolean; actor: Actor }) {
   // Settings, sites and pacing are all the signed-in organisation's own.
   const { organizationId } = actor;
-  const [settings, sites, blocked] = await Promise.all([
+  const [settings, sites, blocked, hasKey, pause] = await Promise.all([
     getSettings(prisma, organizationId),
     listAutopilotSites(prisma, organizationId),
     listAutopilotSitesBlockedOnStyleGuide(prisma, organizationId),
+    hasOpenRouterApiKey(prisma, organizationId),
+    getAutopilotPause(prisma, organizationId),
   ]);
 
   const throughput = await loadSiteThroughput(
@@ -54,6 +60,7 @@ export async function AutopilotPanel({ canRun, actor }: { canRun: boolean; actor
     rollingWindowStart(new Date()),
   );
 
+  const now = new Date();
   const rows = sites.map((site) => {
     const stats = throughput.get(site.id);
     const target = site.articlesPerWeek ?? settings.autopilot_articles_per_week;
@@ -65,23 +72,25 @@ export async function AutopilotPanel({ canRun, actor }: { canRun: boolean; actor
         runWindow: settings.autopilot_run_window,
       },
       {
-        now: new Date(),
+        now,
         articlesInWindow: stats?.articlesInWindow ?? 0,
         lastArticleAt: stats?.lastArticleAt ?? null,
         unreviewed: stats?.unreviewed ?? 0,
         queuedKeywords: stats?.queuedKeywords ?? 0,
+        inProgress: stats?.inProgress ?? 0,
       },
     );
     return { site, target, stats, decision };
   });
 
-  const earliestEligible =
-    rows
-      .map((r) => r.decision.detail.nextEligibleAt)
-      .filter((d): d is Date => d instanceof Date)
-      .sort((a, b) => a.getTime() - b.getTime())[0] ?? null;
+  const slots = rows.map(({ decision }) => ({
+    ready: decision.slots > 0,
+    nextAt: decision.detail.nextEligibleAt,
+  }));
 
-  const isRunning = settings.autopilot_enabled && rows.length > 0;
+  // What a person has to fix before anything more is written.
+  const problem = hasKey ? pause?.reason : NO_API_KEY_MESSAGE;
+  const isRunning = settings.autopilot_enabled && rows.length > 0 && !problem;
 
   return (
     <Card
@@ -96,18 +105,38 @@ export async function AutopilotPanel({ canRun, actor }: { canRun: boolean; actor
             aria-hidden="true"
             className={`size-[7px] rounded-full ${isRunning ? 'bg-accent' : 'border border-muted'}`}
           />
-          <span>{settings.autopilot_enabled ? (rows.length > 0 ? 'running' : 'idle') : 'off'}</span>
+          <span>
+            {!settings.autopilot_enabled
+              ? 'off'
+              : problem
+                ? 'waiting for you'
+                : rows.length > 0
+                  ? 'running'
+                  : 'idle'}
+          </span>
         </span>
       }
     >
-      <div className="grid gap-3.5">
+      <div className="grid grid-cols-1 gap-3.5">
         <GateLine />
+
+        {settings.autopilot_enabled && problem ? (
+          <p
+            role="status"
+            className="rounded-[4px] border border-warn bg-warn/12 px-3 py-2 text-xs leading-5 text-warn"
+          >
+            Autopilot is waiting. {problem}
+            {hasKey && pause
+              ? ` Your keywords are safe. Once it is fixed, run it below, or it tries again by itself on ${formatDayAndTime(pause.until)}.`
+              : ''}
+          </p>
+        ) : null}
 
         <div className="grid grid-cols-3 gap-2 text-xs text-muted">
           <div>
             <div>Next run</div>
             <div className="mt-0.5 font-mono text-[13px] font-medium text-fg">
-              {isRunning ? formatShortWhen(earliestEligible) : '—'}
+              {isRunning ? describeNextRun(slots, now) : '—'}
             </div>
           </div>
           <div>
@@ -154,13 +183,13 @@ export async function AutopilotPanel({ canRun, actor }: { canRun: boolean; actor
             </Link>
           </div>
         ) : (
-          <ul className="grid gap-2 border-t border-border pt-3">
-            {rows.map(({ site, target, stats, decision }) => (
+          <ul className="grid grid-cols-1 gap-2 border-t border-border pt-3">
+            {rows.map(({ site, target, stats, decision }, index) => (
               <li key={site.id} className="rounded-[4px] border border-border bg-bg px-3 py-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate text-[13px] font-semibold text-fg">{site.name}</span>
-                  <Badge tone={decision.slots === 1 ? 'default' : 'muted'}>
-                    {REASON_LABEL[decision.reason]}
+                  <Badge tone={decision.slots === 1 && !problem ? 'default' : 'muted'}>
+                    {problem ? 'Waiting' : REASON_LABEL[decision.reason]}
                   </Badge>
                 </div>
                 <div className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-0.5 font-mono text-[11px] text-muted">
@@ -174,7 +203,9 @@ export async function AutopilotPanel({ canRun, actor }: { canRun: boolean; actor
                       : ''}
                   </span>
                   <span>queued {stats?.queuedKeywords ?? 0}</span>
-                  <span>next {formatShortWhen(decision.detail.nextEligibleAt)}</span>
+                  <span>
+                    next {problem ? '—' : describeNextRun(slots.slice(index, index + 1), now)}
+                  </span>
                 </div>
               </li>
             ))}

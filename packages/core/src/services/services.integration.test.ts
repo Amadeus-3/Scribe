@@ -35,12 +35,9 @@ import { enqueueDiscoveredKeywords, runSiteDiscovery } from './keyword-discovery
 import type { KeywordSource } from '../keyword-sources/types';
 import { getSettingsForActor, updateSetting } from './settings-service';
 import {
-  getGeminiApiKey,
-  getGeminiApiKeyForImageGeneration,
-  getGeminiCredentialSummary,
   getOpenRouterApiKey,
+  getOpenRouterApiKeyForImages,
   getOpenRouterCredentialSummary,
-  setGeminiApiKey,
   setOpenRouterApiKey,
 } from './provider-credential-service';
 
@@ -1068,27 +1065,24 @@ describe('article draft generation', () => {
     expect(edited.title).toBe('How to Build Wealth Safely');
     expect(await db.articleRevision.count({ where: { articleId: article.id } })).toBe(2);
 
-    const imageFetch = async () => ({
-      ok: true,
-      status: 200,
-      statusText: 'OK',
-      json: async () => ({
-        candidates: [
-          {
-            content: {
-              parts: [{ inlineData: { mimeType: 'image/png', data: 'aW1hZ2U=' } }],
-            },
-          },
-        ],
-      }),
-      text: async () => '',
-    });
+    const picture = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.alloc(8),
+    ]).toString('base64');
+    const imageFetch = async () =>
+      Response.json({ data: [{ b64_json: picture }], usage: { cost: 0.0336 } });
     const withImage = await generateArticleImage(db, admin, article.id, {
-      apiKey: 'gemini-key',
+      apiKey: 'sk-or-test',
       fetchFn: imageFetch,
     });
     expect(withImage.imageMimeType).toBe('image/png');
-    expect(withImage.imageDataBase64).toBe('aW1hZ2U=');
+    expect(withImage.imageDataBase64).toBe(picture);
+    const imageUsage = await db.usageRecord.findFirstOrThrow({ where: { purpose: 'hero_image' } });
+    expect(imageUsage).toMatchObject({
+      provider: 'openrouter',
+      model: 'google/gemini-nano-banana-3',
+    });
+    expect(Number(imageUsage.costUsd)).toBe(0.0336);
 
     const uploadedImage = await uploadArticleImage(db, admin, article.id, {
       mimeType: 'image/webp',
@@ -1126,7 +1120,8 @@ describe('article draft generation', () => {
     expect(publishRecord).toMatchObject({
       status: 'success',
       cmsPostId: 'doc_123',
-      url: 'https://blog.example.com/how-to-build-wealth-safely',
+      // Sent as a draft, so there is no public page to link to.
+      url: null,
     });
 
     expect(await auditCount('article.updated')).toBe(1);
@@ -1141,7 +1136,6 @@ describe('article draft generation', () => {
 describe('provider credentials', () => {
   it('stores provider keys encrypted and exposes only status metadata', async () => {
     await setOpenRouterApiKey(db, admin, 'sk-or-secret');
-    await setGeminiApiKey(db, admin, 'gemini-secret');
 
     const openRouterRow = await db.providerCredential.findUniqueOrThrow({
       where: { organizationId_provider: { organizationId: 'org_default', provider: 'openrouter' } },
@@ -1149,25 +1143,15 @@ describe('provider credentials', () => {
     expect(openRouterRow.credentialsEnc).toBeTruthy();
     expect(openRouterRow.credentialsEnc).not.toContain('sk-or-secret');
 
-    const geminiRow = await db.providerCredential.findUniqueOrThrow({
-      where: { organizationId_provider: { organizationId: 'org_default', provider: 'gemini' } },
-    });
-    expect(geminiRow.credentialsEnc).toBeTruthy();
-    expect(geminiRow.credentialsEnc).not.toContain('gemini-secret');
-
     await expect(getOpenRouterApiKey(db, admin)).resolves.toBe('sk-or-secret');
     await expect(getOpenRouterCredentialSummary(db, admin)).resolves.toMatchObject({
       configured: true,
       hasStoredKey: true,
     });
-    await expect(getGeminiApiKey(db, admin)).resolves.toBe('gemini-secret');
-    await expect(getGeminiCredentialSummary(db, admin)).resolves.toMatchObject({
-      configured: true,
-      hasStoredKey: true,
-    });
-    await expect(getGeminiApiKeyForImageGeneration(db, editor)).resolves.toBe('gemini-secret');
+    // An editor may make pictures, but not read the key for anything else.
+    await expect(getOpenRouterApiKeyForImages(db, editor)).resolves.toBe('sk-or-secret');
+    await expect(getOpenRouterApiKey(db, editor)).rejects.toThrow(AuthorizationError);
     await expect(setOpenRouterApiKey(db, editor, 'x')).rejects.toThrow(AuthorizationError);
-    await expect(setGeminiApiKey(db, editor, 'x')).rejects.toThrow(AuthorizationError);
   });
 });
 
@@ -1276,7 +1260,7 @@ describe('usage + budget (cost accounting, Spec §7.4 / §10.7)', () => {
       { siteId: site.id, keyword: 'how to build wealth' },
       {
         apiKey: 'openrouter-key',
-        // Default draft model '~anthropic/claude-sonnet-latest' priced at 3/15 per MTok.
+        // Default draft model '~anthropic/claude-opus-latest' priced at 4/20 per MTok.
         fetchFn: draftFetch({ prompt_tokens: 100_000, completion_tokens: 20_000 }),
       },
     );
@@ -1291,14 +1275,14 @@ describe('usage + budget (cost accounting, Spec §7.4 / §10.7)', () => {
     expect(usage?.provider).toBe('openrouter');
     expect(usage?.inputTokens).toBe(100_000);
     expect(usage?.outputTokens).toBe(20_000);
-    // (100_000*3 + 20_000*15) / 1e6 = 0.6
-    expect(Number(usage?.costUsd)).toBeCloseTo(0.6, 4);
+    // (100_000*4 + 20_000*20) / 1e6 = 0.8
+    expect(Number(usage?.costUsd)).toBeCloseTo(0.8, 4);
 
     const row = await db.article.findUnique({
       where: { id: article.id },
       select: { costUsd: true },
     });
-    expect(Number(row?.costUsd)).toBeCloseTo(0.6, 4);
+    expect(Number(row?.costUsd)).toBeCloseTo(0.8, 4);
   });
 
   it('blocks generation (without calling the provider) once the monthly budget is reached', async () => {

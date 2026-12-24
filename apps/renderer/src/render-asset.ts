@@ -9,6 +9,7 @@ import {
   formatVtt,
   getMediaFileBytes,
   loadRenderContext,
+  logger,
   saveRenderedOutputs,
   type AssetRenderedData,
   type AssetRenderRequestedData,
@@ -92,6 +93,16 @@ async function renderReelAsset(
     }),
   );
 
+  const loadFile = async (id: string) =>
+    (await getMediaFileBytes(deps.db, deps.storage, actor, id, scope)).body;
+  const music = payload.musicFileId ? await loadFile(payload.musicFileId) : null;
+  const clipFiles = await Promise.all(
+    (payload.clips ?? []).map(async ({ sceneIndex, mediaFileId }) => ({
+      sceneIndex,
+      video: await loadFile(mediaFileId),
+    })),
+  );
+
   const timeline = buildReelTimeline({
     spec,
     formatProfiles: asset.formatProfiles,
@@ -110,17 +121,33 @@ async function renderReelAsset(
     }),
   });
 
-  const frames = buildReelFrames(context, timeline, fontCss);
+  const clips = clipFiles.flatMap(({ sceneIndex, video }) => {
+    const scene = timeline.scenes[sceneIndex];
+    return scene
+      ? [{ sceneIndex, video, startMs: scene.startMs, durationMs: scene.durationMs }]
+      : [];
+  });
+  const frames = buildReelFrames(
+    context,
+    timeline,
+    fontCss,
+    new Set(clips.map(({ sceneIndex }) => sceneIndex)),
+  );
+  // Drawn last and kept out of the video: a frame made for a clip has no
+  // background of its own, so it cannot be the cover.
+  const coverFrame = buildStillFrames(context, fontCss)[0];
   const pictures = await deps.renderer.renderStills({
     assetId: asset.id,
     version: asset.currentVersion,
-    frames,
+    frames: coverFrame ? [...frames, { ...coverFrame, index: frames.length }] : frames,
   });
   const video = await (deps.encodeVideo ?? encodeReelVideo)({
-    frames: pictures.map((picture, i) => ({
+    frames: pictures.slice(0, frames.length).map((picture, i) => ({
       png: picture.bytes,
       durationMs: frames[i]?.durationMs ?? 0,
     })),
+    music: music ? { audio: music, volume: spec.music.volume } : null,
+    clips,
     scenes: timeline.scenes.map((scene, i) => ({
       audio: audios[i] ?? null,
       durationMs: scene.durationMs,
@@ -133,10 +160,14 @@ async function renderReelAsset(
     language: asset.language,
     aspectRatio: asset.aspectRatio,
     colorScheme: spec.colorScheme,
-    slotSpec: frames.map((frame) => [frame.renderHash, frame.durationMs]),
+    slotSpec: {
+      frames: frames.map((frame) => [frame.renderHash, frame.durationMs]),
+      music: payload.musicFileId ?? null,
+      clips: payload.clips ?? [],
+    },
   });
   const size = { width: timeline.width, height: timeline.height };
-  const cover = pictures[0];
+  const cover = pictures[frames.length] ?? pictures[0];
   const outputs: RenderedOutputInput[] = [
     {
       role: 'final_video',
@@ -191,6 +222,27 @@ async function renderReelAsset(
 }
 
 /**
+ * Music and clips are extras. One that was deleted meanwhile, or that ffmpeg
+ * cannot read, would fail every try the same way, so the reel is made without
+ * them instead. The frames are drawn again: those made for a clip are see-through.
+ */
+async function renderReelWithExtras(
+  ...[context, fontCss, payload, deps, tenant]: Parameters<typeof renderReelAsset>
+): ReturnType<typeof renderReelAsset> {
+  try {
+    return await renderReelAsset(context, fontCss, payload, deps, tenant);
+  } catch (e) {
+    if (!payload.musicFileId && !payload.clips?.length) throw e;
+    logger.warn(
+      { assetId: payload.assetId, error: e instanceof Error ? e.message : 'unknown' },
+      'reel failed with its music and clips; making it without them',
+    );
+    const plain = { ...payload, musicFileId: null, clips: [] };
+    return renderReelAsset(context, fontCss, plain, deps, tenant);
+  }
+}
+
+/**
  * Draw one exact version of an asset and store the files. Returns null when the
  * asset is gone or has moved on since the request, so a stale job never
  * overwrites newer work.
@@ -228,7 +280,7 @@ export async function renderAsset(
   );
   const { outputs, files } =
     context.asset.kind === 'REEL'
-      ? await renderReelAsset(context, fontCss, payload, deps, { actor, scope })
+      ? await renderReelWithExtras(context, fontCss, payload, deps, { actor, scope })
       : await renderStillAsset(context, fontCss, deps.renderer);
 
   await saveRenderedOutputs(deps.db, deps.storage, actor, {

@@ -31,6 +31,7 @@ import {
   CampaignBriefSchema,
   CampaignPlanSchema,
   CreateCampaignInputSchema,
+  MAX_TITLE_CHARS,
   defaultTemplateForKind,
   type CampaignBrief,
   type CampaignPlan,
@@ -196,11 +197,14 @@ export async function saveCampaignBrief(
   });
 
   return db.$transaction(async (tx) => {
+    // Once there are pieces, the status says how far they are. Editing the brief
+    // does not change that, and nothing would move it on from BRIEFING again.
+    const assets = await tx.mediaAsset.count({ where: { campaignId } });
     const updated = await tx.campaign.update({
       where: { id: campaignId },
       data: {
         brief: brief as Prisma.InputJsonValue,
-        status: 'BRIEFING',
+        ...(assets === 0 ? { status: 'BRIEFING' as const } : {}),
       },
       include: { _count: { select: { assets: true } } },
     });
@@ -217,6 +221,11 @@ export async function saveCampaignBrief(
 
     return toCampaignDTO(updated);
   });
+}
+
+/** Add a suffix to a title, shortening the title when both would be too long. */
+function withSuffix(title: string, suffix: string): string {
+  return `${title.slice(0, MAX_TITLE_CHARS - suffix.length).trimEnd()}${suffix}`;
 }
 
 /**
@@ -257,13 +266,13 @@ export async function fanOutCampaignAssets(
     remaining.set(item.kind, (remaining.get(item.kind) ?? 0) - alreadyMade);
     const defaults = defaultTemplateForKind(item.kind);
     const templateId = item.templateId ?? defaults.templateId;
-    const aspectRatio = item.aspectRatio || defaults.aspectRatio;
+    const aspectRatio = item.aspectRatio ?? defaults.aspectRatio;
     const formatProfiles =
       item.formatProfiles.length > 0 ? item.formatProfiles : defaults.formatProfiles;
 
     for (let idx = alreadyMade; idx < item.count; idx += 1) {
       const labelSuffix = item.count > 1 ? ` #${idx + 1}` : '';
-      const assetTitle = `${campaign.title}${labelSuffix}`;
+      const assetTitle = withSuffix(campaign.title, labelSuffix);
       const asset = await createAsset(
         db,
         actor,
@@ -423,7 +432,7 @@ export async function repurposeArticleIntoCampaign(
     actor,
     {
       brandId: article.site.brandId,
-      title: `${title} — Social Campaign`,
+      title: withSuffix(title, ' — Social Campaign'),
       source: 'ARTICLE_REPURPOSE',
       sourceArticleId: article.id,
       brief,
@@ -497,6 +506,8 @@ export async function evaluateCampaignAutopilotPacing(
       lastArticleAt: newest?.createdAt ?? null,
       unreviewed: unreviewedAssets,
       queuedKeywords: Math.max(1, queuedKeywords),
+      // A campaign has its row from the start, so it is already counted above.
+      inProgress: 0,
     },
   );
 }

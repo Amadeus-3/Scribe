@@ -13,11 +13,20 @@
 # (template: deploy/env.production.example). The deploy workflow copies it there
 # and runs `docker compose pull && docker compose up -d` on every green push to
 # main. See docs/deploy.md.
+
+# Docker keeps container logs forever unless told otherwise.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: '5'
+
 services:
   postgres:
     image: postgres:15
     container_name: scribe-postgres
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_USER: scribe
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
@@ -29,6 +38,42 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+
+  # Nightly database dump into ./backups, kept 14 days. A failed dump stops the
+  # container, which Docker restarts: it tries again, and old dumps stay.
+  # These files are on the same disk as the database, so copy them off the box
+  # too (docs/deploy.md, Backups).
+  backup:
+    image: postgres:15
+    container_name: scribe-backup
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      PGHOST: postgres
+      PGUSER: scribe
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: scribe
+    volumes:
+      - ./backups:/backups
+    command:
+      - bash
+      - -euo
+      - pipefail
+      - -c
+      - |
+        umask 077
+        while true; do
+          file="/backups/scribe-$$(date +%F).sql.gz"
+          pg_dump | gzip > "$$file.partial"
+          # Same owner as the folder, so the deploy user can copy it.
+          chown --reference=/backups "$$file.partial"
+          mv "$$file.partial" "$$file"
+          find /backups -name 'scribe-*.sql.gz' -mtime +14 -delete
+          sleep 86400
+        done
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   # One-shot: applies committed Prisma migrations, then exits. web/worker wait
   # for it, so a deploy that ships a migration cannot start app code against an
@@ -44,6 +89,7 @@ services:
       postgres:
         condition: service_healthy
     restart: 'no'
+    logging: *logging
 
   web:
     image: ${IMAGE:-ghcr.io/amadeus-3/scribe}:${IMAGE_TAG:-latest}
@@ -77,6 +123,20 @@ services:
       migrate:
         condition: service_completed_successfully
     restart: unless-stopped
+    logging: *logging
+    # The deploy waits for these checks, so a release that cannot start fails.
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:4000/login').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 10s
+      retries: 4
+      start_period: 60s
 
   worker:
     image: ${IMAGE:-ghcr.io/amadeus-3/scribe}:${IMAGE_TAG:-latest}
@@ -101,6 +161,19 @@ services:
       migrate:
         condition: service_completed_successfully
     restart: unless-stopped
+    logging: *logging
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3100/api/inngest').then((r) => process.exit(r.status < 500 ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 10s
+      retries: 4
+      start_period: 60s
 
   renderer:
     image: ${RENDERER_IMAGE:-ghcr.io/amadeus-3/scribe-renderer}:${IMAGE_TAG:-latest}
@@ -110,7 +183,7 @@ services:
     user: '0:0'
     # The box is shared with other sites: if a render needs more than this,
     # only the renderer is killed (and retried), not a neighbour's process.
-    mem_limit: 2g
+    mem_limit: 3g
     env_file: .env
     environment:
       NODE_ENV: production
@@ -132,6 +205,19 @@ services:
       migrate:
         condition: service_completed_successfully
     restart: unless-stopped
+    logging: *logging
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3200/api/inngest').then((r) => process.exit(r.status < 500 ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 10s
+      retries: 4
+      start_period: 60s
 
   # Self-hosted Inngest server. `start` (not `dev`) persists runs/crons in
   # SQLite on a volume and requires the event + signing keys the SDK also uses.
@@ -139,9 +225,12 @@ services:
   # synced functions, so if `docker compose logs inngest` shows sync errors the
   # autopilot is silently off.
   inngest:
-    image: inngest/inngest:latest
+    # Pinned: it keeps queued and sleeping jobs in its own database, so an
+    # upgrade is a decision. Copy the scribe_inngest volume before changing it.
+    image: inngest/inngest:v1.49.0
     container_name: scribe-inngest
     restart: unless-stopped
+    logging: *logging
     command:
       - inngest
       - start
@@ -175,6 +264,7 @@ services:
     image: caddy:2
     container_name: scribe-caddy
     restart: unless-stopped
+    logging: *logging
     environment:
       DOMAIN: ${DOMAIN}
     ports:

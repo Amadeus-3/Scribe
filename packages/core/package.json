@@ -10,7 +10,8 @@
     ".": "./src/index.ts",
     "./env": "./src/config/env.ts",
     "./logger": "./src/observability/logger.ts",
-    "./db": "./src/db/client.ts"
+    "./db": "./src/db/client.ts",
+    "./markdown": "./src/domain/markdown.ts"
   },
   "scripts": {
     "build": "prisma generate",
@@ -30,9 +31,9 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@prisma/client": "^6.2.1",
-    "nodemailer": "^8.0.10",
+    "nodemailer": "^10.6.11",
     "pino": "^9.6.0",
-    "sharp": "^0.34.5",
+    "sharp": "^0.35.6",
     "zod": "^3.25.76"
   },
   "devDependencies": {

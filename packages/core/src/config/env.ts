@@ -32,7 +32,6 @@ export const EnvSchema = z.object({
 
   // AI providers. Provider-specific callers enforce the required key at use time.
   OPENROUTER_API_KEY: z.string().min(1).optional(),
-  GEMINI_API_KEY: z.string().min(1).optional(),
   ANTHROPIC_API_KEY: z.string().min(1).optional(),
 
   // Inngest — optional in dev (the local dev server supplies defaults).
@@ -75,9 +74,6 @@ export const EnvSchema = z.object({
   S3_FORCE_PATH_STYLE: z.enum(['true', 'false']).default('true'),
   MEDIA_STORAGE_DIR: z.string().min(1).optional(),
   MEDIA_SERVE_MODE: z.enum(['proxy', 'presigned']).default('proxy'),
-
-  // Speech / TTS provider key (optional env fallback; encrypted ProviderCredential preferred).
-  TTS_API_KEY: z.string().min(1).optional(),
 });
 
 export type Env = z.infer<typeof EnvSchema>;

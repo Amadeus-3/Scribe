@@ -6,8 +6,8 @@ the result for a human to review, and publishes approved articles to your CMS
 as drafts. Nothing reaches your site without a person clicking approve.
 
 - **Autopilot.** A scheduled tick picks the next keyword, drafts the article
-  with OpenRouter models you choose, adds hero and inline images with Gemini,
-  scores it for SEO, and parks it in review. Pacing, budgets and run windows
+  with OpenRouter models you choose, adds hero and inline images, scores it for
+  SEO, and parks it in review. Pacing, budgets and run windows
   are dashboard settings.
 - **Social studio.** Give a topic and a brand, and Scribe writes the brief, the
   posts, carousels, stories, decks and reels, then draws the final images and
@@ -46,9 +46,9 @@ administrator account (email + password). Invite everyone else from the Team
 page: each invitation is a link you can email (once SMTP is set) or paste to
 them. With a Google OAuth client set (`AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET`),
 people can also continue with Google, using an email that has an account or an
-invitation. Then in Settings add an OpenRouter key and a
-Gemini key, create a site with its Strapi token and style guide, seed some
-keywords, and turn autopilot on.
+invitation. Then in Settings add an OpenRouter key (it covers text, images,
+voice, music and video), create a site with its Strapi token and style guide,
+seed some keywords, and turn autopilot on.
 
 Faster inner loop for development: `docker compose up -d postgres inngest mailpit`
 then `pnpm install && pnpm db:migrate && pnpm dev`.
@@ -81,7 +81,7 @@ Details and how to report a vulnerability: [SECURITY.md](SECURITY.md).
 
 ## Configuration
 
-Provider keys (OpenRouter, Gemini, Google Search Console), CMS credentials,
+Provider keys (OpenRouter, Google Search Console), CMS credentials,
 model choices, budgets and autopilot pacing are all set in the dashboard and
 stored encrypted. The environment file holds only infrastructure: database
 URL, Inngest keys, and the auth and encryption secrets. SMTP is optional and
@@ -95,8 +95,6 @@ Working end to end for Strapi sites. Known gaps:
 
 - WordPress publisher not implemented.
 - No direct posting to social networks: download approved pieces and post them.
-- Reels are captions only until an ElevenLabs or OpenAI key is saved in
-  Settings.
 - Playwright end-to-end coverage of the review gate is pending.
 
 ## Contributing

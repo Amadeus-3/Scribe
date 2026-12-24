@@ -4,11 +4,13 @@ import {
   getArticlePublishStatus,
   listOpenClientRequests,
   mediaAssetWhere,
+  openReviewFlags,
   parseSeoReport,
   prisma,
 } from '@scribe/core';
 import { requireActor } from '@/lib/session';
 import { getActiveBrandContext } from '@/lib/brand-context';
+import { firstInboxTab } from '@/lib/inbox';
 import { InboxView, type InboxArticleItem, type InboxAssetItem } from '@/components/inbox-view';
 import { ClientRequests } from '@/components/client-requests';
 import { SendStatus } from '@/components/send-status';
@@ -44,7 +46,8 @@ export default async function UnifiedInboxPage({
   const { activeBrand, scope } = await getActiveBrandContext(actor);
 
   const [clientRequests, signedSendStatus, rawArticles, rawAssets] = await Promise.all([
-    listOpenClientRequests(prisma, actor, scope),
+    // For every brand: a client is waiting, whichever brand is picked.
+    listOpenClientRequests(prisma, actor),
     typeof signed === 'string' ? getArticlePublishStatus(prisma, actor, signed) : null,
     prisma.article.findMany({
       where: {
@@ -103,7 +106,7 @@ export default async function UnifiedInboxPage({
       status: art.status,
       changeNote: art.reviews[0]?.reason ?? null,
       seoScore: seo ? seo.score : null,
-      flagCount: seo ? seo.flags.length : 0,
+      flagCount: seo ? openReviewFlags(seo).length : 0,
       costUsd: Number(art.costUsd ?? 0),
     };
   });
@@ -129,7 +132,7 @@ export default async function UnifiedInboxPage({
   });
 
   const sites = Array.from(siteMap.entries()).map(([id, label]) => ({ id, label }));
-  const isMediaInitial = kind !== undefined && kind !== 'all' && kind !== 'ARTICLE';
+  const initialTab = firstInboxTab(kind, { articles: articles.length, assets: assets.length });
 
   return (
     <>
@@ -140,11 +143,13 @@ export default async function UnifiedInboxPage({
       ) : null}
       <ClientRequests requests={clientRequests} />
       <InboxView
+        // Another brand has other work: choose the tab again.
+        key={activeBrand?.id ?? 'all'}
         articles={articles}
         assets={assets}
         sites={sites}
-        initialTab={isMediaInitial ? 'media' : 'articles'}
-        initialAssetKind={isMediaInitial && kind ? kind : 'all'}
+        initialTab={initialTab}
+        initialAssetKind={initialTab === 'media' && kind ? kind : 'all'}
         brandName={activeBrand?.name}
       />
     </>

@@ -1,6 +1,6 @@
 import { defineTemplate } from '../registry';
 import { fitTextSlot } from '../text-fit';
-import { TemplateCanvas, resolveFontStack } from './shared';
+import { BrandLogo, TemplateCanvas, resolveFontStack } from './shared';
 
 const STORY_SLOTS = {
   headline: { maxChars: 90, maxLines: 4, minFontPx: 48, maxFontPx: 76, boxWidthPx: 920 },
@@ -43,6 +43,7 @@ export const StoryAnnouncementTemplate = defineTemplate({
             gap: 36,
           }}
         >
+          <BrandLogo brand={brand} heightPx={72} />
           <div style={{ fontSize: 28, fontWeight: 700, color: tokens.accent }}>
             {data.kicker ?? brand.brandName}
           </div>
@@ -59,7 +60,9 @@ export const StoryAnnouncementTemplate = defineTemplate({
             {headline}
           </h1>
           {data.body ? (
-            <p style={{ margin: 0, fontSize: 34, lineHeight: 1.45, color: tokens.textMuted }}>{data.body}</p>
+            <p style={{ margin: 0, fontSize: 34, lineHeight: 1.45, color: tokens.textMuted }}>
+              {data.body}
+            </p>
           ) : null}
           {data.ctaText ? (
             <div
@@ -117,7 +120,9 @@ export const StoryQuoteTemplate = defineTemplate({
             gap: 28,
           }}
         >
-          <div style={{ fontSize: 100, lineHeight: 0.7, color: tokens.accent, fontWeight: 800 }}>“</div>
+          <div style={{ fontSize: 100, lineHeight: 0.7, color: tokens.accent, fontWeight: 800 }}>
+            “
+          </div>
           <blockquote
             style={{
               margin: 0,

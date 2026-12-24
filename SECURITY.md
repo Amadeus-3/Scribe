@@ -43,7 +43,7 @@ resolved IP validated, redirects, size and time capped).
 
 ## Out of scope
 
-- Issues in third-party services (OpenRouter, Gemini, Strapi, WordPress,
+- Issues in third-party services (OpenRouter, Strapi, WordPress,
   Inngest) that are not caused by how Scribe calls them.
 - Deployments that expose Postgres or the Inngest UI to the public internet
   against the instructions in `docs/deploy.md`.
