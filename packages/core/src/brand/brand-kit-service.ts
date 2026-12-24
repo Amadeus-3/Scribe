@@ -30,6 +30,7 @@ import {
   VisualStyleSchema,
   VoiceSchema,
   defaultBrandKitSnapshot,
+  type BrandContext,
   type BrandKitSnapshot,
   type BrandKitSuggestionPayload,
 } from './schemas';
@@ -317,6 +318,53 @@ async function findSuggestionInScope(
   return row;
 }
 
+/** Only the values that say something, so a gap never replaces what is there. */
+function filledIn<T extends object>(values: T): Partial<T> {
+  return Object.fromEntries(
+    Object.entries(values).filter(
+      ([, value]) => value && !(Array.isArray(value) && value.length === 0),
+    ),
+  ) as Partial<T>;
+}
+
+/** The owner's own entries first, then the ones they did not have yet. */
+function addNew<T>(own: T[], found: T[] | undefined, nameOf: (entry: T) => string): T[] {
+  const known = new Set(own.map((entry) => nameOf(entry).trim().toLowerCase()));
+  return [
+    ...own,
+    ...(found ?? []).filter((entry) => {
+      const name = nameOf(entry).trim().toLowerCase();
+      if (!name || known.has(name)) return false;
+      known.add(name);
+      return true;
+    }),
+  ];
+}
+
+/**
+ * Adds what was read from the website to the owner's own facts. Their lists are
+ * never replaced: a claim they restricted has to stay restricted.
+ */
+function mergeContext(
+  own: BrandContext,
+  found: BrandKitSuggestionPayload['context'],
+): BrandContext {
+  const self = (entry: string) => entry;
+  return {
+    ...own,
+    summary: found.summary?.trim() || own.summary,
+    offerings: addNew(own.offerings, found.offerings, (entry) => entry.name),
+    differentiators: addNew(own.differentiators, found.differentiators, self),
+    proofPoints: addNew(own.proofPoints, found.proofPoints, (entry) => entry.claim),
+    restrictedClaims: addNew(own.restrictedClaims, found.restrictedClaims, self),
+    terminology: {
+      preferred: addNew(own.terminology.preferred, found.terminology?.preferred, self),
+      productNames: addNew(own.terminology.productNames, found.terminology?.productNames, self),
+      avoid: addNew(own.terminology.avoid, found.terminology?.avoid, self),
+    },
+  };
+}
+
 /**
  * Human-confirmed application of an extracted BrandKitSuggestion. Never called
  * automatically by background jobs.
@@ -361,10 +409,10 @@ export async function applyBrandKitSuggestion(
         heading: { ...base.typography.heading, family: nextHeadingFamily },
         body: { ...base.typography.body, family: nextBodyFamily },
       },
-      voice: { ...base.voice, ...payload.voice },
-      context: { ...base.context, ...payload.context },
+      voice: { ...base.voice, ...filledIn(payload.voice) },
+      context: mergeContext(base.context, payload.context),
       visualStyle: base.visualStyle,
-      handles: { ...base.handles, ...payload.handles },
+      handles: { ...base.handles, ...filledIn(payload.handles) },
       templateDefaults: base.templateDefaults,
     },
     s,
