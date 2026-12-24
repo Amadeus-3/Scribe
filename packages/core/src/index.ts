@@ -114,6 +114,7 @@ export * from './media/media-service';
 export * from './brand/palette';
 export * from './brand/schemas';
 export * from './brand/brand-kit-service';
+export * from './brand/brand-logo';
 export * from './brand/brand-extract';
 
 // Rendering
@@ -142,6 +143,7 @@ export * from './calendar/calendar-service';
 
 // Client approval links
 export * from './client-share/client-share-service';
+export * from './client-share/client-feedback-email';
 
 // Campaigns, Slide Decks (PPTX), TTS & Reel Timeline
 export * from './campaign/schemas';

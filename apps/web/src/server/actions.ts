@@ -11,6 +11,8 @@ import {
   setBrandStatus,
   parseLanguageList,
   saveBrandKit,
+  setBrandLogo,
+  HexColorSchema,
   runBrandExtraction,
   applyBrandKitSuggestion,
   dismissBrandKitSuggestion,
@@ -23,6 +25,8 @@ import {
   rejectAsset,
   createMediaStorageFromEnv,
   uploadMediaFile,
+  MAX_UPLOAD_BYTES,
+  MediaUploadValidationError,
   deleteMediaFile,
   requeueAsset,
   createCampaign,
@@ -148,6 +152,19 @@ function fileFromForm(value: FormDataEntryValue | null): File | null {
     typeof value.arrayBuffer === 'function'
     ? (value as File)
     : null;
+}
+
+/** The bytes of a chosen file, or null when the field was left empty. */
+async function readUpload(formData: FormData): Promise<{ bytes: Buffer; filename: string } | null> {
+  const file = fileFromForm(formData.get('file'));
+  // Browsers send an empty, nameless file for a field nobody filled in.
+  if (!file || (file.size === 0 && !file.name)) return null;
+  if (file.size > MAX_UPLOAD_BYTES) {
+    throw new MediaUploadValidationError(
+      `This file is too large. The size limit is ${MAX_UPLOAD_BYTES / (1024 * 1024)} MB.`,
+    );
+  }
+  return { bytes: Buffer.from(await file.arrayBuffer()), filename: file.name };
 }
 
 export async function setActiveBrandAction(brandId: string): Promise<void> {
@@ -1680,9 +1697,47 @@ export async function saveBrandKitAction(
     });
     revalidatePath(`/brands/${brandId}/kit`);
     revalidatePath(`/brands/${brandId}`);
-    return { ok: true, message: `Saved Brand Kit v${saved.version}.` };
+    return { ok: true, message: `Saved as version ${saved.version}.` };
   } catch (e) {
     return toState('brandKit.update', e);
+  }
+}
+
+export async function setBrandLogoAction(
+  brandId: string,
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    const mediaFileId = optStr(formData.get('mediaFileId'));
+    const source = (await readUpload(formData)) ?? (mediaFileId ? { mediaFileId } : null);
+    if (!source) {
+      return { ok: false, error: 'Choose a file, or pick a picture from the library.' };
+    }
+    const storage = createMediaStorageFromEnv();
+    await setBrandLogo(prisma, storage, actor, brandId, source, scopeFor(actor, brandId));
+    revalidatePath(`/brands/${brandId}/kit`);
+    revalidatePath('/media');
+    return { ok: true, message: 'Logo saved.' };
+  } catch (e) {
+    return toState('brandKit.logo', e);
+  }
+}
+
+export async function removeBrandLogoAction(
+  brandId: string,
+  _prev: FormState,
+  _formData: FormData,
+): Promise<FormState> {
+  try {
+    const actor = await requireActor();
+    const storage = createMediaStorageFromEnv();
+    await setBrandLogo(prisma, storage, actor, brandId, null, scopeFor(actor, brandId));
+    revalidatePath(`/brands/${brandId}/kit`);
+    return { ok: true, message: 'Logo removed.' };
+  } catch (e) {
+    return toState('brandKit.logo', e);
   }
 }
 
@@ -1707,7 +1762,10 @@ export async function extractBrandFromSiteAction(
     revalidatePath(`/brands/${brandId}/kit`);
     return {
       ok: true,
-      message: `Extraction ready (${suggestion.payload.paletteColors.length} colors, ${suggestion.payload.logoCandidates.length} logos). Review below before applying.`,
+      message:
+        suggestion.payload.warnings.length > 0
+          ? 'Done, but something is missing. See the notes below.'
+          : 'Done. Check what we found below before you use it.',
     };
   } catch (e) {
     return toState('brandKit.extract', e);
@@ -1727,7 +1785,7 @@ export async function applyBrandKitSuggestionAction(
       useExtractedColors,
     });
     revalidatePath(`/brands/${brandId}/kit`);
-    return { ok: true, message: `Applied suggestion into Brand Kit v${saved.version}.` };
+    return { ok: true, message: `Added to the brand kit (version ${saved.version}).` };
   } catch (e) {
     return toState('brandKit.suggestionApply', e);
   }
@@ -1750,8 +1808,13 @@ export async function dismissBrandKitSuggestionAction(
 }
 
 export async function onboardBrandAction(_prev: FormState, formData: FormData): Promise<FormState> {
+  let brandId: string;
   try {
     const actor = await requireActor();
+    // Checked first: a typo in a color must not leave a half-made brand behind.
+    const paletteColors = HexColorSchema.array().parse(
+      splitCsvLines(str(formData.get('paletteColors'))).slice(0, 6),
+    );
     const brand = await createBrand(prisma, actor, {
       name: str(formData.get('name')),
       primaryUrl: str(formData.get('primaryUrl')),
@@ -1759,7 +1822,6 @@ export async function onboardBrandAction(_prev: FormState, formData: FormData): 
       timezone: optStr(formData.get('timezone')) ?? 'UTC',
     });
 
-    const paletteColors = splitCsvLines(str(formData.get('paletteColors'))).slice(0, 6);
     await saveBrandKit(prisma, actor, brand.id, {
       paletteColors: paletteColors.length > 0 ? paletteColors : ['#2563eb', '#0f172a', '#f59e0b'],
       typography: {
@@ -1811,15 +1873,12 @@ export async function onboardBrandAction(_prev: FormState, formData: FormData): 
       maxAge: 60 * 60 * 24 * 365,
     });
     revalidatePath('/brands');
-    revalidatePath(`/brands/${brand.id}/kit`);
-    return {
-      ok: true,
-      message: `Created "${brand.name}" and Brand Kit v1.`,
-      detail: brand.id,
-    };
+    brandId = brand.id;
   } catch (e) {
     return toState('brand.onboard', e);
   }
+  // redirect() works by throwing, so it cannot be inside the try above.
+  redirect(`/brands/${brandId}/kit`);
 }
 
 export async function uploadMediaAssetFileAction(
@@ -1828,36 +1887,36 @@ export async function uploadMediaAssetFileAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
-    const brandId = optStr(formData.get('brandId')) ?? scope.brandId;
+    const { activeBrandId } = await getActiveBrandContext(actor);
+    const brandId = optStr(formData.get('brandId')) ?? activeBrandId;
     if (!brandId) {
-      return { ok: false, error: 'Select an active brand first.' };
+      return { ok: false, error: 'Choose a brand first.' };
     }
-    const file = fileFromForm(formData.get('file'));
-    if (!file) {
-      return { ok: false, error: 'Select a file to upload.' };
+    const upload = await readUpload(formData);
+    if (!upload) {
+      return { ok: false, error: 'Choose a file to upload.' };
     }
-    const bytes = Buffer.from(await file.arrayBuffer());
     const storage = createMediaStorageFromEnv();
-    const { file: saved } = await uploadMediaFile(
+    await uploadMediaFile(
       prisma,
       storage,
       actor,
       {
         brandId,
-        bytes,
+        bytes: upload.bytes,
         source: 'UPLOAD',
-        description: optStr(formData.get('description')) ?? file.name,
+        description: optStr(formData.get('description')) ?? upload.filename,
         tags: splitCsvLines(str(formData.get('tags'))),
         provenance: {
-          filename: file.name,
+          filename: upload.filename,
           uploadedById: actor.id,
         },
       },
-      scope,
+      // The form names the brand, which need not be the one picked in the menu.
+      scopeFor(actor, brandId),
     );
     revalidatePath('/media');
-    return { ok: true, message: `Uploaded "${file.name}" (${saved.mimeType}).`, detail: saved.id };
+    return { ok: true, message: `Uploaded "${upload.filename}".` };
   } catch (e) {
     return toState('media.upload', e);
   }
@@ -1870,7 +1929,7 @@ export async function deleteMediaAssetFileAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
+    const scope = scopeFor(actor);
     const storage = createMediaStorageFromEnv();
     await deleteMediaFile(
       prisma,
@@ -1887,7 +1946,7 @@ export async function deleteMediaAssetFileAction(
       scope,
     );
     revalidatePath('/media');
-    return { ok: true, message: 'Media file deleted.' };
+    return { ok: true, message: 'File deleted.' };
   } catch (e) {
     return toState('media.delete', e);
   }
@@ -1944,7 +2003,7 @@ export async function updateAssetSpecAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
+    const scope = scopeFor(actor);
     const specJson = JSON.parse(str(formData.get('specJson')));
     const copyJson = JSON.parse(str(formData.get('copyJson')) || '{}');
     const updated = await updateAssetSpec(
@@ -1985,7 +2044,7 @@ export async function restartAssetAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
+    const scope = scopeFor(actor);
     const { asset, organizationId, mode } = await requeueAsset(prisma, actor, assetId, scope);
     await requestAssetWork({ organizationId, brandId: asset.brandId, assetId, mode });
     revalidatePath(`/assets/${assetId}`);
@@ -2007,7 +2066,7 @@ export async function approveAssetAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
+    const scope = scopeFor(actor);
     const { asset, review } = await approveAsset(
       prisma,
       actor,
@@ -2048,7 +2107,7 @@ export async function requestAssetChangesAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
+    const scope = scopeFor(actor);
     await requestAssetChanges(
       prisma,
       actor,
@@ -2072,7 +2131,7 @@ export async function rejectAssetAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
+    const scope = scopeFor(actor);
     const detail = await getAsset(prisma, actor, assetId, scope);
     if (!detail) return { ok: false, error: 'Asset not found.' };
     await rejectAsset(prisma, actor, assetId, optStr(formData.get('reason')) ?? 'Rejected', scope);
@@ -2155,7 +2214,7 @@ export async function saveCampaignBriefAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
+    const scope = scopeFor(actor);
     const keyPoints = str(formData.get('keyPoints'))
       .split(/\r?\n/)
       .map((s) => s.trim())
@@ -2201,7 +2260,7 @@ export async function fanOutCampaignAssetsAction(
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    const { scope } = await getActiveBrandContext(actor);
+    const scope = scopeFor(actor);
     const target = await assertCampaignInScope(prisma, campaignId, scope);
     const tenant = { organizationId: target.organizationId, brandId: target.brandId };
     authorize(actor, 'campaign.update', tenant);

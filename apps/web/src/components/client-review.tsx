@@ -7,6 +7,7 @@ import { submitClientFeedbackAction } from '@/server/client-link-actions';
 import { ArticleReader } from '@/components/article-reader';
 import { Badge, Field, buttonClass, inputClass } from '@/components/ui';
 import { longDay } from '@/lib/calendar-days';
+import { clientReviewStatus } from '@/lib/client-review-status';
 import { FORMAT_LABELS } from '@/lib/format-labels';
 import { submitKeepingInput } from '@/lib/submit-keeping-input';
 
@@ -33,10 +34,6 @@ export function ClientReview({ token, share }: { token: string; share: ClientSha
     }
   };
 
-  const ready = share.pieces.filter((piece) => piece.content !== null);
-  const approved = ready.filter((piece) => piece.answer?.decision === 'APPROVED').length;
-  const waiting = ready.filter((piece) => piece.answer === null).length;
-
   return (
     <div className="space-y-8">
       <header>
@@ -51,11 +48,7 @@ export function ClientReview({ token, share }: { token: string; share: ClientSha
           answer later.
         </p>
         <p role="status" className="mt-4 text-sm font-semibold">
-          {waiting > 0
-            ? `${waiting} waiting for your answer, ${approved} approved`
-            : approved === ready.length
-              ? 'You have approved everything. Thank you!'
-              : 'Thank you! We are working on your changes.'}
+          {clientReviewStatus(share.pieces)}
         </p>
         <Field
           label="Your name"

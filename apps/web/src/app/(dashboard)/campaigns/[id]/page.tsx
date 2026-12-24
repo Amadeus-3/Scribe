@@ -1,8 +1,7 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { can, getCampaign, prisma } from '@scribe/core';
+import { can, getCampaign, prisma, scopeFor } from '@scribe/core';
 import { requireActor } from '@/lib/session';
-import { getActiveBrandContext } from '@/lib/brand-context';
 import {
   Badge,
   Card,
@@ -20,7 +19,9 @@ import { fanOutCampaignAssetsAction, saveCampaignBriefAction } from '@/server/ac
 export default async function CampaignDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const actor = await requireActor();
-  const { scope } = await getActiveBrandContext(actor);
+  // Not narrowed to the brand picked in the menu: links in the inbox, in emails
+  // and on the calendar lead to every brand of the organisation.
+  const scope = scopeFor(actor);
   const campaign = await getCampaign(prisma, actor, id, scope);
   if (!campaign) notFound();
 

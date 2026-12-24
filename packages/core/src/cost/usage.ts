@@ -33,6 +33,7 @@ export type UsagePurpose =
   | 'classify_taxonomy'
   | 'suggest_inline_images'
   | 'style_guide'
+  | 'brand_extract'
   | 'hero_image'
   | 'inline_image'
   | 'discovery_relevance'

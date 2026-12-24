@@ -110,9 +110,9 @@ export default async function ArticleDetailPage({
     signedId ? getArticlePublishStatus(prisma, actor, signedId) : null,
   ]);
   if (!ownSendStatus) notFound();
-  const clientAnswer = (
-    await loadClientAnswers(prisma, actor, { articleIds: [article.id] }, scope)
-  ).get(`article:${article.id}`);
+  const clientAnswer = (await loadClientAnswers(prisma, actor, { articleIds: [article.id] })).get(
+    `article:${article.id}`,
+  );
 
   // Deliberately not awaited: the CMS is another server, possibly slow or down,
   // and reading the article must not wait for it. The picker streams in later;
