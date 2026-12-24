@@ -210,3 +210,25 @@ describe('brand logo', () => {
     }
   });
 });
+
+describe('designs with a picture', () => {
+  it('let the picture shrink, so a tall one never pushes the words off the artwork', () => {
+    const data = {
+      headline: 'Check your brakes',
+      body: 'B',
+      imageUrl: 'data:image/png;base64,AA==',
+    };
+    for (const [id, layout] of [
+      ['post.photo-headline.v1', 'photo_headline'],
+      ['carousel.bold-split.v1', 'point'],
+    ] as const) {
+      // A flex item is never smaller than its content unless it says so, and
+      // that has to hold for every box around the picture.
+      const around = draw(id, 'en', { ...data, layout }).split('<img')[0] ?? '';
+      const open = around.match(/<div[^>]*style="[^"]*"/g)?.slice(-3) ?? [];
+      const boxes = open.filter((tag) => /flex/.test(tag) || /overflow:hidden/.test(tag));
+      expect(boxes.length, id).toBeGreaterThan(1);
+      for (const box of boxes) expect(box, id).toContain('min-height:0');
+    }
+  });
+});

@@ -199,6 +199,7 @@ function CarouselSlideBody({
     <div
       style={{
         flex: 1,
+        minHeight: 0,
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'center',
@@ -219,7 +220,9 @@ function CarouselSlideBody({
       {variant === 'bold' && data.imageUrl ? (
         <div
           style={{
-            height: 360,
+            // Smaller when the words need the room.
+            flex: '0 1 360px',
+            minHeight: 0,
             borderRadius: brand.cornerRadiusPx,
             overflow: 'hidden',
             border: `2px solid ${tokens.border}`,

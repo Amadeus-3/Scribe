@@ -337,10 +337,12 @@ export const PostPhotoHeadlineTemplate = defineTemplate({
     const hFit = fitTextSlot(headline, POST_SLOTS.headline);
     return (
       <TemplateCanvas brand={brand} scheme={scheme} aspectRatio={aspectRatio} language={language}>
-        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 32 }}>
+        <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 32 }}>
+          {/* The words take the room they need, the picture gets the rest. */}
           <div
             style={{
-              flex: '1 1 55%',
+              flex: '1 1 0',
+              minHeight: 0,
               borderRadius: brand.cornerRadiusPx,
               overflow: 'hidden',
               backgroundColor: tokens.surface,
