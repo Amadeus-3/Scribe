@@ -1,5 +1,6 @@
+import { pathToRegexp } from 'next/dist/compiled/path-to-regexp';
 import { NextRequest } from 'next/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { serveBytes } from './serve-bytes';
 
 const request = (headers: Record<string, string> = {}) =>
@@ -32,4 +33,29 @@ describe('serveBytes', () => {
     );
     expect([part.status, await part.text()]).toEqual([206, '234']);
   });
+});
+
+describe('site-wide security headers', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  // Next keeps a header set in next.config over the one a route sets, so a policy
+  // for every address would silently replace the stricter one files are sent with.
+  it('leaves the content policy of files to the routes that send them', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.resetModules();
+    const { default: config } = await import('../../next.config');
+    const rules = (await config.headers?.()) ?? [];
+    const policyFor = (path: string) =>
+      rules
+        .filter((rule) => pathToRegexp(rule.source).test(path))
+        .flatMap((rule) => rule.headers)
+        .filter((header) => header.key === 'Content-Security-Policy').length;
+
+    expect(policyFor('/api/media/abc')).toBe(0);
+    expect(policyFor('/api/client/token/media/abc')).toBe(0);
+    for (const page of ['/', '/media', '/client/token', '/api/assets/abc/export']) {
+      expect(policyFor(page), page).toBe(1);
+    }
+    // Loading the config pulls in Sentry, which is slow on a cold machine.
+  }, 30_000);
 });
