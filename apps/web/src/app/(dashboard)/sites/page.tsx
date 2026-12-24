@@ -34,7 +34,10 @@ export default async function SitesPage() {
         }
       />
       <div className="grid gap-4 lg:grid-cols-[1fr_360px]">
-        <Card title="Connected blogs" description="Open a site to edit its style guide, CMS mapping, keywords, and drafts.">
+        <Card
+          title="Connected blogs"
+          description="Open a site to edit its style guide, CMS mapping, keywords, and drafts."
+        >
           {sites.length === 0 ? (
             <EmptyState
               title="No sites connected"
@@ -56,10 +59,15 @@ export default async function SitesPage() {
                   {sites.map((s) => (
                     <tr key={s.id} className="border-t border-panel-2">
                       <td className="max-w-[260px] py-3">
-                        <Link href={`/sites/${s.id}`} className="block truncate font-bold text-fg no-underline hover:text-accent">
+                        <Link
+                          href={`/sites/${s.id}`}
+                          className="block truncate font-bold text-fg no-underline hover:text-accent"
+                        >
                           {s.name}
                         </Link>
-                        <div className="mt-0.5 truncate font-mono text-[11px] text-muted">{s.baseUrl}</div>
+                        <div className="mt-0.5 truncate font-mono text-[11px] text-muted">
+                          {s.baseUrl}
+                        </div>
                       </td>
                       <td>
                         <Badge tone="muted">{s.cmsType}</Badge>
@@ -75,7 +83,10 @@ export default async function SitesPage() {
                         )}
                       </td>
                       <td className="text-right">
-                        <Link href={`/sites/${s.id}`} className={buttonClass({ variant: 'secondary', size: 'sm' })}>
+                        <Link
+                          href={`/sites/${s.id}`}
+                          className={buttonClass({ variant: 'secondary', size: 'sm' })}
+                        >
                           Open
                         </Link>
                       </td>
@@ -91,7 +102,11 @@ export default async function SitesPage() {
           <Card title="Site workflow">
             <StepList
               steps={[
-                { label: 'Add blog', description: 'Name, public URL, CMS type.', done: sites.length > 0 },
+                {
+                  label: 'Add blog',
+                  description: 'Name, public URL, CMS type.',
+                  done: sites.length > 0,
+                },
                 { label: 'Connect CMS', description: 'Save the Strapi token and article fields.' },
                 { label: 'Save style guide', description: 'Let AI suggest context, then edit it.' },
                 { label: 'Generate draft', description: 'Pick a keyword and review the result.' },
