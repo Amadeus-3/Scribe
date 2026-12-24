@@ -42,7 +42,9 @@ export function AssetResult({
   const stuck = isStuckGenerating(asset);
   const working = stuck
     ? 'This is taking much longer than usual. You can start it again.'
-    : WORKING[asset.status];
+    : asset.status === 'RENDERING' && asset.kind === 'REEL'
+      ? 'Making the video… If it has moving clips, this can take up to about 10 minutes.'
+      : WORKING[asset.status];
   const restartLabel = stuck ? 'Start again' : RESTART_LABEL[asset.status];
 
   return (

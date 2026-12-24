@@ -25,6 +25,7 @@ import {
   writeField,
   type StudioField,
 } from '@/lib/studio-fields';
+import { submitKeepingInput } from '@/lib/submit-keeping-input';
 import { FitCanvas } from '@/components/fit-canvas';
 import { buttonClass, inputClass } from '@/components/ui';
 import { CrossMark, Spinner } from '@/components/brand';
@@ -150,13 +151,16 @@ export function AssetStudio({
     });
   };
 
-  /** The server would refuse these. Say which slide and field, and go there. */
-  const checkBeforeSave = (event: FormEvent) => {
+  const checkAndSave = (event: FormEvent<HTMLFormElement>) => {
+    // The server would refuse these. Say which slide and field, and go there.
     const found = findStudioProblem(kind, templateId, spec);
     setProblem(found?.message ?? null);
-    if (!found) return;
-    event.preventDefault();
-    setActiveIndex(found.index);
+    if (found) {
+      event.preventDefault();
+      setActiveIndex(found.index);
+      return;
+    }
+    submitKeepingInput(formAction)(event);
   };
 
   const currentCopy = copy[activeProfile] ?? { caption: '', hashtags: [] };
@@ -266,7 +270,7 @@ export function AssetStudio({
 
       <form
         action={formAction}
-        onSubmit={checkBeforeSave}
+        onSubmit={checkAndSave}
         className="min-w-0 space-y-5 rounded-[4px] border border-border bg-panel p-5"
       >
         <input type="hidden" name="specJson" value={JSON.stringify(cleanSpec)} />
