@@ -254,6 +254,8 @@ export async function assertWithinBudget(
 export async function recordUsage(
   db: Db,
   args: {
+    /** Choose the row's id to find it again later. Generated when left out. */
+    id?: string;
     organizationId: string;
     brandId?: string | null;
     articleId?: string | null;
@@ -270,6 +272,7 @@ export async function recordUsage(
 ): Promise<void> {
   await db.usageRecord.create({
     data: {
+      ...(args.id !== undefined ? { id: args.id } : {}),
       organizationId: args.organizationId,
       ...(args.brandId !== undefined ? { brandId: args.brandId } : {}),
       articleId: args.articleId ?? null,

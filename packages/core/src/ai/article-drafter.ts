@@ -1,25 +1,12 @@
-import { LOW_BALANCE_MESSAGE } from './openrouter-chat';
 import { z } from 'zod';
-import { mapOpenRouterUsage, type LlmUsage } from '../cost/usage';
-
-const OPENROUTER_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions';
-
-interface HttpResponseLike {
-  ok: boolean;
-  status: number;
-  statusText: string;
-  json(): Promise<unknown>;
-  text(): Promise<string>;
-}
-
-type FetchLike = (
-  url: string,
-  init?: {
-    method?: string;
-    headers?: Record<string, string>;
-    body?: string;
-  },
-) => Promise<HttpResponseLike>;
+import type { LlmUsage } from '../cost/usage';
+import {
+  OpenRouterChatError,
+  PAGE_TIMEOUT_MS,
+  completeOpenRouterJson,
+  type AiFailure,
+  type ChatFetch,
+} from './openrouter-chat';
 
 /**
  * One in-body (supporting) image the article needs to explain its content —
@@ -36,17 +23,31 @@ export const DraftInlineImageSchema = z.object({
 });
 export type DraftInlineImage = z.infer<typeof DraftInlineImageSchema>;
 
+/** Up to here search engines may still show it; past it, cut to what they show for sure. */
+const MAX_META_DESCRIPTION = 180;
+const SHORT_META_DESCRIPTION = 160;
+
+function shortenMetaDescription(text: string): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= MAX_META_DESCRIPTION) return trimmed;
+  const cut = trimmed.slice(0, SHORT_META_DESCRIPTION);
+  // The character after the cut tells whether the last word is whole.
+  const whole = trimmed[SHORT_META_DESCRIPTION] === ' ' ? cut : cut.replace(/\s+\S*$/, '');
+  return whole.replace(/[\s,;:–-]+$/, '');
+}
+
 export const DraftArticleSchema = z.object({
   title: z.string().min(1),
   slug: z.string().min(1),
-  metaDescription: z.string().min(1).max(180),
+  metaDescription: z.string().min(1).transform(shortenMetaDescription),
   contentMarkdown: z.string().min(800),
   imagePrompt: z.string().min(1),
   // Empty for short/simple articles; populated only where a visual genuinely helps.
-  inlineImages: z.array(DraftInlineImageSchema).default([]),
+  // This and the two below are extras: a bad one must not cost a paid article.
+  inlineImages: z.array(DraftInlineImageSchema).catch([]),
   // Chosen from the site's existing taxonomy (by slug); validated by the caller.
-  categorySlug: z.string().nullable().default(null),
-  tagSlugs: z.array(z.string()).default([]),
+  categorySlug: z.string().nullable().catch(null),
+  tagSlugs: z.array(z.string()).catch([]),
 });
 
 /** The site's existing CMS taxonomy offered to the model to choose from. */
@@ -81,54 +82,28 @@ export const SEO_DRAFTING_RULES = [
 
 export type DraftArticle = z.infer<typeof DraftArticleSchema>;
 
-const OpenRouterChatResponseSchema = z.object({
-  choices: z
-    .array(
-      z.object({
-        message: z.object({
-          content: z.string().nullable(),
-        }),
-      }),
-    )
-    .min(1),
-  usage: z
-    .object({
-      prompt_tokens: z.number().nullable().optional(),
-      completion_tokens: z.number().nullable().optional(),
-      cost: z.number().nullable().optional(),
-      prompt_tokens_details: z
-        .object({ cached_tokens: z.number().nullable().optional() })
-        .nullable()
-        .optional(),
-    })
-    .nullable()
-    .optional(),
-});
-
-export class ArticleDraftError extends Error {
-  constructor(message: string) {
-    super(message);
+export class ArticleDraftError extends OpenRouterChatError {
+  constructor(message: string, failure?: AiFailure, options?: ErrorOptions) {
+    super(message, failure, options);
     this.name = 'ArticleDraftError';
   }
 }
 
-function extractJsonObject(text: string): unknown {
-  const trimmed = text.trim();
-  if (trimmed.startsWith('{')) return JSON.parse(trimmed);
-
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenced?.[1]?.trim().startsWith('{')) {
-    return JSON.parse(fenced[1]);
+async function completeArticleJson<Schema extends z.ZodTypeAny>(
+  request: Parameters<typeof completeOpenRouterJson<Schema>>[0],
+): Promise<z.output<Schema>> {
+  try {
+    return await completeOpenRouterJson(request);
+  } catch (e) {
+    if (e instanceof OpenRouterChatError) {
+      throw new ArticleDraftError(e.message, e.failure, { cause: e.cause });
+    }
+    throw e;
   }
-
-  const first = trimmed.indexOf('{');
-  const last = trimmed.lastIndexOf('}');
-  if (first >= 0 && last > first) {
-    return JSON.parse(trimmed.slice(first, last + 1));
-  }
-
-  throw new ArticleDraftError('The model did not return a JSON article draft.');
 }
+
+/** Runs once the answer is in and before it is checked, so rejected answers are counted too. */
+type UsageSink = (usage: LlmUsage) => void | Promise<void>;
 
 /** Existing draft + feedback, supplied when improving (regenerating) an article. */
 export interface ArticleRevisionContext {
@@ -171,6 +146,7 @@ export function buildArticleDraftMessages({
     formattingRules?: string | null;
     readingLevel?: string | null;
     bannedPhrases?: unknown;
+    requiredDisclaimer?: string | null;
   };
   brandContext?: {
     summary?: string;
@@ -270,6 +246,9 @@ export function buildArticleDraftMessages({
           ? `Image prompt instructions:\n${styleGuide.imagePromptInstructions}`
           : null,
         bannedPhrases.length > 0 ? `Avoid these phrases:\n${bannedPhrases.join(', ')}` : null,
+        styleGuide.requiredDisclaimer?.trim()
+          ? `Required disclaimer (end contentMarkdown with this text, word for word, once):\n${styleGuide.requiredDisclaimer.trim()}`
+          : null,
         offerTaxonomy
           ? "Choose the article taxonomy from the site's EXISTING options only — match a slug exactly and never invent new ones:"
           : null,
@@ -322,11 +301,16 @@ export function buildArticleDraftMessages({
 }
 
 /**
- * About 8,000 words of article JSON, well beyond any draft we ask for. OpenRouter
- * reserves credit for the longest possible answer, so leaving this open gets a
- * small balance refused.
+ * OpenRouter reserves credit for the longest possible answer, so leaving this
+ * open gets a small balance refused. A reasoning model's thinking counts against
+ * it too: at low effort that is about a fifth, which leaves room for some 6,000
+ * words of article JSON, well beyond any draft we ask for.
  */
 const MAX_DRAFT_TOKENS = 16_000;
+/** Picking a category or proposing images takes a few hundred tokens. */
+const MAX_HELPER_TOKENS = 6_000;
+/** Short answers, and the CMS may need up to 20 s first to list its categories. */
+const HELPER_TIMEOUT_MS = 90_000;
 
 export async function draftArticleWithOpenRouter({
   apiKey,
@@ -341,7 +325,9 @@ export async function draftArticleWithOpenRouter({
   taxonomy,
   internalLinks,
   revision,
-  fetchFn = fetch,
+  onUsage,
+  timeoutMs = PAGE_TIMEOUT_MS,
+  fetchFn,
 }: {
   apiKey?: string;
   model: string;
@@ -355,59 +341,33 @@ export async function draftArticleWithOpenRouter({
   taxonomy?: DraftTaxonomy;
   internalLinks?: Array<{ title: string; url: string }>;
   revision?: ArticleRevisionContext;
-  fetchFn?: FetchLike;
-}): Promise<{ draft: DraftArticle; usage: LlmUsage }> {
-  if (!apiKey) {
-    throw new ArticleDraftError(
-      'Save an OpenRouter API key in Settings before generating articles.',
-    );
-  }
-
-  const response = await fetchFn(OPENROUTER_CHAT_URL, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify({
-      model,
-      messages: buildArticleDraftMessages({
-        siteName,
-        siteUrl,
-        keyword,
-        instructions,
-        styleGuide,
-        brandContext,
-        brandVoice,
-        taxonomy,
-        internalLinks,
-        revision,
-      }),
-      temperature: 0.35,
-      max_tokens: MAX_DRAFT_TOKENS,
-      response_format: { type: 'json_object' },
+  onUsage?: UsageSink;
+  timeoutMs?: number;
+  fetchFn?: ChatFetch;
+}): Promise<DraftArticle> {
+  return completeArticleJson({
+    apiKey,
+    model,
+    messages: buildArticleDraftMessages({
+      siteName,
+      siteUrl,
+      keyword,
+      instructions,
+      styleGuide,
+      brandContext,
+      brandVoice,
+      taxonomy,
+      internalLinks,
+      revision,
     }),
+    temperature: 0.35,
+    maxTokens: MAX_DRAFT_TOKENS,
+    reasoningEffort: 'low',
+    timeoutMs,
+    schema: DraftArticleSchema,
+    onUsage,
+    fetchFn,
   });
-
-  if (response.status === 402) throw new ArticleDraftError(LOW_BALANCE_MESSAGE);
-  if (!response.ok) {
-    const body = await response.text();
-    throw new ArticleDraftError(
-      `OpenRouter article draft failed (${response.status} ${response.statusText}): ${body.slice(0, 240)}`,
-    );
-  }
-
-  const parsed = OpenRouterChatResponseSchema.parse(await response.json());
-  const content = parsed.choices[0]?.message.content;
-  if (!content) {
-    throw new ArticleDraftError('OpenRouter returned an empty article draft.');
-  }
-
-  return {
-    draft: DraftArticleSchema.parse(extractJsonObject(content)),
-    usage: mapOpenRouterUsage(parsed.usage),
-  };
 }
 
 export const ArticleClassificationSchema = z.object({
@@ -472,7 +432,8 @@ export async function classifyArticleTaxonomyWithOpenRouter({
   contentMarkdown,
   keyword,
   taxonomy,
-  fetchFn = fetch,
+  onUsage,
+  fetchFn,
 }: {
   apiKey?: string;
   model: string;
@@ -480,46 +441,21 @@ export async function classifyArticleTaxonomyWithOpenRouter({
   contentMarkdown: string;
   keyword?: string;
   taxonomy: DraftTaxonomy;
-  fetchFn?: FetchLike;
-}): Promise<{ classification: ArticleClassification; usage: LlmUsage }> {
-  if (!apiKey) {
-    throw new ArticleDraftError(
-      'Save an OpenRouter API key in Settings before classifying articles.',
-    );
-  }
-
-  const response = await fetchFn(OPENROUTER_CHAT_URL, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify({
-      model,
-      messages: buildArticleClassificationMessages({ title, contentMarkdown, keyword, taxonomy }),
-      temperature: 0,
-      response_format: { type: 'json_object' },
-    }),
+  onUsage?: UsageSink;
+  fetchFn?: ChatFetch;
+}): Promise<ArticleClassification> {
+  return completeArticleJson({
+    apiKey,
+    model,
+    messages: buildArticleClassificationMessages({ title, contentMarkdown, keyword, taxonomy }),
+    temperature: 0,
+    maxTokens: MAX_HELPER_TOKENS,
+    timeoutMs: HELPER_TIMEOUT_MS,
+    reasoningEffort: 'low',
+    schema: ArticleClassificationSchema,
+    onUsage,
+    fetchFn,
   });
-
-  if (!response.ok) {
-    const body = await response.text();
-    throw new ArticleDraftError(
-      `OpenRouter classification failed (${response.status} ${response.statusText}): ${body.slice(0, 240)}`,
-    );
-  }
-
-  const parsed = OpenRouterChatResponseSchema.parse(await response.json());
-  const content = parsed.choices[0]?.message.content;
-  if (!content) {
-    throw new ArticleDraftError('OpenRouter returned an empty classification.');
-  }
-
-  return {
-    classification: ArticleClassificationSchema.parse(extractJsonObject(content)),
-    usage: mapOpenRouterUsage(parsed.usage),
-  };
 }
 
 const SuggestedInlineImagesSchema = z.object({
@@ -574,7 +510,8 @@ export async function suggestInlineImagesWithOpenRouter({
   contentMarkdown,
   keyword,
   imagePromptInstructions,
-  fetchFn = fetch,
+  onUsage,
+  fetchFn,
 }: {
   apiKey?: string;
   model: string;
@@ -582,47 +519,25 @@ export async function suggestInlineImagesWithOpenRouter({
   contentMarkdown: string;
   keyword?: string;
   imagePromptInstructions?: string | null;
-  fetchFn?: FetchLike;
-}): Promise<{ images: DraftInlineImage[]; usage: LlmUsage }> {
-  if (!apiKey) {
-    throw new ArticleDraftError('Save an OpenRouter API key in Settings before suggesting images.');
-  }
-
-  const response = await fetchFn(OPENROUTER_CHAT_URL, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify({
-      model,
-      messages: buildInlineImageSuggestionMessages({
-        title,
-        contentMarkdown,
-        keyword,
-        imagePromptInstructions,
-      }),
-      temperature: 0.2,
-      response_format: { type: 'json_object' },
+  onUsage?: UsageSink;
+  fetchFn?: ChatFetch;
+}): Promise<DraftInlineImage[]> {
+  const { inlineImages } = await completeArticleJson({
+    apiKey,
+    model,
+    messages: buildInlineImageSuggestionMessages({
+      title,
+      contentMarkdown,
+      keyword,
+      imagePromptInstructions,
     }),
+    temperature: 0.2,
+    maxTokens: MAX_HELPER_TOKENS,
+    timeoutMs: HELPER_TIMEOUT_MS,
+    reasoningEffort: 'low',
+    schema: SuggestedInlineImagesSchema,
+    onUsage,
+    fetchFn,
   });
-
-  if (!response.ok) {
-    const body = await response.text();
-    throw new ArticleDraftError(
-      `OpenRouter image suggestion failed (${response.status} ${response.statusText}): ${body.slice(0, 240)}`,
-    );
-  }
-
-  const parsed = OpenRouterChatResponseSchema.parse(await response.json());
-  const content = parsed.choices[0]?.message.content;
-  if (!content) {
-    throw new ArticleDraftError('OpenRouter returned an empty image suggestion.');
-  }
-
-  return {
-    images: SuggestedInlineImagesSchema.parse(extractJsonObject(content)).inlineImages,
-    usage: mapOpenRouterUsage(parsed.usage),
-  };
+  return inlineImages;
 }

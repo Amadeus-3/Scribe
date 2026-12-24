@@ -4,13 +4,18 @@ import {
   PIPELINE_EVENTS,
   UserFacingError,
   logger,
+  failArticleRegeneration,
+  prisma,
+  releaseKeyword,
   ArticleApprovedDataSchema,
   AssetApprovedDataSchema,
   AssetGenerateRequestedDataSchema,
   BrandExtractRequestedDataSchema,
   CampaignRequestedDataSchema,
   KeywordClaimedDataSchema,
+  RegenerateRequestedDataSchema,
   TickRequestedDataSchema,
+  type Actor,
   type ArticleApprovedEmitter,
   type ArticleApprovedData,
   type AssetApprovedData,
@@ -18,6 +23,7 @@ import {
   type BrandExtractRequestedData,
   type CampaignRequestedData,
   type ClaimedKeyword,
+  type RegenerateRequestedData,
   type TickRequestedData,
 } from '@scribe/core';
 
@@ -36,6 +42,7 @@ const inngest = new Inngest({
   schemas: new EventSchemas().fromZod({
     [PIPELINE_EVENTS.articleApproved]: { data: ArticleApprovedDataSchema },
     [PIPELINE_EVENTS.keywordClaimed]: { data: KeywordClaimedDataSchema },
+    [PIPELINE_EVENTS.regenerateRequested]: { data: RegenerateRequestedDataSchema },
     [PIPELINE_EVENTS.tickRequested]: { data: TickRequestedDataSchema },
     [PIPELINE_EVENTS.assetApproved]: { data: AssetApprovedDataSchema },
     [PIPELINE_EVENTS.assetGenerateRequested]: { data: AssetGenerateRequestedDataSchema },
@@ -97,13 +104,21 @@ export async function requestAssetWork(data: AssetGenerateRequestedData): Promis
   await sendWork(() => inngest.send({ name: PIPELINE_EVENTS.assetGenerateRequested, data }));
 }
 
+const NOT_STARTED_MESSAGE =
+  'The background worker could not be reached, so nothing was started. Try again in a minute.';
+
 /**
  * Ask the worker to draft one claimed keyword: the same event the autopilot
- * sends, so the article gets the same images, taxonomy and review gate.
+ * sends, so the article gets the same images, taxonomy and review gate. If the
+ * request cannot be sent the claim is dropped, or the keyword would look like
+ * it is being written while nobody writes it.
  */
-export async function requestArticleWork(keyword: ClaimedKeyword): Promise<void> {
-  await sendWork(() =>
-    inngest.send({
+export async function requestArticleWork(
+  keyword: ClaimedKeyword,
+  request: { organizationId: string; from: 'calendar' | 'dashboard'; instructions?: string },
+): Promise<void> {
+  try {
+    await inngest.send({
       name: PIPELINE_EVENTS.keywordClaimed,
       data: {
         siteId: keyword.siteId,
@@ -111,10 +126,35 @@ export async function requestArticleWork(keyword: ClaimedKeyword): Promise<void>
         term: keyword.term,
         source: keyword.source,
         claimedAt: new Date().toISOString(),
-        tickId: 'calendar',
+        tickId: request.from,
+        ...(request.instructions ? { instructions: request.instructions } : {}),
       },
-    }),
-  );
+    });
+  } catch (cause) {
+    logger.error(
+      { errorType: cause instanceof Error ? cause.name : typeof cause },
+      'job queue unreachable',
+    );
+    await releaseKeyword(prisma, keyword.id, 'QUEUED', request.organizationId);
+    throw new UserFacingError(NOT_STARTED_MESSAGE, { cause });
+  }
+}
+
+/** Ask the worker for a rewrite that requestArticleRegeneration has just noted. */
+export async function requestRegenerationWork(
+  actor: Actor,
+  data: RegenerateRequestedData,
+): Promise<void> {
+  try {
+    await inngest.send({ name: PIPELINE_EVENTS.regenerateRequested, data });
+  } catch (cause) {
+    logger.error(
+      { errorType: cause instanceof Error ? cause.name : typeof cause },
+      'job queue unreachable',
+    );
+    await failArticleRegeneration(prisma, actor, data.articleId, NOT_STARTED_MESSAGE);
+    throw new UserFacingError(NOT_STARTED_MESSAGE, { cause });
+  }
 }
 
 /** Ask the worker to write a campaign's brief and everything in its plan. */

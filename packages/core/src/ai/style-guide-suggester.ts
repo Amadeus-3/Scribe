@@ -1,24 +1,12 @@
 import { z } from 'zod';
-import { mapOpenRouterUsage, type LlmUsage } from '../cost/usage';
-
-const OPENROUTER_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions';
-
-interface HttpResponseLike {
-  ok: boolean;
-  status: number;
-  statusText: string;
-  json(): Promise<unknown>;
-  text(): Promise<string>;
-}
-
-type FetchLike = (
-  url: string,
-  init?: {
-    method?: string;
-    headers?: Record<string, string>;
-    body?: string;
-  },
-) => Promise<HttpResponseLike>;
+import type { LlmUsage } from '../cost/usage';
+import {
+  OpenRouterChatError,
+  PAGE_TIMEOUT_MS,
+  completeOpenRouterJson,
+  type AiFailure,
+  type ChatFetch,
+} from './openrouter-chat';
 
 export const SuggestedStyleGuideSchema = z.object({
   systemPrompt: z.string().min(1),
@@ -34,54 +22,15 @@ export const SuggestedStyleGuideSchema = z.object({
 
 export type SuggestedStyleGuide = z.infer<typeof SuggestedStyleGuideSchema>;
 
-const OpenRouterChatResponseSchema = z.object({
-  choices: z
-    .array(
-      z.object({
-        message: z.object({
-          content: z.string().nullable(),
-        }),
-      }),
-    )
-    .min(1),
-  usage: z
-    .object({
-      prompt_tokens: z.number().nullable().optional(),
-      completion_tokens: z.number().nullable().optional(),
-      cost: z.number().nullable().optional(),
-      prompt_tokens_details: z
-        .object({ cached_tokens: z.number().nullable().optional() })
-        .nullable()
-        .optional(),
-    })
-    .nullable()
-    .optional(),
-});
-
-export class StyleGuideSuggestionError extends Error {
-  constructor(message: string) {
-    super(message);
+export class StyleGuideSuggestionError extends OpenRouterChatError {
+  constructor(message: string, failure?: AiFailure, options?: ErrorOptions) {
+    super(message, failure, options);
     this.name = 'StyleGuideSuggestionError';
   }
 }
 
-function extractJsonObject(text: string): unknown {
-  const trimmed = text.trim();
-  if (trimmed.startsWith('{')) return JSON.parse(trimmed);
-
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenced?.[1]?.trim().startsWith('{')) {
-    return JSON.parse(fenced[1]);
-  }
-
-  const first = trimmed.indexOf('{');
-  const last = trimmed.lastIndexOf('}');
-  if (first >= 0 && last > first) {
-    return JSON.parse(trimmed.slice(first, last + 1));
-  }
-
-  throw new StyleGuideSuggestionError('The model did not return a JSON object.');
-}
+/** Room for every field in full. OpenRouter reserves credit for all of it. */
+const MAX_SUGGESTION_TOKENS = 8_000;
 
 export function buildStyleGuideSuggestionMessages({
   siteName,
@@ -136,7 +85,9 @@ export async function suggestStyleGuideWithOpenRouter({
   siteUrl,
   siteText,
   notes,
-  fetchFn = fetch,
+  onUsage,
+  timeoutMs = PAGE_TIMEOUT_MS,
+  fetchFn,
 }: {
   apiKey?: string;
   model: string;
@@ -144,44 +95,28 @@ export async function suggestStyleGuideWithOpenRouter({
   siteUrl: string;
   siteText: string;
   notes?: string;
-  fetchFn?: FetchLike;
-}): Promise<{ suggestion: SuggestedStyleGuide; usage: LlmUsage }> {
-  if (!apiKey) {
-    throw new StyleGuideSuggestionError(
-      'Save an OpenRouter API key in Settings before using AI suggestions.',
-    );
-  }
-
-  const response = await fetchFn(OPENROUTER_CHAT_URL, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify({
+  /** Runs once the answer is in and before it is checked: a rejected one costs money too. */
+  onUsage?: (usage: LlmUsage) => void | Promise<void>;
+  timeoutMs?: number;
+  fetchFn?: ChatFetch;
+}): Promise<SuggestedStyleGuide> {
+  try {
+    return await completeOpenRouterJson({
+      apiKey,
       model,
       messages: buildStyleGuideSuggestionMessages({ siteName, siteUrl, siteText, notes }),
       temperature: 0.2,
-      response_format: { type: 'json_object' },
-    }),
-  });
-
-  if (!response.ok) {
-    const body = await response.text();
-    throw new StyleGuideSuggestionError(
-      `OpenRouter style guide suggestion failed (${response.status} ${response.statusText}): ${body.slice(0, 240)}`,
-    );
+      maxTokens: MAX_SUGGESTION_TOKENS,
+      reasoningEffort: 'low',
+      schema: SuggestedStyleGuideSchema,
+      onUsage,
+      timeoutMs,
+      fetchFn,
+    });
+  } catch (e) {
+    if (e instanceof OpenRouterChatError) {
+      throw new StyleGuideSuggestionError(e.message, e.failure, { cause: e.cause });
+    }
+    throw e;
   }
-
-  const parsed = OpenRouterChatResponseSchema.parse(await response.json());
-  const content = parsed.choices[0]?.message.content;
-  if (!content) {
-    throw new StyleGuideSuggestionError('OpenRouter returned an empty style guide suggestion.');
-  }
-
-  return {
-    suggestion: SuggestedStyleGuideSchema.parse(extractJsonObject(content)),
-    usage: mapOpenRouterUsage(parsed.usage),
-  };
 }

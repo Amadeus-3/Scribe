@@ -3,12 +3,15 @@ import {
   articleWhere,
   authorize,
   can,
+  keywordWhere,
   parseSeoReport,
   prisma,
   scopeFor,
+  STUCK_CLAIM_MINUTES,
   type Actor,
 } from '@scribe/core';
 import { ActionForm } from '@/components/action-form';
+import { AutoRefresh } from '@/components/auto-refresh';
 import { Card, EmptyState, Field, StatusBadge, inputClass } from '@/components/ui';
 import { generateArticleDraftAction } from '@/server/actions';
 
@@ -17,16 +20,44 @@ export async function SiteArticlesTab({ actor, siteId }: { actor: Actor; siteId:
   authorize(actor, 'article.read');
   // Only what the list shows: full rows carry multi-megabyte inline images.
   // The tenant filter makes a site id from another organisation list nothing.
-  const articles = await prisma.article.findMany({
-    where: { ...articleWhere(scopeFor(actor)), siteId },
-    orderBy: { createdAt: 'desc' },
-    select: { id: true, title: true, status: true, createdAt: true, qaReport: true },
-  });
+  const [articles, beingWritten] = await Promise.all([
+    prisma.article.findMany({
+      where: { ...articleWhere(scopeFor(actor)), siteId },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true, title: true, status: true, createdAt: true, qaReport: true },
+    }),
+    prisma.keyword.findMany({
+      where: {
+        ...keywordWhere(scopeFor(actor)),
+        siteId,
+        status: 'IN_PROGRESS',
+        // Older ones are stuck; the Keywords tab offers to restart them.
+        claimedAt: { gte: new Date(Date.now() - STUCK_CLAIM_MINUTES * 60_000) },
+      },
+      orderBy: { claimedAt: 'desc' },
+      select: { id: true, term: true },
+    }),
+  ]);
 
   return (
     <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
       <Card title={`Articles (${articles.length})`}>
-        {articles.length === 0 ? (
+        {beingWritten.length > 0 ? (
+          <>
+            <AutoRefresh />
+            <ul role="status" className="mb-2">
+              {beingWritten.map((keyword) => (
+                <li key={keyword.id} className="border-b border-border py-3 text-sm">
+                  <div className="break-words font-bold text-fg">{keyword.term}</div>
+                  <div className="mt-0.5 text-xs text-muted">
+                    Being written. This takes a few minutes.
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : null}
+        {articles.length === 0 && beingWritten.length === 0 ? (
           <EmptyState
             title="No articles yet"
             description="Generate one from a keyword, or type your own topic."
@@ -65,7 +96,7 @@ export async function SiteArticlesTab({ actor, siteId }: { actor: Actor; siteId:
           <ActionForm
             action={generateArticleDraftAction}
             submitLabel="Generate draft"
-            pendingLabel="Writing the draft…"
+            pendingLabel="Starting…"
           >
             <input type="hidden" name="siteId" value={siteId} />
             <Field label="Keyword" name="keyword">

@@ -4,6 +4,7 @@ import {
   getArticlePublishStatus,
   listOpenClientRequests,
   mediaAssetWhere,
+  openReviewFlags,
   parseSeoReport,
   prisma,
 } from '@scribe/core';
@@ -105,7 +106,7 @@ export default async function UnifiedInboxPage({
       status: art.status,
       changeNote: art.reviews[0]?.reason ?? null,
       seoScore: seo ? seo.score : null,
-      flagCount: seo ? seo.flags.length : 0,
+      flagCount: seo ? openReviewFlags(seo).length : 0,
       costUsd: Number(art.costUsd ?? 0),
     };
   });

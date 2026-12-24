@@ -5,12 +5,14 @@ import {
   can,
   getArticle,
   getArticlePublishStatus,
+  getArticleRegeneration,
   getSettings,
   getSite,
   listArticleImages,
   listArticlePublishRecords,
   listSiteTaxonomy,
   loadClientAnswers,
+  openReviewFlags,
   prisma,
   scopeFor,
 } from '@scribe/core';
@@ -23,6 +25,7 @@ import { SignatureTab } from '@/components/brand';
 import { SeoScoreCard } from '@/components/seo-score-card';
 import { InlineImagesCard } from '@/components/inline-images-card';
 import { ActionForm } from '@/components/action-form';
+import { AutoRefresh } from '@/components/auto-refresh';
 import { ClientAnswerCard } from '@/components/client-answer-card';
 import { ApproveConfirmButton } from '@/components/approve-confirm-button';
 import { ArticleReviewEditor } from '@/components/article-review-editor';
@@ -30,6 +33,7 @@ import { SendStatus } from '@/components/send-status';
 import {
   approveArticleAction,
   autoAssignTaxonomyAction,
+  generateArticleImageAction,
   publishArticleAction,
   regenerateArticleAction,
   rejectArticleAction,
@@ -76,6 +80,7 @@ export default async function ArticleDetailPage({
     queueSiblings,
     ownSendStatus,
     signedSendStatus,
+    regeneration,
   ] = await Promise.all([
     getSite(prisma, actor, article.siteId),
     listArticleImages(prisma, actor, article.id),
@@ -108,6 +113,7 @@ export default async function ArticleDetailPage({
     }),
     getArticlePublishStatus(prisma, actor, article.id),
     signedId ? getArticlePublishStatus(prisma, actor, signedId) : null,
+    getArticleRegeneration(prisma, actor, article.id),
   ]);
   if (!ownSendStatus) notFound();
   const clientAnswer = (await loadClientAnswers(prisma, actor, { articleIds: [article.id] })).get(
@@ -126,8 +132,10 @@ export default async function ArticleDetailPage({
 
   const latestPublishRecord = publishRecords[0] ?? null;
   const hasPublished = publishRecords.some((record) => record.status === 'success');
-  const canEdit = can(actor.role, 'article.edit');
-  const canApprove = can(actor.role, 'article.approve');
+  // Changes made during a rewrite would either be lost or make it pointless.
+  const rewriting = regeneration.state === 'running';
+  const canEdit = can(actor.role, 'article.edit') && !rewriting;
+  const canApprove = can(actor.role, 'article.approve') && !rewriting;
   const canRequestChanges = can(actor.role, 'article.requestChanges');
   const canReject = can(actor.role, 'article.reject');
   const canPublish = can(actor.role, 'article.publish');
@@ -181,7 +189,7 @@ export default async function ArticleDetailPage({
 
   const cmsLabel = site?.cmsType === 'WORDPRESS' ? 'WordPress' : 'Strapi';
   const siteLabel = site ? siteHost(site.baseUrl, site.name) : 'site';
-  const seoFlags = article.seoReport?.flags ?? [];
+  const seoFlags = article.seoReport ? openReviewFlags(article.seoReport) : [];
   const openFlagsCount = seoFlags.length;
   const costUsd = Number(articleMeta?.costUsd ?? 0);
   const latestApproval = articleMeta?.reviews[0] ?? null;
@@ -304,6 +312,20 @@ export default async function ArticleDetailPage({
           <SendStatus key={signedSendStatus.articleId} initial={signedSendStatus} />
         </div>
       ) : null}
+
+      {regeneration.state === 'idle' ? null : (
+        <p
+          role="status"
+          className={`mb-6 rounded-[4px] border px-3 py-2 text-[13px] leading-5 ${
+            rewriting ? 'border-border-field text-fg' : 'border-warn bg-warn/12 text-warn'
+          }`}
+        >
+          {regeneration.state === 'running'
+            ? 'The AI is rewriting this article. This takes a few minutes, and the new text appears here by itself.'
+            : `The rewrite did not work, so the text is unchanged. ${regeneration.reason}`}
+        </p>
+      )}
+      {rewriting ? <AutoRefresh /> : null}
 
       <div className="flex flex-wrap items-start gap-6">
         <ArticleReviewEditor
@@ -536,7 +558,7 @@ export default async function ArticleDetailPage({
               <ActionForm
                 action={regenerateArticleAction}
                 submitLabel={`Regenerate as v${article.currentVersion + 1}`}
-                pendingLabel="Regenerating…"
+                pendingLabel="Starting…"
                 submitVariant="secondary"
               >
                 <input type="hidden" name="id" value={article.id} />
@@ -568,7 +590,21 @@ export default async function ArticleDetailPage({
           ) : null}
 
           {canEdit ? (
-            <Disclosure summary="Hero image upload">
+            <Disclosure summary="Hero image">
+              <ActionForm
+                action={generateArticleImageAction}
+                submitLabel={imageSrc ? 'Generate a new hero image' : 'Generate hero image'}
+                pendingLabel="Generating…"
+                submitVariant="secondary"
+                className="mb-4 border-b border-border pb-4"
+              >
+                <input type="hidden" name="id" value={article.id} />
+                <p className="text-xs leading-5 text-muted">
+                  {article.imagePrompt?.trim()
+                    ? 'Uses the saved hero image prompt. Takes up to a minute or two.'
+                    : 'Add a hero image prompt to the draft and save it first.'}
+                </p>
+              </ActionForm>
               <ActionForm
                 action={uploadArticleImageAction}
                 submitLabel={imageSrc ? 'Replace hero image' : 'Upload hero image'}

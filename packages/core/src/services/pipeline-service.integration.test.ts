@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, beforeEach, vi } from 'vitest';
 import { createTestBrand, createTestUser, getTestPrisma, truncateAll } from '../test/db';
 import type { Actor } from '../auth/authorize';
 import { systemActorFor } from '../auth/system-actor';
@@ -431,6 +431,7 @@ describe('loadSiteThroughput', () => {
       lastArticleAt: null,
       unreviewed: 0,
       queuedKeywords: 0,
+      inProgress: 0,
     });
   });
 
@@ -455,6 +456,10 @@ describe('loadSiteThroughput', () => {
 
 describe('planAutopilotTick', () => {
   const now = new Date();
+
+  // Without a key the tick stops first. These tests are about what comes after.
+  beforeEach(() => vi.stubEnv('OPENROUTER_API_KEY', 'sk-or-test'));
+  afterEach(() => vi.unstubAllEnvs());
 
   async function enableAutopilot(organizationId: string, monthlyBudget = 0): Promise<void> {
     await setSetting(db, 'autopilot_enabled', true, organizationId);

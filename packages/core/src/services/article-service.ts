@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { randomUUID } from 'node:crypto';
 import type {
   Article,
   ArticleImage,
@@ -21,10 +22,11 @@ import { type ArticleApprovedData } from '../pipeline/events';
 import { recordAudit } from '../audit/audit-log';
 import { logger } from '../observability/logger';
 import { decryptSecret } from '../crypto/encryption';
-import { getSettings } from '../domain/settings';
-import { UserFacingError } from '../domain/user-facing-error';
+import type { Db } from '../db/types';
+import { getSettings, type Settings } from '../domain/settings';
 import { renderBasicMarkdownToHtml } from '../domain/markdown';
-import { parseKeywordSeedList } from '../domain/keyword';
+import { KeywordTermSchema, parseKeywordSeedList } from '../domain/keyword';
+import { UserFacingError } from '../domain/user-facing-error';
 import {
   buildArticleUrl,
   findDisallowedInternalLinks,
@@ -45,15 +47,22 @@ import {
   SEO_DRAFTING_RULES,
   type DraftArticle,
 } from '../ai/article-drafter';
+import { NO_API_KEY_MESSAGE } from '../ai/openrouter-chat';
 import { generateOpenRouterImage } from '../ai/openrouter-image';
-import { assertWithinBudget, computeTextCostUsd, recordUsage, type LlmUsage } from '../cost/usage';
+import {
+  assertWithinBudget,
+  computeTextCostUsd,
+  recordUsage,
+  type LlmUsage,
+  type UsagePurpose,
+} from '../cost/usage';
 import { publishToStrapi, StrapiPublishError } from '../cms/strapi-publisher';
 import {
   fetchStrapiCollection,
   resolveDocumentIdsBySlug,
   StrapiTaxonomyError,
 } from '../cms/strapi-taxonomy';
-import { findUnresolvedVerifyMarkers, scoreArticleSeo } from '../seo/seo-score';
+import { findUnresolvedVerifyMarkers, includesDisclaimer, scoreArticleSeo } from '../seo/seo-score';
 import { ArticleLintGateError, lintArticle, type ArticleLintReport } from '../seo/article-lint';
 import { parseSeoReport, type SeoReport } from '../seo/seo-report';
 import type { MediaStorage } from '../media/storage';
@@ -68,7 +77,13 @@ import {
   type ScopeNarrowing,
   type TenantScope,
 } from '../tenancy/scope';
-import { claimNextKeyword, reclaimStaleKeywords } from './pipeline-service';
+import {
+  claimKeyword,
+  claimNextKeyword,
+  reclaimStaleKeywords,
+  type ClaimedKeyword,
+} from './pipeline-service';
+import { hasOpenRouterApiKey } from './provider-credential-service';
 
 export interface ArticleDTO {
   id: string;
@@ -131,18 +146,11 @@ export interface PublishRecordDTO {
 
 export interface GenerateArticleDraftInput {
   siteId: string;
-  /**
-   * Free-text keyword from the dashboard form. Parsed as a seed list (the first
-   * entry wins). Ignored when `keywordId` is set.
-   */
+  /** One keyword as text, commas included. Ignored when `keywordId` is set. */
   keyword: string;
   /**
-   * Automated path: draft this exact Keyword row, using its term verbatim.
-   *
-   * The free-text path splits on commas (parseKeywordSeedList), so a discovered
-   * term containing a comma would draft only the fragment before it and then
-   * upsert a DIFFERENT Keyword row — orphaning the claimed one in IN_PROGRESS
-   * forever. Addressing the row by id avoids both.
+   * Draft this exact Keyword row, using its term verbatim. The worker always
+   * passes it: the row it claimed must be the row that ends up DONE.
    */
   keywordId?: string;
   instructions?: string;
@@ -472,6 +480,16 @@ async function listInternalLinkTargets(
   return targets;
 }
 
+const ARTICLE_EXISTS_MESSAGE = 'An article already exists for this keyword.';
+const STYLE_GUIDE_MISSING_MESSAGE = 'Add a style guide to this site before writing articles.';
+
+/** Append the site's disclaimer when the model left it out or reworded it. */
+function withDisclaimer(contentMarkdown: string, disclaimer: string | null): string {
+  const text = disclaimer?.trim();
+  if (!text || includesDisclaimer(contentMarkdown, text)) return contentMarkdown;
+  return `${contentMarkdown.trimEnd()}\n\n${text}\n`;
+}
+
 async function createDraftRecords(
   db: PrismaClient,
   actor: Actor,
@@ -481,7 +499,7 @@ async function createDraftRecords(
   draft: DraftArticle,
   seoReport: SeoReport,
   taxonomySelection: { categorySlug: string | null; tagSlugs: string[] },
-  usageEntry: { usage: LlmUsage; costUsd: number },
+  paid: { usageId: string; costUsd: number } | null,
 ): Promise<Article> {
   return db.$transaction(async (tx) => {
     // Automated path: consume the exact row that was claimed, so the claim is
@@ -496,7 +514,7 @@ async function createDraftRecords(
 
     const existingArticle = await tx.article.findUnique({ where: { keywordId: keyword.id } });
     if (existingArticle) {
-      throw new Error('An article already exists for this keyword.');
+      throw new UserFacingError(ARTICLE_EXISTS_MESSAGE);
     }
 
     const contentHtml = renderBasicMarkdownToHtml(draft.contentMarkdown);
@@ -516,6 +534,7 @@ async function createDraftRecords(
         categorySlug: taxonomySelection.categorySlug,
         tagSlugs: taxonomySelection.tagSlugs,
         llmModel: model,
+        costUsd: paid?.costUsd ?? 0,
         currentVersion: 1,
         // Provenance for reporting and the review digest. Pacing deliberately
         // ignores this and counts every article, human or not.
@@ -541,16 +560,10 @@ async function createDraftRecords(
       include: { keyword: true },
     });
 
-    await recordUsage(tx, {
-      organizationId: tenant.organizationId,
-      brandId: tenant.brandId,
-      articleId: created.id,
-      provider: 'openrouter',
-      model,
-      purpose: 'draft',
-      usage: usageEntry.usage,
-      costUsd: usageEntry.costUsd,
-    });
+    // Recorded before the article existed, so tie the two together now.
+    if (paid) {
+      await tx.usageRecord.update({ where: { id: paid.usageId }, data: { articleId: created.id } });
+    }
 
     const transitioned = await transitionArticle(
       tx,
@@ -650,6 +663,31 @@ export async function listArticleImages(
   return images.map(toArticleImageDTO);
 }
 
+/** Records one paid text call for an article, whether or not its answer is usable. */
+function articleUsageRecorder(
+  db: PrismaClient,
+  tenant: { organizationId: string; brandId: string },
+  articleId: string,
+  settings: Settings,
+  purpose: UsagePurpose,
+) {
+  return async (usage: LlmUsage): Promise<void> => {
+    const model = settings.models.draft;
+    await db.$transaction((tx) =>
+      recordUsage(tx, {
+        organizationId: tenant.organizationId,
+        brandId: tenant.brandId,
+        articleId,
+        provider: 'openrouter',
+        model,
+        purpose,
+        usage,
+        costUsd: computeTextCostUsd(settings.pricing, model, usage),
+      }),
+    );
+  };
+}
+
 /**
  * Propose in-body images for an EXISTING article via the LLM (no content
  * rewrite), creating one ArticleImage row per suggestion for the reviewer to
@@ -683,34 +721,23 @@ export async function suggestArticleInlineImages(
     throw new Error('Article not found.');
   }
   if (article._count.images > 0) {
-    throw new Error('This article already has in-body images.');
+    throw new UserFacingError('This article already has in-body images.');
   }
   if (!article.contentMarkdown?.trim()) {
-    throw new Error('Add article content before suggesting images.');
+    throw new UserFacingError('Add article content before suggesting images.');
   }
 
   await assertWithinBudget(db, { organizationId: scoped.organizationId, articleId: id });
-  const { images: suggestions, usage } = await suggestInlineImagesWithOpenRouter({
+  const suggestions = await suggestInlineImagesWithOpenRouter({
     apiKey: options.apiKey,
     model: settings.models.draft,
     title: article.title ?? '',
     contentMarkdown: article.contentMarkdown,
     keyword: article.keyword.term,
     imagePromptInstructions: article.site.styleGuide?.imagePromptInstructions,
+    onUsage: articleUsageRecorder(db, scoped, id, settings, 'suggest_inline_images'),
     fetchFn: options.fetchFn,
   });
-  await db.$transaction((tx) =>
-    recordUsage(tx, {
-      organizationId: scoped.organizationId,
-      brandId: scoped.brandId,
-      articleId: id,
-      provider: 'openrouter',
-      model: settings.models.draft,
-      purpose: 'suggest_inline_images',
-      usage,
-      costUsd: computeTextCostUsd(settings.pricing, settings.models.draft, usage),
-    }),
-  );
 
   if (suggestions.length === 0) {
     return [];
@@ -809,6 +836,85 @@ export async function listSiteTaxonomy(
   };
 }
 
+/** A field that takes one keyword: a comma is part of it, not a separator. */
+function parseSingleKeyword(text: string): string {
+  const parsed = KeywordTermSchema.safeParse(text);
+  if (parsed.success) return parsed.data;
+  throw new UserFacingError(
+    text.trim() ? 'Keep the keyword under 200 characters.' : 'Type a keyword first.',
+  );
+}
+
+/**
+ * Check that an article can be written now, then claim its keyword for the
+ * worker. Writing takes minutes, so everything that would stop it is checked
+ * here, while the person is still looking. The caller sends the work, and
+ * releases the claim if that fails.
+ */
+export async function claimArticleRequest(
+  db: PrismaClient,
+  actor: Actor,
+  input: { siteId: string; keywordId?: string; keyword?: string },
+): Promise<ClaimedKeyword> {
+  const s = scopeFor(actor);
+  authorize(actor, 'article.create', s);
+  const site = await assertSiteInScope(db, input.siteId, s);
+  const styleGuide = await db.styleGuide.findUnique({
+    where: { siteId: input.siteId },
+    select: { id: true },
+  });
+  if (!styleGuide) throw new UserFacingError(STYLE_GUIDE_MISSING_MESSAGE);
+  await assertAiReady(db, site.organizationId);
+
+  const term = input.keywordId ? null : parseSingleKeyword(input.keyword ?? '');
+  return db.$transaction(async (tx) => {
+    const select = { id: true, article: { select: { id: true } } } as const;
+    const existing = await tx.keyword.findFirst({
+      where: {
+        siteId: input.siteId,
+        // Another casing is the same article to a reader, and would be paid twice.
+        ...(term ? { term: { equals: term, mode: 'insensitive' } } : { id: input.keywordId }),
+      },
+      select,
+    });
+    if (!existing && !term) throw new UserFacingError('This keyword was removed.');
+    if (existing?.article) throw new UserFacingError(ARTICLE_EXISTS_MESSAGE);
+    const { id } =
+      existing ??
+      (await tx.keyword.upsert({
+        where: { siteId_term: { siteId: input.siteId, term: term ?? '' } },
+        create: { siteId: input.siteId, term: term ?? '' },
+        update: {},
+        select,
+      }));
+
+    const claimed = await claimKeyword(tx, id, site.organizationId);
+    if (!claimed) throw new UserFacingError('This article is already being written.');
+    await recordAudit(tx, {
+      ...auditActorFields(actor),
+      action: 'article.requested',
+      entityType: 'Keyword',
+      entityId: id,
+      organizationId: site.organizationId,
+      brandId: site.brandId,
+      metadata: { term: claimed.term },
+    });
+    return claimed;
+  });
+}
+
+/** Refuse to start AI work that is certain to fail: no key, or no budget left. */
+export async function assertAiReady(
+  db: PrismaClient,
+  organizationId: string,
+  articleId?: string,
+): Promise<void> {
+  if (!(await hasOpenRouterApiKey(db, organizationId))) {
+    throw new UserFacingError(NO_API_KEY_MESSAGE);
+  }
+  await assertWithinBudget(db, { organizationId, articleId });
+}
+
 export async function generateArticleDraft(
   db: PrismaClient,
   actor: Actor,
@@ -817,6 +923,8 @@ export async function generateArticleDraft(
     apiKey?: string;
     fetchFn?: Parameters<typeof draftArticleWithOpenRouter>[0]['fetchFn'];
     scope?: ScopeNarrowing;
+    /** How long to wait for the answer. The default fits inside a page request. */
+    timeoutMs?: number;
   },
 ): Promise<ArticleDTO> {
   const s = resolveScope(actor, options.scope);
@@ -836,9 +944,16 @@ export async function generateArticleDraft(
     }
   }
 
-  const keyword = claimedKeyword?.term ?? parseKeywordSeedList(input.keyword)[0];
-  if (!keyword) {
-    throw new Error('Keyword is required.');
+  const keyword = claimedKeyword?.term ?? parseSingleKeyword(input.keyword);
+  // Checked again when saving, but by then the article has been paid for.
+  const existing = await db.article.findFirst({
+    where: claimedKeyword
+      ? { keywordId: claimedKeyword.id }
+      : { keyword: { siteId: input.siteId, term: keyword } },
+    select: { id: true },
+  });
+  if (existing) {
+    throw new UserFacingError(ARTICLE_EXISTS_MESSAGE);
   }
 
   const [site, styleGuide, settings] = await Promise.all([
@@ -851,7 +966,7 @@ export async function generateArticleDraft(
     throw new Error('Site not found.');
   }
   if (!styleGuide) {
-    throw new Error('Create or suggest a style guide before generating articles.');
+    throw new UserFacingError(STYLE_GUIDE_MISSING_MESSAGE);
   }
 
   // Offer the site's existing CMS taxonomy so the model can self-assign a
@@ -871,7 +986,10 @@ export async function generateArticleDraft(
   await assertWithinBudget(db, { organizationId: scopedSite.organizationId });
 
   const model = settings.models.draft;
-  const { draft, usage } = await draftArticleWithOpenRouter({
+  // The article does not exist yet, so the payment is tied to it afterwards.
+  const usageId = randomUUID();
+  let paid: { usageId: string; costUsd: number } | null = null;
+  const draft = await draftArticleWithOpenRouter({
     apiKey: options.apiKey,
     model,
     siteName: site.name,
@@ -881,16 +999,33 @@ export async function generateArticleDraft(
     styleGuide,
     taxonomy: taxonomy ?? undefined,
     internalLinks,
+    onUsage: async (usage) => {
+      const costUsd = computeTextCostUsd(settings.pricing, model, usage);
+      await recordUsage(db, {
+        id: usageId,
+        organizationId: scopedSite.organizationId,
+        brandId: scopedSite.brandId,
+        provider: 'openrouter',
+        model,
+        purpose: 'draft',
+        usage,
+        costUsd,
+      });
+      paid = { usageId, costUsd };
+    },
+    timeoutMs: options.timeoutMs,
     fetchFn: options.fetchFn,
   });
-  const draftCostUsd = computeTextCostUsd(settings.pricing, model, usage);
 
   // Hard guarantee: drop any internal link the model invented (only allowlisted
   // published posts survive) so the article never references a page that 404s.
-  draft.contentMarkdown = stripDisallowedInternalLinks(draft.contentMarkdown, {
-    siteBaseUrl: site.baseUrl,
-    allowedUrls: internalLinks.map((link) => link.url),
-  });
+  draft.contentMarkdown = withDisclaimer(
+    stripDisallowedInternalLinks(draft.contentMarkdown, {
+      siteBaseUrl: site.baseUrl,
+      allowedUrls: internalLinks.map((link) => link.url),
+    }),
+    styleGuide.requiredDisclaimer,
+  );
 
   // Keep only choices that match an existing slug (no hallucinated/auto-created taxonomy).
   const allowedCategories = new Set(taxonomy?.categories.map((entry) => entry.slug) ?? []);
@@ -929,7 +1064,7 @@ export async function generateArticleDraft(
     draft,
     seoReport,
     taxonomySelection,
-    { usage, costUsd: draftCostUsd },
+    paid,
   );
   return toArticleDTO(article);
 }
@@ -970,40 +1105,33 @@ export async function autoAssignArticleTaxonomy(
   }
 
   await assertWithinBudget(db, { organizationId: scoped.organizationId, articleId: id });
-  const { classification, usage } = await classifyArticleTaxonomyWithOpenRouter({
+  const classification = await classifyArticleTaxonomyWithOpenRouter({
     apiKey: options.apiKey,
     model: settings.models.draft,
     title: article.title ?? '',
     contentMarkdown: article.contentMarkdown ?? '',
     keyword: article.keyword.term,
     taxonomy,
+    onUsage: articleUsageRecorder(db, scoped, id, settings, 'classify_taxonomy'),
     fetchFn: options.fetchFn,
   });
-  const classifyCostUsd = computeTextCostUsd(settings.pricing, settings.models.draft, usage);
 
   const allowedCategories = new Set(taxonomy.categories.map((entry) => entry.slug));
   const allowedTags = new Set(taxonomy.tags.map((entry) => entry.slug));
-  const categorySlug =
-    classification.categorySlug && allowedCategories.has(classification.categorySlug)
-      ? classification.categorySlug
-      : null;
+  const category = classification.categorySlug;
   const tagSlugs = classification.tagSlugs.filter((slug) => allowedTags.has(slug));
+  // Finding nothing that fits is no reason to clear what is already chosen.
+  const choice = {
+    ...(category && allowedCategories.has(category) && category !== article.categorySlug
+      ? { categorySlug: category }
+      : {}),
+    ...(tagSlugs.length > 0 && tagSlugs.join() !== article.tagSlugs.join() ? { tagSlugs } : {}),
+  };
+  if (Object.keys(choice).length === 0) return toArticleDTO(article);
 
   const updated = await db.$transaction(async (tx) => {
-    const saved = await tx.article.update({
-      where: { id },
-      data: { categorySlug, tagSlugs },
-    });
-    await recordUsage(tx, {
-      organizationId: scoped.organizationId,
-      brandId: scoped.brandId,
-      articleId: id,
-      provider: 'openrouter',
-      model: settings.models.draft,
-      purpose: 'classify_taxonomy',
-      usage,
-      costUsd: classifyCostUsd,
-    });
+    await startNewVersion(tx, id);
+    const saved = await tx.article.update({ where: { id }, data: choice });
     await recordAudit(tx, {
       ...auditActorFields(actor),
       action: 'article.taxonomyAssigned',
@@ -1011,9 +1139,10 @@ export async function autoAssignArticleTaxonomy(
       entityId: id,
       organizationId: scoped.organizationId,
       brandId: scoped.brandId,
-      metadata: { categorySlug, tagSlugs },
+      metadata: { categorySlug: saved.categorySlug, tagSlugs: saved.tagSlugs },
     });
-    return saved;
+    const reason = 'category or tags changed after approval';
+    return (await reopenReview(tx, saved, actor, reason, scoped)) ?? saved;
   });
 
   return toArticleDTO(updated);
@@ -1032,10 +1161,7 @@ export async function updateArticleKeyword(
 ): Promise<ArticleDTO> {
   const s = scopeFor(actor);
   authorize(actor, 'article.edit', s);
-  const [term] = parseKeywordSeedList(newKeyword);
-  if (!term) {
-    throw new Error('Keyword is required.');
-  }
+  const term = parseSingleKeyword(newKeyword);
   const scoped = await assertArticleInScope(db, id, s);
 
   const article = await db.article.findUnique({
@@ -1057,7 +1183,9 @@ export async function updateArticleKeyword(
     where: { siteId_term: { siteId: article.siteId, term } },
   });
   if (clash && clash.id !== article.keywordId) {
-    throw new Error('Another keyword with that term already exists for this site.');
+    throw new UserFacingError(
+      'This keyword already exists on this site. Use a different one, or remove the other keyword first.',
+    );
   }
 
   const internalLinkCandidates = (await listInternalLinkTargets(db, article.site, id)).length;
@@ -1243,6 +1371,144 @@ export async function updateArticleDraft(
   });
 }
 
+function assertCanRegenerate(
+  article: Pick<Article, 'status' | 'contentMarkdown'>,
+  actor: Actor,
+): void {
+  if (article.status === 'PUBLISHING') {
+    throw new UserFacingError(
+      'This article is being published. Wait for it to finish before regenerating.',
+    );
+  }
+  if (!findTransitionRule(article.status, 'PENDING_REVIEW', actorClassOf(actor))) {
+    throw new UserFacingError(
+      `An article that is ${article.status.toLowerCase().replaceAll('_', ' ')} cannot be regenerated.`,
+    );
+  }
+  if (!article.contentMarkdown?.trim()) {
+    throw new UserFacingError('Add article content before regenerating.');
+  }
+}
+
+/** Far longer than a rewrite takes. After this it counts as lost, so work can go on. */
+const LOST_REGENERATION_MS = 15 * 60_000;
+/** A failure is news for a day. After that it only gets in the way. */
+const FAILED_REGENERATION_SHOWN_MS = 24 * 60 * 60_000;
+const RegenerationFailureSchema = z.object({ reason: z.string().min(1) });
+
+export type ArticleRegeneration =
+  | { state: 'idle' }
+  | { state: 'running' }
+  | { state: 'failed'; reason: string };
+
+/** Where the last rewrite stands. The audit log already records each step. */
+async function loadRegeneration(db: Db, id: string): Promise<ArticleRegeneration> {
+  const last = await db.auditLog.findFirst({
+    where: {
+      entityType: 'Article',
+      entityId: id,
+      action: {
+        in: ['article.regenerateRequested', 'article.regenerated', 'article.regenerateFailed'],
+      },
+    },
+    orderBy: { createdAt: 'desc' },
+    select: { action: true, createdAt: true, metadata: true },
+  });
+  const age = last ? Date.now() - last.createdAt.getTime() : Infinity;
+  if (!last || last.action === 'article.regenerated' || age > FAILED_REGENERATION_SHOWN_MS) {
+    return { state: 'idle' };
+  }
+  if (last.action === 'article.regenerateRequested') {
+    return age > LOST_REGENERATION_MS
+      ? { state: 'failed', reason: 'It took too long. Try again.' }
+      : { state: 'running' };
+  }
+  const failure = RegenerationFailureSchema.safeParse(last.metadata);
+  return { state: 'failed', reason: failure.success ? failure.data.reason : 'Try again.' };
+}
+
+export async function getArticleRegeneration(
+  db: PrismaClient,
+  actor: Actor,
+  id: string,
+): Promise<ArticleRegeneration> {
+  const s = scopeFor(actor);
+  authorize(actor, 'article.read', s);
+  await assertArticleInScope(db, id, s);
+  return loadRegeneration(db, id);
+}
+
+/**
+ * Check that an article can be rewritten now and note that it was asked for.
+ * The caller sends the work to the worker: a rewrite can take longer than a
+ * page request may last.
+ */
+export async function requestArticleRegeneration(
+  db: PrismaClient,
+  actor: Actor,
+  id: string,
+): Promise<void> {
+  const s = scopeFor(actor);
+  authorize(actor, 'article.edit', s);
+  const scoped = await assertArticleInScope(db, id, s);
+  const { site } = await db.article.findUniqueOrThrow({
+    where: { id },
+    select: { site: { select: { styleGuide: { select: { id: true } } } } },
+  });
+  if (!site.styleGuide) throw new UserFacingError(STYLE_GUIDE_MISSING_MESSAGE);
+  await assertAiReady(db, scoped.organizationId, id);
+
+  await db.$transaction(async (tx) => {
+    // Locks the article, so a second click waits here and then finds the first.
+    const article = await tx.article.update({ where: { id }, data: { updatedAt: new Date() } });
+    assertCanRegenerate(article, actor);
+    if ((await loadRegeneration(tx, id)).state === 'running') {
+      throw new UserFacingError('This article is already being rewritten.');
+    }
+    const tenant = { organizationId: scoped.organizationId, brandId: scoped.brandId };
+    // Only a person may bring a rejected article back, and the worker is not one.
+    if (article.status === 'REJECTED') {
+      await transitionArticle(tx, article, 'PENDING_REVIEW', actor, {
+        action: 'article.reopenedForReview',
+        reason: 'regeneration requested',
+        ...tenant,
+      });
+    }
+    await recordAudit(tx, {
+      ...auditActorFields(actor),
+      action: 'article.regenerateRequested',
+      entityType: 'Article',
+      entityId: id,
+      ...tenant,
+      metadata: { version: article.currentVersion },
+    });
+  });
+}
+
+/** Note why a requested rewrite did not happen. Does nothing once it has ended. */
+export async function failArticleRegeneration(
+  db: PrismaClient,
+  actor: Actor,
+  id: string,
+  reason: string,
+): Promise<void> {
+  const s = scopeFor(actor);
+  authorize(actor, 'article.edit', s);
+  const scoped = await assertArticleInScope(db, id, s);
+  await db.$transaction(async (tx) => {
+    if ((await loadRegeneration(tx, id)).state !== 'running') return;
+    await recordAudit(tx, {
+      ...auditActorFields(actor),
+      action: 'article.regenerateFailed',
+      entityType: 'Article',
+      entityId: id,
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
+      metadata: RegenerationFailureSchema.parse({ reason }),
+    });
+  });
+}
+
 /**
  * Regenerate an existing article with the LLM, folding in reviewer comments and
  * the current SEO findings so each pass is stronger. Preserves the reviewer's
@@ -1258,6 +1524,7 @@ export async function regenerateArticleDraft(
     apiKey?: string;
     fetchFn?: Parameters<typeof draftArticleWithOpenRouter>[0]['fetchFn'];
     scope?: ScopeNarrowing;
+    timeoutMs?: number;
   },
 ): Promise<ArticleDTO> {
   const s = resolveScope(actor, options.scope);
@@ -1274,17 +1541,9 @@ export async function regenerateArticleDraft(
   if (!article) {
     throw new Error('Article not found.');
   }
-  if (article.status === 'PUBLISHING') {
-    throw new Error('This article is publishing — wait for it to finish before regenerating.');
-  }
-  if (!findTransitionRule(article.status, 'PENDING_REVIEW', actorClassOf(actor))) {
-    throw new Error(`Article in status ${article.status} cannot be regenerated.`);
-  }
+  assertCanRegenerate(article, actor);
   if (!article.site.styleGuide) {
-    throw new Error('Create or suggest a style guide before regenerating articles.');
-  }
-  if (!article.contentMarkdown?.trim()) {
-    throw new Error('Add article content before regenerating.');
+    throw new UserFacingError(STYLE_GUIDE_MISSING_MESSAGE);
   }
 
   const styleGuide = article.site.styleGuide;
@@ -1317,7 +1576,7 @@ export async function regenerateArticleDraft(
     .map((check) => check.detail);
 
   await assertWithinBudget(db, { organizationId: scoped.organizationId, articleId: id });
-  const { draft, usage } = await draftArticleWithOpenRouter({
+  const draft = await draftArticleWithOpenRouter({
     apiKey: options.apiKey,
     model,
     siteName: article.site.name,
@@ -1334,15 +1593,19 @@ export async function regenerateArticleDraft(
       comments: input.comments,
       seoIssues,
     },
+    onUsage: articleUsageRecorder(db, scoped, id, settings, 'regenerate'),
+    timeoutMs: options.timeoutMs,
     fetchFn: options.fetchFn,
   });
-  const regenCostUsd = computeTextCostUsd(settings.pricing, model, usage);
 
   // Hard guarantee: strip any invented internal link from the regenerated output.
-  draft.contentMarkdown = stripDisallowedInternalLinks(draft.contentMarkdown, {
-    siteBaseUrl: article.site.baseUrl,
-    allowedUrls: internalLinks.map((link) => link.url),
-  });
+  draft.contentMarkdown = withDisclaimer(
+    stripDisallowedInternalLinks(draft.contentMarkdown, {
+      siteBaseUrl: article.site.baseUrl,
+      allowedUrls: internalLinks.map((link) => link.url),
+    }),
+    styleGuide.requiredDisclaimer,
+  );
 
   const nextSlug = normalizeSlug(draft.slug);
   const seoReport = buildSeoReport({
@@ -1360,55 +1623,60 @@ export async function regenerateArticleDraft(
   });
 
   const updated = await db.$transaction(async (tx) => {
-    const current = await tx.article.findUniqueOrThrow({ where: { id } });
-    const version = current.currentVersion + 1;
-    const saved = await transitionArticle(
-      tx,
-      { id: current.id, status: current.status },
-      'PENDING_REVIEW',
-      actor,
-      {
-        action: 'article.regenerated',
-        organizationId: scoped.organizationId,
-        brandId: scoped.brandId,
-        metadata: {
-          version,
-          hasComments: Boolean(input.comments?.trim()),
-          seoIssueCount: seoIssues.length,
-        },
-        data: {
-          title: draft.title,
-          slug: nextSlug,
-          metaDescription: draft.metaDescription,
-          imagePrompt: draft.imagePrompt,
-          contentMarkdown: draft.contentMarkdown,
-          contentHtml: renderBasicMarkdownToHtml(draft.contentMarkdown),
-          wordCount: wordCount(draft.contentMarkdown),
-          qaReport: seoReport as Prisma.InputJsonValue,
-          regenAttempts: { increment: 1 },
-          currentVersion: version,
-          revisions: {
-            create: {
-              version,
-              contentMarkdown: draft.contentMarkdown,
-              authorType: 'AI',
-              note: input.comments?.trim()
-                ? 'ai regeneration (comments + SEO)'
-                : 'ai regeneration (SEO)',
-            },
+    const { status, currentVersion: version } = await startNewVersion(tx, id);
+    const current = await tx.article.findUniqueOrThrow({
+      where: { id },
+      select: {
+        title: true,
+        slug: true,
+        metaDescription: true,
+        imagePrompt: true,
+        contentMarkdown: true,
+      },
+    });
+    // Writing takes minutes. A person's edit or decision made meanwhile wins.
+    const decided = status !== article.status && status !== 'PENDING_REVIEW';
+    const edited =
+      current.title !== article.title ||
+      current.slug !== article.slug ||
+      current.metaDescription !== article.metaDescription ||
+      current.imagePrompt !== article.imagePrompt ||
+      current.contentMarkdown !== article.contentMarkdown;
+    if (decided || edited) {
+      throw new UserFacingError(
+        'Someone changed this article while the AI was rewriting it, so their version was kept. Regenerate again if you still want a rewrite.',
+      );
+    }
+    const saved = await transitionArticle(tx, { id, status }, 'PENDING_REVIEW', actor, {
+      action: 'article.regenerated',
+      organizationId: scoped.organizationId,
+      brandId: scoped.brandId,
+      metadata: {
+        version,
+        hasComments: Boolean(input.comments?.trim()),
+        seoIssueCount: seoIssues.length,
+      },
+      data: {
+        title: draft.title,
+        slug: nextSlug,
+        metaDescription: draft.metaDescription,
+        imagePrompt: draft.imagePrompt,
+        contentMarkdown: draft.contentMarkdown,
+        contentHtml: renderBasicMarkdownToHtml(draft.contentMarkdown),
+        wordCount: wordCount(draft.contentMarkdown),
+        qaReport: seoReport as Prisma.InputJsonValue,
+        regenAttempts: { increment: 1 },
+        revisions: {
+          create: {
+            version,
+            contentMarkdown: draft.contentMarkdown,
+            authorType: 'AI',
+            note: input.comments?.trim()
+              ? 'ai regeneration (comments + SEO)'
+              : 'ai regeneration (SEO)',
           },
         },
       },
-    );
-    await recordUsage(tx, {
-      organizationId: scoped.organizationId,
-      brandId: scoped.brandId,
-      articleId: id,
-      provider: 'openrouter',
-      model,
-      purpose: 'regenerate',
-      usage,
-      costUsd: regenCostUsd,
     });
     return saved;
   });
@@ -3151,27 +3419,30 @@ export async function updateExternalArticleDraft(
   if (!current) {
     throw new Error('Article not found.');
   }
-  if (current.status === 'PUBLISHING') {
-    throw new Error('This article is publishing — wait for it to finish before editing.');
-  }
-  if (current.status === 'ARCHIVED') {
-    throw new Error('Archived articles cannot be edited.');
-  }
-  if (
-    (current.status === 'APPROVED' || current.status === 'PUBLISHED') &&
-    isMcpActor(actor) &&
-    !input.allowReopenPublished
-  ) {
-    throw new Error(
-      `Article is ${current.status}. Pass allowReopenPublished: true to reopen it for review.`,
-    );
-  }
-  if (
-    current.status !== 'PENDING_REVIEW' &&
-    !findTransitionRule(current.status, 'PENDING_REVIEW', actorClassOf(actor))
-  ) {
-    throw new Error(`Article in status ${current.status} cannot be reopened for review.`);
-  }
+  const assertCanUpdate = (status: Article['status']): void => {
+    if (status === 'PUBLISHING') {
+      throw new Error('This article is publishing — wait for it to finish before editing.');
+    }
+    if (status === 'ARCHIVED') {
+      throw new Error('Archived articles cannot be edited.');
+    }
+    if (
+      (status === 'APPROVED' || status === 'PUBLISHED') &&
+      isMcpActor(actor) &&
+      !input.allowReopenPublished
+    ) {
+      throw new Error(
+        `Article is ${status}. Pass allowReopenPublished: true to reopen it for review.`,
+      );
+    }
+    if (
+      status !== 'PENDING_REVIEW' &&
+      !findTransitionRule(status, 'PENDING_REVIEW', actorClassOf(actor))
+    ) {
+      throw new Error(`Article in status ${status} cannot be reopened for review.`);
+    }
+  };
+  assertCanUpdate(current.status);
 
   const internalLinks = await listInternalLinkTargets(db, current.site, id);
   const allowedInternalUrls = internalLinks.map((link) => link.url);
@@ -3236,7 +3507,10 @@ export async function updateExternalArticleDraft(
   }
 
   const saved = await db.$transaction(async (tx) => {
-    const version = current.currentVersion + 1;
+    const latest = await startNewVersion(tx, id);
+    const version = latest.currentVersion;
+    // It may have been approved since it was read above.
+    assertCanUpdate(latest.status);
 
     if (input.inlineImages !== undefined) {
       await tx.articleImage.deleteMany({
@@ -3274,7 +3548,6 @@ export async function updateExternalArticleDraft(
         : {}),
       ...(input.tagSlugs !== undefined ? { tagSlugs: input.tagSlugs } : {}),
       ...(input.model ? { llmModel: input.model } : {}),
-      currentVersion: version,
       revisions: {
         create: {
           version,
@@ -3306,8 +3579,8 @@ export async function updateExternalArticleDraft(
       } as Prisma.InputJsonValue,
     });
 
-    if (current.status !== 'PENDING_REVIEW') {
-      const reopened = await transitionArticle(tx, current, 'PENDING_REVIEW', actor, {
+    if (latest.status !== 'PENDING_REVIEW') {
+      const reopened = await transitionArticle(tx, latest, 'PENDING_REVIEW', actor, {
         action: 'article.reopenedForReview',
         reason: 'updated via MCP',
         organizationId: scoped.organizationId,

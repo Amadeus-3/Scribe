@@ -1,8 +1,11 @@
 import Link from 'next/link';
 import {
+  NO_API_KEY_MESSAGE,
   prisma,
   decidePacing,
+  getAutopilotPause,
   getSettings,
+  hasOpenRouterApiKey,
   listAutopilotSites,
   listAutopilotSitesBlockedOnStyleGuide,
   loadSiteThroughput,
@@ -25,6 +28,7 @@ import { runAutopilotNowAction } from '@/server/actions';
 
 const REASON_LABEL: Record<PacingDecision['reason'], string> = {
   ok: 'Drafting next tick',
+  already_writing: 'Writing an article',
   paused: 'Paused (0 / week)',
   outside_run_window: 'Outside run window',
   weekly_target_met: 'Weekly target met',
@@ -38,13 +42,19 @@ function formatShortWhen(date: Date | null): string {
   return date.toISOString().slice(11, 16) + ' UTC';
 }
 
+function formatDayAndTime(iso: string): string {
+  return `${iso.slice(0, 10)} at ${iso.slice(11, 16)} UTC`;
+}
+
 export async function AutopilotPanel({ canRun, actor }: { canRun: boolean; actor: Actor }) {
   // Settings, sites and pacing are all the signed-in organisation's own.
   const { organizationId } = actor;
-  const [settings, sites, blocked] = await Promise.all([
+  const [settings, sites, blocked, hasKey, pause] = await Promise.all([
     getSettings(prisma, organizationId),
     listAutopilotSites(prisma, organizationId),
     listAutopilotSitesBlockedOnStyleGuide(prisma, organizationId),
+    hasOpenRouterApiKey(prisma, organizationId),
+    getAutopilotPause(prisma, organizationId),
   ]);
 
   const throughput = await loadSiteThroughput(
@@ -70,6 +80,7 @@ export async function AutopilotPanel({ canRun, actor }: { canRun: boolean; actor
         lastArticleAt: stats?.lastArticleAt ?? null,
         unreviewed: stats?.unreviewed ?? 0,
         queuedKeywords: stats?.queuedKeywords ?? 0,
+        inProgress: stats?.inProgress ?? 0,
       },
     );
     return { site, target, stats, decision };
@@ -81,7 +92,9 @@ export async function AutopilotPanel({ canRun, actor }: { canRun: boolean; actor
       .filter((d): d is Date => d instanceof Date)
       .sort((a, b) => a.getTime() - b.getTime())[0] ?? null;
 
-  const isRunning = settings.autopilot_enabled && rows.length > 0;
+  // What a person has to fix before anything more is written.
+  const problem = hasKey ? pause?.reason : NO_API_KEY_MESSAGE;
+  const isRunning = settings.autopilot_enabled && rows.length > 0 && !problem;
 
   return (
     <Card
@@ -96,12 +109,32 @@ export async function AutopilotPanel({ canRun, actor }: { canRun: boolean; actor
             aria-hidden="true"
             className={`size-[7px] rounded-full ${isRunning ? 'bg-accent' : 'border border-muted'}`}
           />
-          <span>{settings.autopilot_enabled ? (rows.length > 0 ? 'running' : 'idle') : 'off'}</span>
+          <span>
+            {!settings.autopilot_enabled
+              ? 'off'
+              : problem
+                ? 'waiting for you'
+                : rows.length > 0
+                  ? 'running'
+                  : 'idle'}
+          </span>
         </span>
       }
     >
       <div className="grid gap-3.5">
         <GateLine />
+
+        {settings.autopilot_enabled && problem ? (
+          <p
+            role="status"
+            className="rounded-[4px] border border-warn bg-warn/12 px-3 py-2 text-xs leading-5 text-warn"
+          >
+            Autopilot is waiting. {problem}
+            {hasKey && pause
+              ? ` Your keywords are safe. Once it is fixed, run it below, or it tries again by itself on ${formatDayAndTime(pause.until)}.`
+              : ''}
+          </p>
+        ) : null}
 
         <div className="grid grid-cols-3 gap-2 text-xs text-muted">
           <div>
@@ -159,8 +192,8 @@ export async function AutopilotPanel({ canRun, actor }: { canRun: boolean; actor
               <li key={site.id} className="rounded-[4px] border border-border bg-bg px-3 py-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate text-[13px] font-semibold text-fg">{site.name}</span>
-                  <Badge tone={decision.slots === 1 ? 'default' : 'muted'}>
-                    {REASON_LABEL[decision.reason]}
+                  <Badge tone={decision.slots === 1 && !problem ? 'default' : 'muted'}>
+                    {problem ? 'Waiting' : REASON_LABEL[decision.reason]}
                   </Badge>
                 </div>
                 <div className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-0.5 font-mono text-[11px] text-muted">

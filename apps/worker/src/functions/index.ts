@@ -2,6 +2,7 @@ import type { inngest } from '../inngest/client';
 import { weeklyKeywordDiscovery, discoveryRun } from './keyword-discovery';
 import { pipelineTick } from './pipeline-tick';
 import { articleAutodraft } from './article-autodraft';
+import { articleRegenerate } from './article-regenerate';
 import { publishOnApproval } from './publish';
 import { publishRecovery } from './publish-recovery';
 import { reviewDigest } from './review-digest';
@@ -31,6 +32,7 @@ export const functions: ScribeFunction[] = [
   discoveryRun,
   pipelineTick,
   articleAutodraft,
+  articleRegenerate,
   publishOnApproval,
   publishRecovery,
   reviewDigest,
