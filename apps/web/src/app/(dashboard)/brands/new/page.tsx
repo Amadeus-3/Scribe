@@ -102,11 +102,16 @@ export default async function OnboardBrandPage() {
                   className={inputClass}
                 />
               </Field>
-              <Field label="Audience" name="audience">
+              <Field
+                label="Audience"
+                name="audience"
+                hint="Who the brand sells to. Everything is written for them."
+              >
                 <input
                   id="audience"
                   name="audience"
-                  defaultValue="Product and marketing leaders"
+                  required
+                  placeholder="People who cycle to work in the city"
                   className={inputClass}
                 />
               </Field>
