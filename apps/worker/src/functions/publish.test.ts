@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NonRetriableError } from 'inngest';
+import type * as Core from '@scribe/core';
 import { ArticlePublishError, publishArticleToCms } from '@scribe/core';
 import { publishOnApproval } from './publish';
 
 vi.mock('@scribe/core', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@scribe/core')>()),
+  ...(await importOriginal<typeof Core>()),
   publishArticleToCms: vi.fn(),
 }));
 vi.mock('./tenant', () => ({ eventTenant: vi.fn() }));
