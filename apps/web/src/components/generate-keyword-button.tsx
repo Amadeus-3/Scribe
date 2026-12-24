@@ -6,24 +6,24 @@ import { CrossMark, Spinner } from '@/components/brand';
 import type { FormState } from '@/server/actions';
 
 /**
- * Compact inline "Generate" button for a queued keyword row. Shows a pending
- * state while the draft runs (~20s) and surfaces failures inline (e.g. "An
- * article already exists for this keyword.") instead of silently redirecting.
+ * Compact inline "Generate" button for a queued keyword row. The worker does the
+ * writing, so this only starts it, and says why when it cannot (e.g. "An article
+ * already exists for this keyword.").
  */
 export function GenerateKeywordButton({
   action,
   siteId,
-  keyword,
+  keywordId,
 }: {
   action: (prev: FormState, formData: FormData) => Promise<FormState>;
   siteId: string;
-  keyword: string;
+  keywordId: string;
 }) {
   const [state, formAction, pending] = useActionState(action, { ok: false });
   return (
     <form action={formAction} className="flex flex-wrap items-center gap-2">
       <input type="hidden" name="siteId" value={siteId} />
-      <input type="hidden" name="keyword" value={keyword} />
+      <input type="hidden" name="keywordId" value={keywordId} />
       <button
         type="submit"
         disabled={pending}
@@ -31,7 +31,7 @@ export function GenerateKeywordButton({
         className={buttonClass({ variant: 'secondary', size: 'sm' })}
       >
         {pending ? <Spinner size={13} /> : null}
-        <span>{pending ? 'Generating…' : 'Generate'}</span>
+        <span>{pending ? 'Starting…' : 'Generate'}</span>
       </button>
       {!state.ok && state.error ? (
         <span

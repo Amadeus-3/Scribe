@@ -46,6 +46,10 @@ import {
   authorize,
   deleteKeyword,
   requeueKeyword,
+  resumeAutopilot,
+  emptySuggestedFields,
+  fillStyleGuide,
+  getStyleGuide,
   upsertStyleGuide,
   runSiteDiscovery,
   setGscServiceAccount,
@@ -87,7 +91,7 @@ import {
   fetchOpenRouterTextModels,
   buildOpenRouterPricingCatalog,
   suggestStyleGuideWithOpenRouter,
-  generateArticleDraft,
+  claimArticleRequest,
   updateArticleDraft,
   updateArticleKeyword,
   regenerateArticleDraft,
@@ -107,6 +111,7 @@ import {
   ArticlePublishError,
   isArticleImageMimeType,
   MAX_ARTICLE_IMAGE_BYTES,
+  getOpenRouterApiKeyForArticles,
   getOpenRouterApiKeyForImages,
   getOpenRouterApiKey,
   SettingsSchema,
@@ -123,6 +128,7 @@ import {
   emitArticleApproved,
   emitAssetApproved,
   emitTickRequested,
+  requestArticleWork,
   requestAssetWork,
   requestCampaignWork,
 } from './publish-events';
@@ -428,6 +434,8 @@ export async function runAutopilotNowAction(
     const siteId = str(formData.get('siteId'));
     // The tick trusts the site id it is handed, so prove it is this tenant's first.
     if (siteId) await assertSiteInScope(prisma, siteId, scopeFor(actor));
+    // Asking for a run means the person thinks the last problem is solved.
+    await resumeAutopilot(prisma, actor);
     await emitTickRequested({ actorId: actor.id, ...(siteId ? { siteId } : {}) });
     return { ok: true, message: 'Autopilot run requested.' };
   } catch (e) {
@@ -518,34 +526,45 @@ export async function suggestStyleGuideAction(
       return { ok: false, error: 'Site not found.' };
     }
 
+    const current = await getStyleGuide(prisma, actor, siteId);
+    if (emptySuggestedFields(current).length === 0) {
+      return {
+        ok: true,
+        message:
+          'Every field already has your own text, so nothing was changed. Clear a field to get a suggestion for it.',
+      };
+    }
+
     const settings = await getSettingsForActor(prisma, actor);
+    const model = settings.models.brief;
     const apiKey = await getOpenRouterApiKey(prisma, actor);
     const context = await collectPublicSiteContext({ baseUrl: site.baseUrl });
 
     await assertWithinBudget(prisma, { organizationId: actor.organizationId });
-    const { suggestion, usage } = await suggestStyleGuideWithOpenRouter({
+    const suggestion = await suggestStyleGuideWithOpenRouter({
       apiKey,
-      model: settings.models.brief,
+      model,
       siteName: site.name,
       siteUrl: site.baseUrl,
       siteText: context.combinedText,
       notes,
-    });
-    await recordUsage(prisma, {
-      organizationId: actor.organizationId,
-      brandId: site.brandId,
-      provider: 'openrouter',
-      model: settings.models.brief,
-      purpose: 'style_guide',
-      usage,
-      costUsd: computeTextCostUsd(settings.pricing, settings.models.brief, usage),
+      onUsage: (usage) =>
+        recordUsage(prisma, {
+          organizationId: actor.organizationId,
+          brandId: site.brandId,
+          provider: 'openrouter',
+          model,
+          purpose: 'style_guide',
+          usage,
+          costUsd: computeTextCostUsd(settings.pricing, model, usage),
+        }),
     });
 
-    await upsertStyleGuide(prisma, actor, siteId, suggestion);
+    await fillStyleGuide(prisma, actor, siteId, suggestion);
     revalidatePath(`/sites/${siteId}`);
     return {
       ok: true,
-      message: `AI suggested a style guide from ${context.pages.length} public page${context.pages.length === 1 ? '' : 's'}.`,
+      message: `${current ? 'AI filled in the empty fields' : 'AI wrote a style guide'} from ${context.pages.length} public page${context.pages.length === 1 ? '' : 's'}.${current ? ' Your own text was kept.' : ''}`,
     };
   } catch (e) {
     if (e instanceof StyleGuideSuggestionError) {
@@ -559,72 +578,63 @@ export async function suggestStyleGuideAction(
   }
 }
 
+/**
+ * Hand one article to the worker. Writing takes minutes, longer than a page
+ * request may last, so the page only shows that it has started.
+ */
+async function startArticle(
+  request: { siteId: string; keywordId?: string; keyword?: string },
+  instructions?: string,
+): Promise<void> {
+  const actor = await requireActor();
+  const keyword = await claimArticleRequest(prisma, actor, request);
+  try {
+    await requestArticleWork(keyword, {
+      organizationId: actor.organizationId,
+      from: 'dashboard',
+      instructions,
+    });
+  } finally {
+    revalidatePath(`/sites/${request.siteId}`);
+  }
+}
+
 export async function generateArticleDraftAction(
   _prev: FormState,
   formData: FormData,
 ): Promise<FormState> {
-  let articleId: string | null = null;
   try {
-    const actor = await requireActor();
-    const siteId = str(formData.get('siteId'));
-    const article = await generateArticleDraft(
-      prisma,
-      actor,
-      {
-        siteId,
-        keyword: str(formData.get('keyword')),
-        instructions: optStr(formData.get('instructions')),
-      },
-      {
-        apiKey: await getOpenRouterApiKey(prisma, actor),
-      },
-    );
-    articleId = article.id;
-    revalidatePath(`/sites/${siteId}`);
-    revalidatePath('/articles');
-    revalidatePath(`/articles/${article.id}`);
-  } catch (e) {
-    if (e instanceof ArticleDraftError) {
-      logger.warn({ action: 'article.draft', errorMessage: e.message }, 'article draft failed');
-      return { ok: false, error: e.message };
+    const instructions = optStr(formData.get('instructions'));
+    if (instructions && instructions.length > 4000) {
+      return { ok: false, error: 'Keep the instructions under 4,000 characters.' };
     }
+    await startArticle(
+      { siteId: str(formData.get('siteId')), keyword: str(formData.get('keyword')) },
+      instructions,
+    );
+    return {
+      ok: true,
+      message: 'Writing has started. The article appears here in a few minutes.',
+    };
+  } catch (e) {
     return toState('article.draft', e);
   }
-
-  redirect(`/articles/${articleId}`);
 }
 
-/**
- * One-click "Generate" from a queued keyword row. Drafts an article for the
- * keyword and redirects to its review page on success; on failure it returns the
- * error so the button can surface it inline (e.g. "An article already exists for
- * this keyword.").
- */
+/** One-click "Generate" from a keyword row, which then shows as being written. */
 export async function generateFromKeywordAction(
   _prev: FormState,
   formData: FormData,
 ): Promise<FormState> {
-  let articleId: string | null = null;
   try {
-    const actor = await requireActor();
-    const siteId = str(formData.get('siteId'));
-    const article = await generateArticleDraft(
-      prisma,
-      actor,
-      { siteId, keyword: str(formData.get('keyword')) },
-      { apiKey: await getOpenRouterApiKey(prisma, actor) },
-    );
-    articleId = article.id;
-    revalidatePath(`/sites/${siteId}`);
-    revalidatePath('/articles');
+    await startArticle({
+      siteId: str(formData.get('siteId')),
+      keywordId: str(formData.get('keywordId')),
+    });
+    return { ok: true };
   } catch (e) {
-    if (e instanceof ArticleDraftError) {
-      logger.warn({ action: 'keyword.generate', errorMessage: e.message }, 'generate failed');
-      return { ok: false, error: e.message };
-    }
     return toState('keyword.generate', e);
   }
-  redirect(`/articles/${articleId}`);
 }
 
 /** Everything the review editor holds, as posted by Save edits and by Approve. */
@@ -669,7 +679,7 @@ export async function autoAssignTaxonomyAction(
     const actor = await requireActor();
     const id = str(formData.get('id'));
     await autoAssignArticleTaxonomy(prisma, actor, id, {
-      apiKey: await getOpenRouterApiKey(prisma, actor),
+      apiKey: await getOpenRouterApiKeyForArticles(prisma, actor),
     });
     revalidatePath(`/articles/${id}`);
     return { ok: true, message: 'Category & tags assigned by AI.' };
@@ -724,7 +734,7 @@ export async function regenerateArticleAction(
       actor,
       id,
       { comments: optStr(formData.get('comments')) },
-      { apiKey: await getOpenRouterApiKey(prisma, actor) },
+      { apiKey: await getOpenRouterApiKeyForArticles(prisma, actor) },
     );
     revalidatePath('/articles');
     revalidatePath(`/articles/${id}`);
@@ -746,7 +756,7 @@ export async function suggestInlineImagesAction(
     const actor = await requireActor();
     const id = str(formData.get('id'));
     const created = await suggestArticleInlineImages(prisma, actor, id, {
-      apiKey: await getOpenRouterApiKey(prisma, actor),
+      apiKey: await getOpenRouterApiKeyForArticles(prisma, actor),
     });
     revalidatePath(`/articles/${id}`);
     return {

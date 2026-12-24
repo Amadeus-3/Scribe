@@ -4,6 +4,8 @@ import {
   PIPELINE_EVENTS,
   UserFacingError,
   logger,
+  prisma,
+  releaseKeyword,
   ArticleApprovedDataSchema,
   AssetApprovedDataSchema,
   AssetGenerateRequestedDataSchema,
@@ -99,11 +101,16 @@ export async function requestAssetWork(data: AssetGenerateRequestedData): Promis
 
 /**
  * Ask the worker to draft one claimed keyword: the same event the autopilot
- * sends, so the article gets the same images, taxonomy and review gate.
+ * sends, so the article gets the same images, taxonomy and review gate. If the
+ * request cannot be sent the claim is dropped, or the keyword would look like
+ * it is being written while nobody writes it.
  */
-export async function requestArticleWork(keyword: ClaimedKeyword): Promise<void> {
-  await sendWork(() =>
-    inngest.send({
+export async function requestArticleWork(
+  keyword: ClaimedKeyword,
+  request: { organizationId: string; from: 'calendar' | 'dashboard'; instructions?: string },
+): Promise<void> {
+  try {
+    await inngest.send({
       name: PIPELINE_EVENTS.keywordClaimed,
       data: {
         siteId: keyword.siteId,
@@ -111,10 +118,21 @@ export async function requestArticleWork(keyword: ClaimedKeyword): Promise<void>
         term: keyword.term,
         source: keyword.source,
         claimedAt: new Date().toISOString(),
-        tickId: 'calendar',
+        tickId: request.from,
+        ...(request.instructions ? { instructions: request.instructions } : {}),
       },
-    }),
-  );
+    });
+  } catch (cause) {
+    logger.error(
+      { errorType: cause instanceof Error ? cause.name : typeof cause },
+      'job queue unreachable',
+    );
+    await releaseKeyword(prisma, keyword.id, 'QUEUED', request.organizationId);
+    throw new UserFacingError(
+      'The background worker could not be reached, so nothing was started. Try again in a minute.',
+      { cause },
+    );
+  }
 }
 
 /** Ask the worker to write a campaign's brief and everything in its plan. */

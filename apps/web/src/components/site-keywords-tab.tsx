@@ -1,5 +1,15 @@
-import { can, listKeywords, prisma, type Actor, type Keyword } from '@scribe/core';
+import {
+  STUCK_CLAIM_MINUTES,
+  can,
+  getAutopilotPause,
+  listKeywordSkipReasons,
+  listKeywords,
+  prisma,
+  type Actor,
+  type Keyword,
+} from '@scribe/core';
 import { ActionForm } from '@/components/action-form';
+import { AutoRefresh } from '@/components/auto-refresh';
 import { GenerateKeywordButton } from '@/components/generate-keyword-button';
 import {
   Badge,
@@ -21,7 +31,18 @@ import {
 
 /** The article ideas for a site: what is waiting first, what is written folded away. */
 export async function SiteKeywordsTab({ actor, siteId }: { actor: Actor; siteId: string }) {
-  const keywords = await listKeywords(prisma, actor, siteId);
+  const [keywords, skipReasons, pause] = await Promise.all([
+    listKeywords(prisma, actor, siteId),
+    listKeywordSkipReasons(prisma, actor, siteId),
+    getAutopilotPause(prisma, actor.organizationId),
+  ]);
+  const stuckBefore = Date.now() - STUCK_CLAIM_MINUTES * 60_000;
+  const isStuck = (keyword: Keyword) =>
+    keyword.status === 'IN_PROGRESS' &&
+    keyword.claimedAt !== null &&
+    keyword.claimedAt.getTime() < stuckBefore;
+  const isBeingWritten = (keyword: Keyword) =>
+    keyword.status === 'IN_PROGRESS' && !isStuck(keyword);
   const canAdd = can(actor.role, 'keyword.create');
   const canGenerate = can(actor.role, 'article.create');
   const canDelete = can(actor.role, 'keyword.delete');
@@ -46,16 +67,29 @@ export async function SiteKeywordsTab({ actor, siteId }: { actor: Actor; siteId:
             ) : null}
           </div>
         ) : null}
+        {isBeingWritten(keyword) ? (
+          <p className="mt-1 text-xs leading-5 text-muted">
+            Being written. This takes a few minutes.
+          </p>
+        ) : null}
+        {isStuck(keyword) ? (
+          <p className="mt-1 text-xs leading-5 text-warn">
+            This is taking longer than usual. Requeue it to start again.
+          </p>
+        ) : null}
+        {skipReasons.has(keyword.id) ? (
+          <p className="mt-1 text-xs leading-5 text-warn">{skipReasons.get(keyword.id)}</p>
+        ) : null}
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
         {canGenerate && keyword.status === 'QUEUED' ? (
           <GenerateKeywordButton
             action={generateFromKeywordAction}
             siteId={siteId}
-            keyword={keyword.term}
+            keywordId={keyword.id}
           />
         ) : null}
-        {canAdd && keyword.status === 'SKIPPED' ? (
+        {canAdd && (keyword.status === 'SKIPPED' || isStuck(keyword)) ? (
           <form action={requeueKeywordAction}>
             <input type="hidden" name="id" value={keyword.id} />
             <input type="hidden" name="siteId" value={siteId} />
@@ -81,6 +115,15 @@ export async function SiteKeywordsTab({ actor, siteId }: { actor: Actor; siteId:
   return (
     <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
       <div className="grid min-w-0 gap-4">
+        {keywords.some(isBeingWritten) ? <AutoRefresh /> : null}
+        {pause ? (
+          <p
+            role="status"
+            className="rounded-[4px] border border-warn bg-warn/12 px-3 py-2 text-[13px] leading-5 text-warn"
+          >
+            The last article could not be written. {pause.reason}
+          </p>
+        ) : null}
         <Card title={`Waiting to be written (${waiting.length})`}>
           {waiting.length === 0 ? (
             <EmptyState

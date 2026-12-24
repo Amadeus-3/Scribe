@@ -2,6 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import {
+  assertAiReady,
   moveEntry,
   planEntry,
   prisma,
@@ -70,10 +71,17 @@ export async function startEntriesAction(refs: CalendarEntryRef[]): Promise<Form
   let started = 0;
   try {
     const { actor, scope } = await context();
+    // Every article would fail the same way later, out of sight: say it now.
+    if (refs.some((ref) => ref.type === 'article')) {
+      await assertAiReady(prisma, actor.organizationId);
+    }
     for (const ref of refs.slice(0, 60)) {
       const work = await startEntry(prisma, actor, ref, scope);
       if (work.type === 'article') {
-        await requestArticleWork(work.keyword);
+        await requestArticleWork(work.keyword, {
+          organizationId: actor.organizationId,
+          from: 'calendar',
+        });
       } else {
         const { organizationId, brandId, assetId, mode } = work;
         await requestAssetWork({ organizationId, brandId, assetId, mode });

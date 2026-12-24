@@ -11,6 +11,7 @@ import {
   listArticlePublishRecords,
   listSiteTaxonomy,
   loadClientAnswers,
+  openReviewFlags,
   prisma,
   scopeFor,
 } from '@scribe/core';
@@ -30,6 +31,7 @@ import { SendStatus } from '@/components/send-status';
 import {
   approveArticleAction,
   autoAssignTaxonomyAction,
+  generateArticleImageAction,
   publishArticleAction,
   regenerateArticleAction,
   rejectArticleAction,
@@ -181,7 +183,7 @@ export default async function ArticleDetailPage({
 
   const cmsLabel = site?.cmsType === 'WORDPRESS' ? 'WordPress' : 'Strapi';
   const siteLabel = site ? siteHost(site.baseUrl, site.name) : 'site';
-  const seoFlags = article.seoReport?.flags ?? [];
+  const seoFlags = article.seoReport ? openReviewFlags(article.seoReport) : [];
   const openFlagsCount = seoFlags.length;
   const costUsd = Number(articleMeta?.costUsd ?? 0);
   const latestApproval = articleMeta?.reviews[0] ?? null;
@@ -562,7 +564,21 @@ export default async function ArticleDetailPage({
           ) : null}
 
           {canEdit ? (
-            <Disclosure summary="Hero image upload">
+            <Disclosure summary="Hero image">
+              <ActionForm
+                action={generateArticleImageAction}
+                submitLabel={imageSrc ? 'Generate a new hero image' : 'Generate hero image'}
+                pendingLabel="Generating…"
+                submitVariant="secondary"
+                className="mb-4 border-b border-border pb-4"
+              >
+                <input type="hidden" name="id" value={article.id} />
+                <p className="text-xs leading-5 text-muted">
+                  {article.imagePrompt?.trim()
+                    ? 'Uses the saved hero image prompt. Takes up to a minute or two.'
+                    : 'Add a hero image prompt to the draft and save it first.'}
+                </p>
+              </ActionForm>
               <ActionForm
                 action={uploadArticleImageAction}
                 submitLabel={imageSrc ? 'Replace hero image' : 'Upload hero image'}
