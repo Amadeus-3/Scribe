@@ -134,7 +134,7 @@ async function redeemAndSignIn(
   }
   authLimiter.refund(rules);
   // Usually here because the old password kept failing: that must not block the new one.
-  forgetFailedSignIns(email);
+  forgetFailedSignIns(await headers(), email);
   return establishSession(email, password, '/');
 }
 

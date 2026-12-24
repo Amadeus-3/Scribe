@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { RateLimiter } from '@scribe/core';
-import { clientIp, forgotRules, signInRules, tooManyAttempts } from './auth-limits';
+import {
+  authLimiter,
+  clientIp,
+  forgetFailedSignIns,
+  forgotRules,
+  signInRules,
+  tooManyAttempts,
+} from './auth-limits';
 
 const from = (ip: string, extra: Record<string, string> = {}) =>
   new Headers({ 'x-real-ip': ip, ...extra });
@@ -27,11 +34,28 @@ describe('sign-in limits', () => {
   it('stops guessing one account from many addresses, and many accounts from one address', () => {
     const limiter = new RateLimiter({ now: () => 0 });
     const guess = (ip: string, email: unknown) => limiter.take(signInRules(from(ip), email));
-    for (let i = 0; i < 10; i += 1) expect(guess(`10.0.0.${i}`, 'a@test.local')).toBe(0);
+    for (let i = 0; i < 50; i += 1) expect(guess(`10.0.0.${i}`, 'a@test.local')).toBe(0);
     expect(guess('10.0.1.1', ' A@Test.local ')).toBeGreaterThan(0);
 
     for (let i = 0; i < 30; i += 1) expect(guess('10.9.9.9', `u${i}@test.local`)).toBe(0);
     expect(guess('10.9.9.9', 'someone@test.local')).toBeGreaterThan(0);
+  });
+
+  it('blocks the visitor who keeps guessing, not the owner of the account', () => {
+    const limiter = new RateLimiter({ now: () => 0 });
+    const guess = (ip: string) => limiter.take(signInRules(from(ip), 'client@test.local'));
+    for (let i = 0; i < 10; i += 1) expect(guess('10.6.6.6')).toBe(0);
+    for (let i = 0; i < 40; i += 1) expect(guess('10.6.6.6')).toBeGreaterThan(0);
+    expect(guess('10.1.1.1')).toBe(0);
+  });
+
+  it('starts again from zero for someone who proved the account is theirs', () => {
+    const headers = from('10.2.2.2');
+    const rules = signInRules(headers, 'back@test.local');
+    for (let i = 0; i < 10; i += 1) authLimiter.take(rules);
+    expect(authLimiter.take(rules)).toBeGreaterThan(0);
+    forgetFailedSignIns(headers, 'back@test.local');
+    expect(authLimiter.take(rules)).toBe(0);
   });
 
   it('limits reset emails separately from sign-in', () => {

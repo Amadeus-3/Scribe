@@ -38,14 +38,23 @@ function byEmail(action: string, email: unknown, limit: number, minutes: number)
   return { key: `${action}:email:${address}`, limit, windowMs: minutes * MINUTE_MS };
 }
 
-/** Failed password sign-ins. */
+/**
+ * Failed password sign-ins. The strict limit is for one visitor on one account.
+ * The one for the account as a whole is far higher than one visitor can reach,
+ * or anybody who knows a client's email could lock that client out.
+ */
 export function signInRules(headers: Headers, email: unknown): RateLimitRule[] {
-  return [byIp('sign-in', headers, 30, 15), byEmail('sign-in', email, 10, 15)];
+  const visitor = `sign-in:${clientIp(headers)}`;
+  return [
+    byIp('sign-in', headers, 30, 15),
+    byEmail(visitor, email, 10, 15),
+    byEmail('sign-in', email, 50, 15),
+  ];
 }
 
 /** Someone who just proved the account is theirs starts again from zero. */
-export function forgetFailedSignIns(email: string): void {
-  authLimiter.clear(byEmail('sign-in', email, 0, 0).key);
+export function forgetFailedSignIns(headers: Headers, email: string): void {
+  for (const { key } of signInRules(headers, email)) authLimiter.clear(key);
 }
 
 /** Failed setup tokens, invite codes and reset codes. */

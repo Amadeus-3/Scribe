@@ -1,6 +1,6 @@
 'use server';
 
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import {
@@ -1306,7 +1306,7 @@ export async function changePasswordAction(
 /** A new password ends every session, so give this device a new one. */
 async function staySignedIn(email: string, password: string): Promise<FormState> {
   try {
-    forgetFailedSignIns(email);
+    forgetFailedSignIns(await headers(), email);
     await signIn('credentials', { email, password, redirect: false });
   } catch (e) {
     // The password is saved either way; an error here would suggest it is not.
