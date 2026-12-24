@@ -31,25 +31,29 @@ export interface RenderContext {
 /** Largest side of an inlined picture: the widest canvas needs no more. */
 const MAX_INLINE_IMAGE_PX = 1920;
 
+/** A picture the page can carry inside itself. JPEG has no see-through areas. */
+export async function toInlineImage(picture: Buffer, lossless: boolean): Promise<string> {
+  const resized = sharp(picture).resize({
+    width: MAX_INLINE_IMAGE_PX,
+    height: MAX_INLINE_IMAGE_PX,
+    fit: 'inside',
+    withoutEnlargement: true,
+  });
+  const png = lossless || !(await sharp(picture).stats()).isOpaque;
+  const bytes = await (png ? resized.png() : resized.jpeg({ quality: 90 })).toBuffer();
+  return `data:image/${png ? 'png' : 'jpeg'};base64,${bytes.toString('base64')}`;
+}
+
 async function loadImageDataUri(
   db: PrismaClient,
   storage: MediaStorage,
   actor: Actor,
   mediaFileId: string,
   scope: TenantScope,
-  keepAlpha: boolean,
+  lossless: boolean,
 ): Promise<string> {
   const { body } = await getMediaFileBytes(db, storage, actor, mediaFileId, scope);
-  const resized = sharp(body).resize({
-    width: MAX_INLINE_IMAGE_PX,
-    height: MAX_INLINE_IMAGE_PX,
-    fit: 'inside',
-    withoutEnlargement: true,
-  });
-  const bytes = keepAlpha
-    ? await resized.png().toBuffer()
-    : await resized.jpeg({ quality: 90 }).toBuffer();
-  return `data:image/${keepAlpha ? 'png' : 'jpeg'};base64,${bytes.toString('base64')}`;
+  return toInlineImage(body, lossless);
 }
 
 function collectImageIds(spec: AssetDetailDTO['spec']): string[] {
