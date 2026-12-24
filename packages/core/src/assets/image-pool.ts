@@ -90,7 +90,7 @@ export async function generateCampaignImagePool(
             tags: ['image-pool', variantTag],
             description: `${concept} (${variantTag})`,
             provenance: {
-              provider: 'gemini-image',
+              provider: 'openrouter',
               prompt,
             },
           },

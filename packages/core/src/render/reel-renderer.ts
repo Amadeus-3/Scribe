@@ -115,20 +115,34 @@ export function buildReelTimeline(options: {
   };
 }
 
+/** A moving picture that plays behind the frames of one scene. */
+export interface ReelBackdropClip {
+  path: string;
+  startMs: number;
+  durationMs: number;
+}
+
+/** Hides rounding at a scene's edges: the clip runs one frame under its neighbours. */
+const CLIP_OVERLAP_SECONDS = 0.04;
+
 /**
  * Generates deterministic `ffmpeg` CLI arguments producing a 1080x1920 H.264/AAC
- * MP4 normalized to -14 LUFS with optional ducked background music.
+ * MP4 normalized to -14 LUFS. Background music dips under the voice. Clips play
+ * behind the frames, which must then have a transparent background.
  */
 export function buildFfmpegReelArgs(options: {
   concatDemuxPath: string;
   voiceoverWavPath: string;
   musicTrackPath?: string | null;
   musicVolume?: number;
-  subtitlesAssOrSrtPath?: string;
+  clips?: readonly ReelBackdropClip[];
+  /** Needed with clips: the length of the canvas they are placed on. */
+  totalDurationMs?: number;
   outputPath: string;
   fps?: number;
 }): string[] {
   const fps = options.fps ?? 30;
+  const clips = options.clips ?? [];
   const args: string[] = [
     '-y',
     '-f',
@@ -140,38 +154,57 @@ export function buildFfmpegReelArgs(options: {
     '-i',
     options.voiceoverWavPath,
   ];
+  let inputs = 2;
+  const filters: string[] = [];
 
-  const hasMusic = Boolean(options.musicTrackPath);
-  if (options.musicTrackPath) {
-    args.push('-stream_loop', '-1', '-i', options.musicTrackPath);
+  const frameFilter = `scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black@0,fps=${fps}`;
+  if (clips.length === 0) {
+    filters.push(`[0:v]${frameFilter},format=yuv420p[vout]`);
+  } else {
+    const seconds = (ms: number) => (ms / 1000).toFixed(3);
+    filters.push(
+      `color=c=black:s=1080x1920:r=${fps}:d=${seconds(options.totalDurationMs ?? 0)}[base0]`,
+    );
+    clips.forEach((clip, i) => {
+      args.push('-i', clip.path);
+      const start = Math.max(0, clip.startMs / 1000 - CLIP_OVERLAP_SECONDS);
+      const end = (clip.startMs + clip.durationMs) / 1000 + CLIP_OVERLAP_SECONDS;
+      const length = (end - start).toFixed(3);
+      filters.push(
+        // A clip shorter than its scene holds its last frame.
+        `[${inputs}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=${fps},tpad=stop_mode=clone:stop_duration=${length},trim=duration=${length},setpts=PTS-STARTPTS+${start.toFixed(3)}/TB[clip${i}]`,
+        `[base${i}][clip${i}]overlay=eof_action=pass[base${i + 1}]`,
+      );
+      inputs += 1;
+    });
+    filters.push(
+      `[0:v]${frameFilter},format=rgba[frames]`,
+      `[base${clips.length}][frames]overlay,format=yuv420p[vout]`,
+    );
   }
 
-  const videoFilter = `scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,fps=${fps},format=yuv420p`;
-
-  if (hasMusic) {
+  const loudness = 'loudnorm=I=-14:TP=-1.5:LRA=11';
+  if (options.musicTrackPath) {
     const vol = Math.max(0.05, Math.min(0.6, options.musicVolume ?? 0.18));
-    args.push(
-      '-filter_complex',
-      `[0:v]${videoFilter}[vout];[2:a]volume=${vol}[bg];[1:a][bg]sidechaincompress=threshold=0.05:ratio=4:attack=20:release=250[ducked];[ducked]loudnorm=I=-14:TP=-1.5:LRA=11[aout]`,
-      '-map',
-      '[vout]',
-      '-map',
-      '[aout]',
+    args.push('-stream_loop', '-1', '-i', options.musicTrackPath);
+    filters.push(
+      `[${inputs}:a]aresample=44100,aformat=channel_layouts=stereo,volume=${vol}[music]`,
+      // The voice is used twice: to push the music down, and to be heard.
+      '[1:a]asplit=2[voice][key]',
+      '[music][key]sidechaincompress=threshold=0.05:ratio=4:attack=20:release=250[ducked]',
+      `[voice][ducked]amix=inputs=2:duration=first:normalize=0,${loudness}[aout]`,
     );
   } else {
-    args.push(
-      '-vf',
-      videoFilter,
-      '-af',
-      'loudnorm=I=-14:TP=-1.5:LRA=11',
-      '-map',
-      '0:v',
-      '-map',
-      '1:a',
-    );
+    filters.push(`[1:a]${loudness}[aout]`);
   }
 
   args.push(
+    '-filter_complex',
+    filters.join(';'),
+    '-map',
+    '[vout]',
+    '-map',
+    '[aout]',
     '-c:v',
     'libx264',
     '-pix_fmt',
@@ -187,6 +220,5 @@ export function buildFfmpegReelArgs(options: {
     '+faststart',
     options.outputPath,
   );
-
   return args;
 }

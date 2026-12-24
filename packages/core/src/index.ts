@@ -50,7 +50,12 @@ export * from './notify/auth-emails';
 // AI providers
 export * from './ai/openrouter';
 export * from './ai/openrouter-chat';
-export * from './ai/gemini-image';
+export * from './ai/media-models';
+export * from './ai/media-catalog';
+export * from './ai/openrouter-http';
+export * from './ai/openrouter-image';
+export * from './ai/openrouter-music';
+export * from './ai/openrouter-video';
 export * from './ai/style-guide-suggester';
 export * from './ai/article-drafter';
 
@@ -121,6 +126,7 @@ export * from './assets/spec-generator';
 export * from './assets/image-pool';
 export * from './assets/asset-service';
 export * from './assets/content-service';
+export * from './assets/reel-media';
 export * from './export/zip';
 export * from './export/watermark';
 export * from './export/bundle';

@@ -61,6 +61,8 @@ export interface TemplateRenderData {
   captionWords?: Array<{ word: string; active: boolean }>;
   showSafeZones?: boolean;
   progressPct?: number;
+  /** A clip plays behind this frame, so its background stays see-through. */
+  clipBackdrop?: boolean;
 }
 
 export interface TemplateRenderProps {

@@ -44,14 +44,8 @@ import {
   SEO_DRAFTING_RULES,
   type DraftArticle,
 } from '../ai/article-drafter';
-import { generateGeminiImage } from '../ai/gemini-image';
-import {
-  assertWithinBudget,
-  computeImageCostUsd,
-  computeTextCostUsd,
-  recordUsage,
-  type LlmUsage,
-} from '../cost/usage';
+import { generateOpenRouterImage } from '../ai/openrouter-image';
+import { assertWithinBudget, computeTextCostUsd, recordUsage, type LlmUsage } from '../cost/usage';
 import { publishToStrapi, StrapiPublishError } from '../cms/strapi-publisher';
 import { fetchStrapiCollection, resolveDocumentIdsBySlug } from '../cms/strapi-taxonomy';
 import { findUnresolvedVerifyMarkers, scoreArticleSeo } from '../seo/seo-score';
@@ -2146,13 +2140,16 @@ export async function publishArticleToCms(
   }
 }
 
+/** Blog and share previews are wide. */
+const HERO_IMAGE_ASPECT_RATIO = '16:9';
+
 export async function generateArticleImage(
   db: PrismaClient,
   actor: Actor,
   id: string,
   options: {
     apiKey?: string;
-    fetchFn?: Parameters<typeof generateGeminiImage>[0]['fetchFn'];
+    fetchFn?: typeof fetch;
   },
 ): Promise<ArticleDTO> {
   const s = scopeFor(actor);
@@ -2170,21 +2167,15 @@ export async function generateArticleImage(
   }
 
   await assertWithinBudget(db, { organizationId: scoped.organizationId, articleId: id });
-  const result = await generateGeminiImage({
-    apiKey: options.apiKey ?? '',
-    model: settings.imageGeneration.model,
+  const { model, quality } = settings.media_models.image;
+  const { image, usage, costUsd } = await generateOpenRouterImage({
+    apiKey: options.apiKey,
+    model,
+    quality,
     prompt: article.imagePrompt,
+    aspectRatio: HERO_IMAGE_ASPECT_RATIO,
     fetchFn: options.fetchFn,
   });
-  const image = result.images[0];
-  if (!image) {
-    throw new Error('Gemini returned no image.');
-  }
-  const imageCostUsd = computeImageCostUsd(
-    settings.image_pricing,
-    settings.imageGeneration.model,
-    result.images.length,
-  );
 
   const updated = await db.$transaction(async (tx) => {
     const saved = await tx.article.update({
@@ -2198,11 +2189,13 @@ export async function generateArticleImage(
       organizationId: scoped.organizationId,
       brandId: scoped.brandId,
       articleId: id,
-      provider: 'gemini',
-      model: settings.imageGeneration.model,
+      provider: 'openrouter',
+      model,
       purpose: 'hero_image',
-      usage: result.usage,
-      costUsd: imageCostUsd,
+      unit: 'image',
+      quantity: 1,
+      usage,
+      costUsd,
     });
     await recordAudit(tx, {
       ...auditActorFields(actor),
@@ -2211,7 +2204,7 @@ export async function generateArticleImage(
       entityId: id,
       organizationId: scoped.organizationId,
       brandId: scoped.brandId,
-      metadata: { model: settings.imageGeneration.model, mimeType: image.mimeType },
+      metadata: { model, mimeType: image.mimeType },
     });
     return saved;
   });
@@ -2266,7 +2259,7 @@ export async function generateArticleInlineImage(
   imageId: string,
   options: {
     apiKey?: string;
-    fetchFn?: Parameters<typeof generateGeminiImage>[0]['fetchFn'];
+    fetchFn?: typeof fetch;
   },
 ): Promise<ArticleImageDTO> {
   const s = scopeFor(actor);
@@ -2288,21 +2281,19 @@ export async function generateArticleInlineImage(
   }
 
   await assertWithinBudget(db, { organizationId: s.organizationId, articleId: image.articleId });
-  const result = await generateGeminiImage({
-    apiKey: options.apiKey ?? '',
-    model: settings.imageGeneration.model,
+  const { model, quality } = settings.media_models.image;
+  const {
+    image: generated,
+    usage,
+    costUsd,
+  } = await generateOpenRouterImage({
+    apiKey: options.apiKey,
+    model,
+    quality,
     prompt: image.prompt,
+    aspectRatio: image.aspectRatio,
     fetchFn: options.fetchFn,
   });
-  const generated = result.images[0];
-  if (!generated) {
-    throw new Error('Gemini returned no image.');
-  }
-  const inlineImageCostUsd = computeImageCostUsd(
-    settings.image_pricing,
-    settings.imageGeneration.model,
-    result.images.length,
-  );
 
   const updated = await db.$transaction(async (tx) => {
     const saved = await tx.articleImage.update({
@@ -2316,11 +2307,13 @@ export async function generateArticleInlineImage(
       organizationId: s.organizationId,
       brandId,
       articleId: image.articleId,
-      provider: 'gemini',
-      model: settings.imageGeneration.model,
+      provider: 'openrouter',
+      model,
       purpose: 'inline_image',
-      usage: result.usage,
-      costUsd: inlineImageCostUsd,
+      unit: 'image',
+      quantity: 1,
+      usage,
+      costUsd,
     });
     await recordAudit(tx, {
       ...auditActorFields(actor),
@@ -2329,7 +2322,7 @@ export async function generateArticleInlineImage(
       entityId: image.articleId,
       organizationId: s.organizationId,
       brandId,
-      metadata: { imageId, model: settings.imageGeneration.model, mimeType: generated.mimeType },
+      metadata: { imageId, model, mimeType: generated.mimeType },
     });
     return saved;
   });

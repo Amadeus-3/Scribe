@@ -7,6 +7,8 @@ export interface StillFrameInput {
   html: string;
   width: number;
   height: number;
+  /** Keep the page background see-through, for frames laid over a video. */
+  transparent?: boolean;
 }
 
 export type RenderedOutputRole = 'slide' | 'cover' | 'pdf' | 'final_video' | 'preview';
@@ -117,6 +119,11 @@ html, body {
 </html>`;
 }
 
+/** The same picture with an alpha channel, whether or not it had one. */
+export function toRgbaPng(png: Buffer): Promise<Buffer> {
+  return sharp(png).ensureAlpha().toColourspace('srgb').png({ compressionLevel: 3 }).toBuffer();
+}
+
 function pdfEscapeText(text: string): string {
   return text.replaceAll('\\', '\\\\').replaceAll('(', '\\(').replaceAll(')', '\\)');
 }
@@ -135,7 +142,10 @@ export async function buildPdfFromImages(
   }
 
   const objects: Array<{ id: number; body: Buffer }> = [];
-  const nextId = (n => () => n++)(1);
+  const nextId = (
+    (n) => () =>
+      n++
+  )(1);
 
   const catalogId = nextId();
   const pagesId = nextId();
@@ -200,7 +210,10 @@ export async function buildPdfFromImages(
   });
   objects.push({
     id: infoId,
-    body: Buffer.from(`<< /Title (${pdfEscapeText(title)}) /Producer (Scribe Renderer) >>`, 'ascii'),
+    body: Buffer.from(
+      `<< /Title (${pdfEscapeText(title)}) /Producer (Scribe Renderer) >>`,
+      'ascii',
+    ),
   });
 
   objects.sort((a, b) => a.id - b.id);

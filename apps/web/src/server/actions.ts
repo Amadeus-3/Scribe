@@ -82,7 +82,7 @@ import {
   assertWithinBudget,
   recordUsage,
   computeTextCostUsd,
-  GeminiImageError,
+  OpenRouterMediaError,
   collectPublicSiteContext,
   fetchOpenRouterTextModels,
   buildOpenRouterPricingCatalog,
@@ -107,12 +107,11 @@ import {
   ArticlePublishError,
   isArticleImageMimeType,
   MAX_ARTICLE_IMAGE_BYTES,
-  getGeminiApiKeyForImageGeneration,
+  getOpenRouterApiKeyForImages,
   getOpenRouterApiKey,
   SettingsSchema,
-  getVoiceCredentialSummary,
-  setVoiceApiKey,
-  setGeminiApiKey,
+  fetchMediaCatalog,
+  findMediaModel,
   setOpenRouterApiKey,
   logger,
   type AssetKind,
@@ -908,12 +907,12 @@ export async function generateArticleImageAction(
     const actor = await requireActor();
     const id = str(formData.get('id'));
     await generateArticleImage(prisma, actor, id, {
-      apiKey: await getGeminiApiKeyForImageGeneration(prisma, actor),
+      apiKey: await getOpenRouterApiKeyForImages(prisma, actor),
     });
     revalidatePath(`/articles/${id}`);
     return { ok: true, message: 'Image generated.' };
   } catch (e) {
-    if (e instanceof GeminiImageError) {
+    if (e instanceof OpenRouterMediaError) {
       logger.warn({ action: 'article.image.generate', errorMessage: e.message }, 'image failed');
       return { ok: false, error: e.message };
     }
@@ -961,12 +960,12 @@ export async function generateArticleInlineImageAction(
     const articleId = str(formData.get('articleId'));
     const imageId = str(formData.get('imageId'));
     await generateArticleInlineImage(prisma, actor, imageId, {
-      apiKey: await getGeminiApiKeyForImageGeneration(prisma, actor),
+      apiKey: await getOpenRouterApiKeyForImages(prisma, actor),
     });
     revalidatePath(`/articles/${articleId}`);
     return { ok: true, message: 'In-body image generated.' };
   } catch (e) {
-    if (e instanceof GeminiImageError) {
+    if (e instanceof OpenRouterMediaError) {
       logger.warn(
         { action: 'article.inlineImage.generate', errorMessage: e.message },
         'image failed',
@@ -1041,22 +1040,7 @@ export async function updateSettingsAction(
     for (const key of BOOLEAN_SETTINGS) {
       await updateSetting(prisma, actor, key, formData.get(key) === 'on');
     }
-    const models = {
-      brief: str(formData.get('models.brief')),
-      draft: str(formData.get('models.draft')),
-      qa: str(formData.get('models.qa')),
-    };
-    if (models.brief && models.draft && models.qa) {
-      await updateSetting(prisma, actor, 'models', models);
-    }
-    const imageModel = str(formData.get('imageGeneration.model'));
-    if (imageModel) {
-      await updateSetting(prisma, actor, 'imageGeneration', {
-        provider: 'gemini',
-        model: imageModel,
-      });
-    }
-    // Nested objects and arrays need bespoke assembly, like `models` above.
+    // Nested objects and arrays need bespoke assembly.
     const startHour = numFromForm(formData.get('autopilot_run_window.startHour'));
     const endHour = numFromForm(formData.get('autopilot_run_window.endHour'));
     const tzOffset = numFromForm(formData.get('autopilot_run_window.timezoneOffsetMinutes'));
@@ -1105,44 +1089,57 @@ export async function setOpenRouterApiKeyAction(
   }
 }
 
-export async function setGeminiApiKeyAction(
+export async function saveModelSettingsAction(
   _prev: FormState,
   formData: FormData,
 ): Promise<FormState> {
   try {
     const actor = await requireActor();
-    await setGeminiApiKey(prisma, actor, str(formData.get('geminiApiKey')));
-    revalidatePath('/settings');
-    return { ok: true, message: 'Gemini API key saved encrypted.' };
-  } catch (e) {
-    return toState('gemini.apiKey.update', e);
-  }
-}
-
-export async function saveVoiceSettingsAction(
-  _prev: FormState,
-  formData: FormData,
-): Promise<FormState> {
-  try {
-    const actor = await requireActor();
-    const provider = SettingsSchema.shape.tts_provider.parse(str(formData.get('ttsProvider')));
-    const apiKey = optStr(formData.get('voiceApiKey'));
-    if (provider !== 'mock') {
-      if (apiKey) await setVoiceApiKey(prisma, actor, provider, apiKey);
-      const { configured } = await getVoiceCredentialSummary(prisma, actor, provider);
-      if (!configured) return { ok: false, error: 'Paste an API key for this provider.' };
+    const current = await getSettingsForActor(prisma, actor);
+    const media = SettingsSchema.shape.media_models.parse({
+      image: {
+        model: str(formData.get('image.model')),
+        quality: str(formData.get('image.quality')),
+      },
+      voice: {
+        enabled: formData.get('voice.enabled') === 'on',
+        model: str(formData.get('voice.model')),
+        voice: optStr(formData.get('voice.voice')) ?? 'default',
+      },
+      music: {
+        enabled: formData.get('music.enabled') === 'on',
+        model: str(formData.get('music.model')),
+      },
+      video: {
+        clipsPerReel: numFromForm(formData.get('video.clipsPerReel')),
+        model: str(formData.get('video.model')),
+      },
+    });
+    for (const kind of ['voice', 'music', 'video'] as const) {
+      if (!findMediaModel(current.media_catalog, kind, media[kind].model)) {
+        return { ok: false, error: `Sync the catalog to use ${media[kind].model}.` };
+      }
     }
-    await updateSetting(prisma, actor, 'tts_provider', provider);
-    await updateSetting(
-      prisma,
-      actor,
-      'tts_default_voice',
-      optStr(formData.get('ttsVoice')) ?? 'default',
-    );
+    // Voices belong to one model: keeping the old one would make every reel fail.
+    const previous = current.media_models.voice;
+    if (media.voice.model !== previous.model && media.voice.voice === previous.voice) {
+      media.voice.voice = 'default';
+    }
+
+    await updateSetting(prisma, actor, 'models', {
+      brief: str(formData.get('models.brief')),
+      draft: str(formData.get('models.draft')),
+      qa: str(formData.get('models.qa')),
+    });
+    await updateSetting(prisma, actor, 'media_models', media);
+    const assetLimit = numFromForm(formData.get('per_asset_cost_ceiling_usd'));
+    if (assetLimit !== undefined) {
+      await updateSetting(prisma, actor, 'per_asset_cost_ceiling_usd', assetLimit);
+    }
     revalidatePath('/settings');
-    return { ok: true, message: 'Voice settings saved.' };
+    return { ok: true, message: 'Models saved.' };
   } catch (e) {
-    return toState('voice.update', e);
+    return toState('models.update', e);
   }
 }
 
@@ -1157,9 +1154,10 @@ export async function syncOpenRouterModelsAction(
     if (!apiKey) {
       return { ok: false, error: 'Save an OpenRouter API key first.' };
     }
-    const models = await fetchOpenRouterTextModels({
-      apiKey,
-    });
+    const [models, mediaCatalog] = await Promise.all([
+      fetchOpenRouterTextModels({ apiKey }),
+      fetchMediaCatalog({ apiKey }),
+    ]);
     const pricing = {
       ...settings.pricing,
       ...buildOpenRouterPricingCatalog(models),
@@ -1170,14 +1168,16 @@ export async function syncOpenRouterModelsAction(
       modelCatalog: models,
     });
     await updateSetting(prisma, actor, 'pricing', pricing);
+    await updateSetting(prisma, actor, 'media_catalog', mediaCatalog);
 
     revalidatePath('/settings');
+    const { image, voice, music, video } = mediaCatalog;
     return {
       ok: true,
-      message: `Synced ${models.length} OpenRouter text model${models.length === 1 ? '' : 's'}.`,
+      message: `Synced ${models.length} text, ${image.length} picture, ${voice.length} voice, ${music.length} music and ${video.length} video models.`,
     };
   } catch (e) {
-    if (e instanceof OpenRouterError) {
+    if (e instanceof OpenRouterError || e instanceof OpenRouterMediaError) {
       return { ok: false, error: e.message };
     }
     return toState('openrouter.models.sync', e);

@@ -4,16 +4,21 @@ import {
   BudgetExceededError,
   PIPELINE_EVENTS,
   systemActorFor,
+  collectReelClip,
   createMediaStorageFromEnv,
+  discloseReelMedia,
   generateAssetContent,
+  generateReelMusic,
   getAsset,
-  getGeminiApiKeyForImageGeneration,
   getOpenRouterApiKey,
-  getVoiceApiKey,
+  logger,
   markAssetFailed,
   prisma,
+  recordReelClipCost,
+  startReelClips,
   synthesizeReelVoiceover,
   transitionAsset,
+  type ReelClipJob,
   type ReelSpec,
 } from '@scribe/core';
 import { inngest } from '../inngest/client';
@@ -24,6 +29,23 @@ export const ASSET_GENERATE_CONFIG = {
   retries: 2 as const,
   concurrency: [{ key: 'event.data.brandId', limit: 2 }] as [{ key: string; limit: number }],
 };
+
+/** Clips usually take one to five minutes. After ten, the reel goes out without them. */
+const CLIP_CHECK_INTERVAL = '30s';
+const MAX_CLIP_CHECKS = 20;
+
+/** Music and moving pictures are extras: a reel is worth more than either. */
+async function optionalExtra<T>(what: string, fallback: T, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (e) {
+    logger.warn(
+      { what, error: e instanceof Error ? e.message : 'unknown' },
+      'reel extra failed; continuing without it',
+    );
+    return fallback;
+  }
+}
 
 /** The budget will not change inside a retry backoff, so retrying is pointless. */
 async function withoutBudgetRetries<T>(run: () => Promise<T>): Promise<T> {
@@ -86,16 +108,12 @@ export const assetGenerateFn = inngest.createFunction(
           if (!openRouterApiKey) {
             throw new NonRetriableError('Save an OpenRouter API key in Settings first.');
           }
-          // Pictures are optional: without a key the asset gets a text design.
-          const geminiApiKey = await getGeminiApiKeyForImageGeneration(prisma, actor).catch(
-            () => undefined,
-          );
           return generateAssetContent(
             prisma,
             createMediaStorageFromEnv(),
             actor,
             payload.assetId,
-            { openRouterApiKey, geminiApiKey },
+            { openRouterApiKey },
             scope,
           );
         }),
@@ -129,11 +147,7 @@ export const assetGenerateFn = inngest.createFunction(
                   spec: asset.spec as ReelSpec,
                   language: asset.language,
                 },
-                {
-                  elevenLabsApiKey: await getVoiceApiKey(prisma, actor, 'elevenlabs'),
-                  openAiApiKey: await getVoiceApiKey(prisma, actor, 'openai'),
-                  scope,
-                },
+                { apiKey: await getOpenRouterApiKey(prisma, actor), scope },
               )
             : undefined;
         return { version: asset.currentVersion, voiceover };
@@ -141,10 +155,107 @@ export const assetGenerateFn = inngest.createFunction(
     );
     if (!render) return { status: 'skipped', reason: 'not_waiting_for_render' };
 
+    const { version, voiceover } = render;
+    let musicFileId: string | null = null;
+    let clips: Array<{ sceneIndex: number; mediaFileId: string }> = [];
+    if (voiceover) {
+      const { assetId } = payload;
+      const withKey = async <T>(run: (apiKey: string) => Promise<T>, fallback: T): Promise<T> => {
+        const apiKey = await getOpenRouterApiKey(prisma, actor);
+        return apiKey ? run(apiKey) : fallback;
+      };
+
+      musicFileId = await step.run('music', () =>
+        optionalExtra('music', null, () =>
+          withKey(
+            (apiKey) =>
+              generateReelMusic(prisma, createMediaStorageFromEnv(), actor, assetId, {
+                apiKey,
+                scope,
+              }),
+            null,
+          ),
+        ),
+      );
+
+      const jobs: ReelClipJob[] = await step.run('start-clips', () =>
+        optionalExtra('clips', [], () =>
+          withKey(
+            (apiKey) =>
+              startReelClips(
+                prisma,
+                createMediaStorageFromEnv(),
+                actor,
+                { assetId, sceneDurationsMs: voiceover.map(({ durationMs }) => durationMs) },
+                { apiKey, scope },
+              ),
+            [],
+          ),
+        ),
+      );
+      clips = jobs.flatMap(({ sceneIndex, mediaFileId }) =>
+        mediaFileId ? [{ sceneIndex, mediaFileId }] : [],
+      );
+      let waiting = jobs.filter(({ mediaFileId }) => !mediaFileId);
+      for (let check = 1; waiting.length > 0 && check <= MAX_CLIP_CHECKS; check += 1) {
+        await step.sleep(`wait-for-clips-${check}`, CLIP_CHECK_INTERVAL);
+        const round = waiting;
+        const results = await step.run(`check-clips-${check}`, () =>
+          Promise.all(
+            round.map((job) =>
+              // A hiccup while asking is not a failed clip: ask again next round.
+              optionalExtra('clip check', { state: 'running' as const }, () =>
+                withKey(
+                  (apiKey) =>
+                    collectReelClip(
+                      prisma,
+                      createMediaStorageFromEnv(),
+                      actor,
+                      { assetId, job },
+                      { apiKey, scope },
+                    ),
+                  { state: 'failed' as const, reason: 'No OpenRouter API key.' },
+                ),
+              ),
+            ),
+          ),
+        );
+        waiting = round.filter((job, i) => {
+          const result = results[i];
+          if (result?.state === 'ready') {
+            clips.push({ sceneIndex: job.sceneIndex, mediaFileId: result.mediaFileId });
+          }
+          return result?.state === 'running';
+        });
+      }
+      if (waiting.length > 0) {
+        const abandoned = waiting;
+        await step.run('give-up-on-clips', async () => {
+          for (const job of abandoned) {
+            await recordReelClipCost(prisma, actor, { assetId, job }, job.estimatedUsd, scope);
+          }
+        });
+      }
+
+      const media = {
+        voice: voiceover.some(({ mediaFileId }) => mediaFileId !== null),
+        video: clips.length > 0,
+      };
+      await step.run('disclose-ai-media', () =>
+        discloseReelMedia(prisma, actor, { assetId, version, ...media }, scope),
+      );
+    }
+
     await step.sendEvent('request-render', {
       name: PIPELINE_EVENTS.assetRenderRequested,
-      data: { ...scope, assetId: payload.assetId, ...render },
+      data: {
+        ...scope,
+        assetId: payload.assetId,
+        version,
+        voiceover,
+        ...(voiceover ? { musicFileId, clips } : {}),
+      },
     });
-    return { status: 'render_requested', version: render.version };
+    return { status: 'render_requested', version };
   },
 );

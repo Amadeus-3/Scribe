@@ -8,6 +8,7 @@ import {
   type PrismaClient,
   type StillJob,
 } from '@scribe/core';
+import type { ReelEncoder } from './reel-video';
 import { renderAsset } from './render-asset';
 
 const NOW = new Date('2026-12-16T00:00:00Z');
@@ -158,6 +159,45 @@ describe('renderAsset', () => {
       'subtitles_vtt',
     ]);
     expect(summary?.files[0]?.hasVoiceover).toBe(false);
+  });
+
+  it('plays the music and the clip, and keeps a cover with a background', async () => {
+    const { db } = makeDb('REEL');
+    const storage = new MemoryMediaStorage();
+    for (const id of ['music_1', 'clip_1']) {
+      await storage.put({ key: id, body: Buffer.from(id), contentType: 'audio/mpeg' });
+    }
+    vi.mocked(db.mediaFile.findUnique).mockImplementation((({
+      where,
+    }: {
+      where: { id?: string };
+    }) =>
+      Promise.resolve(
+        where.id
+          ? { id: where.id, organizationId: 'org_1', brandId: 'brd_1', storageKey: where.id }
+          : null,
+      )) as unknown as typeof db.mediaFile.findUnique);
+    const renderer = new RecordingRenderer();
+    const encodeVideo = vi.fn<ReelEncoder>().mockResolvedValue(Buffer.from('mp4'));
+    await renderAsset(
+      {
+        ...request,
+        musicFileId: 'music_1',
+        clips: [{ sceneIndex: 0, mediaFileId: 'clip_1' }],
+      },
+      { db, storage, renderer, loadFontCss, encodeVideo },
+    );
+
+    const input = encodeVideo.mock.calls[0]?.[0];
+    expect(input?.music?.audio.toString()).toBe('music_1');
+    expect(input?.clips).toEqual([expect.objectContaining({ startMs: 0 })]);
+    expect(input?.clips?.[0]?.video.toString()).toBe('clip_1');
+
+    const drawn = renderer.jobs[0]?.frames ?? [];
+    expect(drawn[0]?.transparent).toBe(true);
+    // The cover is one extra picture, and never part of the video.
+    expect(drawn.at(-1)?.transparent).toBeUndefined();
+    expect(input?.frames).toHaveLength(drawn.length - 1);
   });
 
   it('refuses a request naming another organisation or brand than the asset', async () => {

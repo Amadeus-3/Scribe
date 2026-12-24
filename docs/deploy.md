@@ -26,7 +26,7 @@ The VPS never builds anything. CI builds the image on GitHub, the VPS pulls it.
 - Optional: an SMTP provider (Resend, Postmark, Mailgun, SES, your mail host)
   so invitations, password resets and the review digest can be emailed. Set it
   from the dashboard whenever you like; nothing in setup depends on it.
-- OpenRouter and Gemini API keys.
+- An OpenRouter API key (text, images, voice, music and video).
 
 ## 1. DNS
 
@@ -215,7 +215,7 @@ before you can get to it, set `SETUP_TOKEN` in `.env` (any string of 8+
 characters) and the page will ask for it.
 
 From there: Settings → Email (optional, with "Send test email to me"), the
-OpenRouter and Gemini keys, a site, and invitations from the Team page. Every
+OpenRouter key, a site, and invitations from the Team page. Every
 invitation is a link; Scribe emails it when SMTP is configured and always shows
 it to you to pass on by hand. The invitee opens it, chooses a password, and is
 in. Nobody can sign up on their own.
@@ -236,7 +236,7 @@ Open http://localhost:8288 → **Apps**. `scribe` must list `pipeline-tick`,
 docker compose -f /opt/scribe/docker-compose.yml logs inngest worker | tail -n 50
 ```
 
-Then in the dashboard: Settings → fill the OpenRouter/Gemini keys if not in
+Then in the dashboard: Settings → fill the OpenRouter key if not in
 `.env`, create a site with its CMS credentials and a style guide, add a few
 keywords, and turn on **Autopilot** globally and on the site. The dashboard's
 autopilot panel shows the next tick's decision and why it is or isn't drafting.

@@ -95,6 +95,7 @@ const OpenRouterChatResponseSchema = z.object({
     .object({
       prompt_tokens: z.number().nullable().optional(),
       completion_tokens: z.number().nullable().optional(),
+      cost: z.number().nullable().optional(),
       prompt_tokens_details: z
         .object({ cached_tokens: z.number().nullable().optional() })
         .nullable()

@@ -147,8 +147,8 @@ export default async function DashboardHome() {
                   actionLabel: step2Done ? 'Edit' : 'Write style guide',
                 },
                 {
-                  label: 'Add API keys',
-                  description: 'OpenRouter for text, Gemini for images',
+                  label: 'Add your OpenRouter key',
+                  description: 'One key for text, pictures, voice, music and video',
                   href: '/settings',
                   done: step3Done,
                   actionLabel: step3Done ? 'Edit' : 'Open settings',

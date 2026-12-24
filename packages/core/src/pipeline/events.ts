@@ -138,6 +138,11 @@ export const AssetRenderRequestedDataSchema = z.object({
   version: z.number().int().positive(),
   /** Reels only: one entry per scene. */
   voiceover: z.array(VoiceoverTrackSchema).optional(),
+  /** Reels only: background track, and the scenes whose picture moves. */
+  musicFileId: z.string().min(1).nullish(),
+  clips: z
+    .array(z.object({ sceneIndex: z.number().int().nonnegative(), mediaFileId: z.string().min(1) }))
+    .optional(),
 });
 export type AssetRenderRequestedData = z.infer<typeof AssetRenderRequestedDataSchema>;
 

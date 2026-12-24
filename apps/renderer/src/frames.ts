@@ -83,6 +83,7 @@ function createFramePainter(context: RenderContext, fontFaceCss: string) {
         colorScheme: scheme,
         slotSpec: data,
       }),
+      ...(data.clipBackdrop ? { transparent: true } : {}),
     };
   };
 }
@@ -110,6 +111,8 @@ export function buildReelFrames(
   context: RenderContext,
   timeline: ReelTimeline,
   fontFaceCss: string,
+  /** Scenes with a clip playing behind them. */
+  clipScenes: ReadonlySet<number> = new Set(),
 ): TimedFrame[] {
   const paint = createFramePainter(context, fontFaceCss);
   const items = listSpecItems(context.asset.spec as unknown as SpecItem);
@@ -128,6 +131,7 @@ export function buildReelFrames(
         ...paint(
           {
             ...base,
+            ...(clipScenes.has(sceneIndex) ? { clipBackdrop: true } : {}),
             progressPct: Math.round((segment.startMs / timeline.totalDurationMs) * 100),
             captionWords: segment.words,
           },

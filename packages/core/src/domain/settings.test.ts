@@ -8,9 +8,17 @@ describe('settings schema + defaults', () => {
     expect(DEFAULT_SETTINGS.per_article_cost_ceiling_usd).toBe(2);
     expect(DEFAULT_SETTINGS.textGeneration.provider).toBe('openrouter');
     expect(DEFAULT_SETTINGS.models.qa).toContain('anthropic');
-    expect(DEFAULT_SETTINGS.imageGeneration.model).toBe('gemini-3.1-flash-image');
+    expect(DEFAULT_SETTINGS.media_models.image.model).toBe('google/gemini-nano-banana-3');
     expect(DEFAULT_SETTINGS.openrouter.modelCatalog).toEqual([]);
-    expect(DEFAULT_SETTINGS.pricing['~anthropic/claude-sonnet-latest']?.inputPerMTok).toBe(3);
+    expect(DEFAULT_SETTINGS.pricing['~anthropic/claude-sonnet-latest']?.inputPerMTok).toBe(2);
+  });
+
+  it('knows every default model, so nothing runs unpriced before the first sync', () => {
+    const { media_models: media, media_catalog: catalog, models, pricing } = DEFAULT_SETTINGS;
+    for (const kind of ['image', 'voice', 'music', 'video'] as const) {
+      expect(catalog[kind].map(({ id }) => id)).toContain(media[kind].model);
+    }
+    for (const model of Object.values(models)) expect(pricing[model]).toBeDefined();
   });
 
   it('rejects invalid values', () => {
@@ -35,6 +43,8 @@ describe('getSettings', () => {
     const findMany = vi.fn().mockResolvedValue([
       { key: 'briefs_per_run', value: 9 },
       { key: 'max_regen', value: 4 },
+      { key: 'imageGeneration', value: { provider: 'gemini', model: 'gemini-3-pro-image' } },
+      { key: 'tts_provider', value: 'elevenlabs' },
     ]);
     const settings = await getSettings({ setting: { findMany } } as unknown as Db, 'org_1');
     expect(settings).toEqual(DEFAULT_SETTINGS);

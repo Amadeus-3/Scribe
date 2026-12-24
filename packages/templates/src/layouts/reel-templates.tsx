@@ -19,6 +19,14 @@ export const ReelKineticTemplate = defineTemplate({
     const tokens = brand.schemes[scheme];
     const headline = data.headline ?? '';
     const fit = fitTextSlot(headline, REEL_SLOTS.onScreenText);
+    const hasBackdrop = Boolean(data.imageUrl) || data.clipBackdrop === true;
+    // Text over a picture sits on a solid panel, or its contrast would depend on
+    // whatever the picture happens to show.
+    const panel = {
+      backgroundColor: tokens.surface,
+      border: `2px solid ${tokens.border}`,
+      borderRadius: brand.cornerRadiusPx,
+    };
 
     return (
       <TemplateCanvas
@@ -32,6 +40,8 @@ export const ReelKineticTemplate = defineTemplate({
         safeZoneTop={220}
         safeZoneBottom={480}
         safeZoneRight={160}
+        backdropUrl={data.imageUrl}
+        seeThrough={data.clipBackdrop}
       >
         {data.progressPct !== undefined ? (
           <div
@@ -54,27 +64,10 @@ export const ReelKineticTemplate = defineTemplate({
             paddingInlineEnd: 100,
             display: 'flex',
             flexDirection: 'column',
-            justifyContent: 'center',
+            justifyContent: hasBackdrop ? 'flex-end' : 'center',
             gap: 28,
           }}
         >
-          {data.imageUrl ? (
-            <div
-              style={{
-                height: 460,
-                borderRadius: brand.cornerRadiusPx,
-                overflow: 'hidden',
-                border: `2px solid ${tokens.border}`,
-              }}
-            >
-              <img
-                src={data.imageUrl}
-                alt={headline}
-                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-              />
-            </div>
-          ) : null}
-
           <h1
             style={{
               margin: 0,
@@ -83,6 +76,7 @@ export const ReelKineticTemplate = defineTemplate({
               lineHeight: 1.18,
               fontWeight: 800,
               color: tokens.text,
+              ...(hasBackdrop ? { ...panel, padding: '24px 32px' } : {}),
             }}
           >
             {headline}
@@ -94,9 +88,7 @@ export const ReelKineticTemplate = defineTemplate({
                 display: 'flex',
                 flexWrap: 'wrap',
                 gap: 10,
-                backgroundColor: tokens.surface,
-                border: `2px solid ${tokens.border}`,
-                borderRadius: brand.cornerRadiusPx,
+                ...panel,
                 padding: '18px 24px',
                 fontSize: 38,
                 fontWeight: 800,

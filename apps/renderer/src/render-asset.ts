@@ -92,6 +92,16 @@ async function renderReelAsset(
     }),
   );
 
+  const loadFile = async (id: string) =>
+    (await getMediaFileBytes(deps.db, deps.storage, actor, id, scope)).body;
+  const music = payload.musicFileId ? await loadFile(payload.musicFileId) : null;
+  const clipFiles = await Promise.all(
+    (payload.clips ?? []).map(async ({ sceneIndex, mediaFileId }) => ({
+      sceneIndex,
+      video: await loadFile(mediaFileId),
+    })),
+  );
+
   const timeline = buildReelTimeline({
     spec,
     formatProfiles: asset.formatProfiles,
@@ -110,17 +120,33 @@ async function renderReelAsset(
     }),
   });
 
-  const frames = buildReelFrames(context, timeline, fontCss);
+  const clips = clipFiles.flatMap(({ sceneIndex, video }) => {
+    const scene = timeline.scenes[sceneIndex];
+    return scene
+      ? [{ sceneIndex, video, startMs: scene.startMs, durationMs: scene.durationMs }]
+      : [];
+  });
+  const frames = buildReelFrames(
+    context,
+    timeline,
+    fontCss,
+    new Set(clips.map(({ sceneIndex }) => sceneIndex)),
+  );
+  // Drawn last and kept out of the video: a frame made for a clip has no
+  // background of its own, so it cannot be the cover.
+  const coverFrame = buildStillFrames(context, fontCss)[0];
   const pictures = await deps.renderer.renderStills({
     assetId: asset.id,
     version: asset.currentVersion,
-    frames,
+    frames: coverFrame ? [...frames, { ...coverFrame, index: frames.length }] : frames,
   });
   const video = await (deps.encodeVideo ?? encodeReelVideo)({
-    frames: pictures.map((picture, i) => ({
+    frames: pictures.slice(0, frames.length).map((picture, i) => ({
       png: picture.bytes,
       durationMs: frames[i]?.durationMs ?? 0,
     })),
+    music: music ? { audio: music, volume: spec.music.volume } : null,
+    clips,
     scenes: timeline.scenes.map((scene, i) => ({
       audio: audios[i] ?? null,
       durationMs: scene.durationMs,
@@ -133,10 +159,14 @@ async function renderReelAsset(
     language: asset.language,
     aspectRatio: asset.aspectRatio,
     colorScheme: spec.colorScheme,
-    slotSpec: frames.map((frame) => [frame.renderHash, frame.durationMs]),
+    slotSpec: {
+      frames: frames.map((frame) => [frame.renderHash, frame.durationMs]),
+      music: payload.musicFileId ?? null,
+      clips: payload.clips ?? [],
+    },
   });
   const size = { width: timeline.width, height: timeline.height };
-  const cover = pictures[0];
+  const cover = pictures[frames.length] ?? pictures[0];
   const outputs: RenderedOutputInput[] = [
     {
       role: 'final_video',

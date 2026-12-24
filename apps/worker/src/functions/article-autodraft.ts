@@ -9,7 +9,7 @@ import {
   generateArticleDraft,
   generateArticleImage,
   generateArticleInlineImage,
-  getGeminiApiKeyForImageGeneration,
+  getOpenRouterApiKeyForImages,
   getOpenRouterApiKey,
   recordKeywordSkipped,
   releaseKeyword,
@@ -173,9 +173,7 @@ export const articleAutodraft = inngest.createFunction(
     if (settings.autopilot_generate_hero_image) {
       heroImage = await step.run('hero-image', () =>
         bestEffort('hero-image', async () => {
-          const apiKey = await getGeminiApiKeyForImageGeneration(prisma, actor).catch(
-            () => undefined,
-          );
+          const apiKey = await getOpenRouterApiKeyForImages(prisma, actor).catch(() => undefined);
           await generateArticleImage(prisma, actor, articleId, {
             apiKey: apiKey ?? undefined,
           });
@@ -211,9 +209,7 @@ export const articleAutodraft = inngest.createFunction(
       for (const imageId of pending) {
         const outcome = await step.run(`inline-image-${imageId}`, () =>
           bestEffort(`inline-image-${imageId}`, async () => {
-            const apiKey = await getGeminiApiKeyForImageGeneration(prisma, actor).catch(
-              () => undefined,
-            );
+            const apiKey = await getOpenRouterApiKeyForImages(prisma, actor).catch(() => undefined);
             await generateArticleInlineImage(prisma, actor, imageId, {
               apiKey: apiKey ?? undefined,
             });

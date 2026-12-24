@@ -291,7 +291,7 @@ export function ArticleReviewEditor({
               <span className="text-[13px] font-semibold text-fg">
                 Hero image prompt{' '}
                 <span className="font-normal text-muted">
-                  · copy into Gemini or your image tool
+                  · or copy it into your own image tool
                 </span>
               </span>
               <textarea
