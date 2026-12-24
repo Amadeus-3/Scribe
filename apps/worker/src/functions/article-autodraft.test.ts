@@ -80,13 +80,16 @@ describe('articleAutodraft', () => {
     expect(core.autoAssignArticleTaxonomy).toHaveBeenCalledOnce();
   });
 
-  it('ends quietly once a failure is settled, and fails only to be retried', async () => {
+  it('retries only while that can help, then fails for good with the reason', async () => {
     const error = new Error('boom');
     vi.mocked(core.generateArticleDraft).mockRejectedValue(error);
     vi.mocked(core.settleFailedDraft).mockResolvedValueOnce({ retry: true });
     await expect(run(0)).rejects.toBe(error);
     vi.mocked(core.settleFailedDraft).mockResolvedValueOnce({ retry: false, reason: 'No credit.' });
-    await expect(run(1)).resolves.toEqual({ stopped: 'No credit.' });
+    await expect(run(1)).rejects.toMatchObject({
+      name: 'NonRetriableError',
+      message: 'No credit.',
+    });
     expect(core.settleFailedDraft).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), {
       keywordId: 'kw',
       error,

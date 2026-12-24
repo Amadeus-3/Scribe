@@ -4,6 +4,7 @@ import {
   KeywordClaimedDataSchema,
   ArticleDraftedDataSchema,
   DiscoveryRequestedDataSchema,
+  RegenerateRequestedDataSchema,
   TickRequestedDataSchema,
   ArticleApprovedDataSchema,
   BrandExtractRequestedDataSchema,
@@ -33,6 +34,7 @@ export const inngest = new Inngest({
   schemas: new EventSchemas().fromZod({
     [PIPELINE_EVENTS.keywordClaimed]: { data: KeywordClaimedDataSchema },
     [PIPELINE_EVENTS.articleDrafted]: { data: ArticleDraftedDataSchema },
+    [PIPELINE_EVENTS.regenerateRequested]: { data: RegenerateRequestedDataSchema },
     [PIPELINE_EVENTS.discoveryRequested]: { data: DiscoveryRequestedDataSchema },
     [PIPELINE_EVENTS.tickRequested]: { data: TickRequestedDataSchema },
     [PIPELINE_EVENTS.articleApproved]: { data: ArticleApprovedDataSchema },

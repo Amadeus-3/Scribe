@@ -9,7 +9,6 @@ import {
   generateArticleImage,
   generateArticleInlineImage,
   getOpenRouterApiKeyForImages,
-  getOpenRouterApiKey,
   holdKeywordClaim,
   recordKeywordSkipped,
   releaseKeyword,
@@ -19,9 +18,9 @@ import {
   KeywordClaimedDataSchema,
   PIPELINE_EVENTS,
   UNEXPECTED_DRAFT_FAILURE_MESSAGE,
-  type Actor,
 } from '@scribe/core';
 import { inngest } from '../inngest/client';
+import { readApiKey } from './api-key';
 import { eventTenant, eventTenantForFailure } from './tenant';
 
 /**
@@ -59,25 +58,9 @@ export const ARTICLE_AUTODRAFT_CONFIG = {
 } as const;
 
 /** Long drafts take minutes. Node gives up on an answer that has not begun at 300 s. */
-const DRAFT_TIMEOUT_MS = 280_000;
+export const DRAFT_TIMEOUT_MS = 280_000;
 
 type EnrichmentOutcome = 'ok' | 'skipped' | 'failed';
-
-/** A stored key that cannot be read is treated as missing: saving it again fixes both. */
-async function readApiKey(actor: Actor): Promise<string | undefined> {
-  try {
-    return await getOpenRouterApiKey(prisma, actor);
-  } catch (error) {
-    logger.error(
-      {
-        organizationId: actor.organizationId,
-        error: error instanceof Error ? error.name : 'unknown',
-      },
-      'stored OpenRouter key could not be read',
-    );
-    return undefined;
-  }
-}
 
 export const articleAutodraft = inngest.createFunction(
   {
@@ -175,7 +158,9 @@ export const articleAutodraft = inngest.createFunction(
           attempt,
         });
         if (outcome.retry) throw error;
-        return { stopped: outcome.reason };
+        // Everything is settled, but the run still has to count as failed: that
+        // is what sends the failure alert.
+        throw new NonRetriableError(outcome.reason, { cause: error });
       }
     });
     if ('stopped' in drafted) return drafted;
