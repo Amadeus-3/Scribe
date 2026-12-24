@@ -3,6 +3,7 @@ import {
   articleWhere,
   can,
   getSettings,
+  isPlatformOrganization,
   keywordWhere,
   monthToDateSpendUsd,
   parseSeoReport,
@@ -107,7 +108,10 @@ export default async function DashboardHome() {
     }),
   ]);
 
-  const hasApiKeys = openRouterRows > 0 || Boolean(process.env.OPENROUTER_API_KEY?.trim());
+  // Only the platform workspace brings keys; every other one runs on them.
+  const managesKeys = isPlatformOrganization(actor.organizationId);
+  const hasApiKeys =
+    !managesKeys || openRouterRows > 0 || Boolean(process.env.OPENROUTER_API_KEY?.trim());
   const canRunAutopilot = can(actor.role, 'article.create');
 
   // First-run state: DashboardStart.dc.html
@@ -146,13 +150,19 @@ export default async function DashboardHome() {
                   done: step2Done,
                   actionLabel: step2Done ? 'Edit' : 'Write style guide',
                 },
-                {
-                  label: 'Add API keys',
-                  description: 'OpenRouter for text, Gemini for images',
-                  href: '/settings',
-                  done: step3Done,
-                  actionLabel: step3Done ? 'Edit' : 'Open settings',
-                },
+                managesKeys
+                  ? {
+                      label: 'Add API keys',
+                      description: 'OpenRouter for text, Gemini for images',
+                      href: '/settings',
+                      done: step3Done,
+                      actionLabel: step3Done ? 'Edit' : 'Open settings',
+                    }
+                  : {
+                      label: 'AI keys',
+                      description: 'Provided by Scribe for your workspace',
+                      done: true,
+                    },
                 {
                   label: 'Seed keywords',
                   description: 'Paste a list; one keyword becomes one article',

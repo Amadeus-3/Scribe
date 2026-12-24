@@ -1,8 +1,9 @@
 import type { PrismaClient } from '@prisma/client';
-import { authorize, type Action, type Actor } from '../auth/authorize';
+import { AuthorizationError, authorize, type Action, type Actor } from '../auth/authorize';
 import { recordAudit } from '../audit/audit-log';
 import { decryptSecret, encryptSecret } from '../crypto/encryption';
 import { GscServiceAccountSchema, type GscServiceAccount } from '../keyword-sources/types';
+import { isPlatformOrganization, platformOrganizationId } from '../tenancy/platform';
 
 const OPENROUTER_PROVIDER = 'openrouter';
 const GEMINI_PROVIDER = 'gemini';
@@ -32,6 +33,22 @@ export interface ProviderCredentialSummary {
 export type OpenRouterCredentialSummary = ProviderCredentialSummary;
 export type GeminiCredentialSummary = ProviderCredentialSummary;
 
+/**
+ * AI keys belong to the platform: every workspace generates with the platform
+ * workspace's stored keys (or the environment's), and only that workspace's
+ * admins may change them. Per-workspace spend is held in check by the budget
+ * guard (cost/usage.ts), not by separate keys.
+ */
+function assertManagesPlatformKeys(actor: Actor): void {
+  if (!isPlatformOrganization(actor.organizationId)) {
+    throw new AuthorizationError(
+      actor,
+      'settings.update',
+      'AI provider keys are managed by Scribe for every workspace.',
+    );
+  }
+}
+
 function envProviderKey(provider: Provider): string | undefined {
   const value = process.env[ENV_KEYS[provider]]?.trim();
   return value && value.length > 0 ? value : undefined;
@@ -42,10 +59,9 @@ async function getProviderCredentialSummary(
   actor: Actor,
   provider: Provider,
 ): Promise<ProviderCredentialSummary> {
-  const organizationId = actor.organizationId;
-  authorize(actor, 'settings.read', { organizationId });
+  authorize(actor, 'settings.read', { organizationId: actor.organizationId });
   const row = await db.providerCredential.findUnique({
-    where: { organizationId_provider: { organizationId, provider } },
+    where: { organizationId_provider: { organizationId: platformOrganizationId(), provider } },
     select: { updatedAt: true },
   });
   const hasEnvFallback = Boolean(envProviderKey(provider));
@@ -66,6 +82,7 @@ async function setProviderApiKey(
 ): Promise<void> {
   const organizationId = actor.organizationId;
   authorize(actor, 'settings.update', { organizationId });
+  assertManagesPlatformKeys(actor);
   const trimmed = apiKey.trim();
   if (!trimmed) {
     throw new Error(`${label} API key is required.`);
@@ -96,10 +113,11 @@ async function getProviderApiKey(
   provider: Provider,
   action: Action = 'settings.update',
 ): Promise<string | undefined> {
-  const organizationId = actor.organizationId;
-  authorize(actor, action, { organizationId });
+  // The actor must be allowed this action in their own workspace; the key
+  // itself is the platform's, whichever workspace is generating.
+  authorize(actor, action, { organizationId: actor.organizationId });
   const row = await db.providerCredential.findUnique({
-    where: { organizationId_provider: { organizationId, provider } },
+    where: { organizationId_provider: { organizationId: platformOrganizationId(), provider } },
   });
   if (!row) return envProviderKey(provider);
 

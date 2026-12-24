@@ -27,7 +27,11 @@ describe('signInErrorMessage', () => {
     for (const code of Object.values(GOOGLE_REFUSAL_CODE)) {
       expect(signInErrorMessage(code)).not.toBe(fallback);
     }
-    expect(signInErrorMessage('google_not_invited')).toMatch(/invite/);
+    expect(signInErrorMessage('google_unverified')).toMatch(/not verified/);
+  });
+
+  it('has no "not invited" refusal: an unknown Google email now gets an account', () => {
+    expect(Object.values(GOOGLE_REFUSAL_CODE)).not.toContain('google_not_invited');
   });
 
   it('treats a cancelled or broken Google round trip as "did not finish"', () => {

@@ -12,12 +12,14 @@ import {
 import type { Role } from '@scribe/core';
 import { authConfig } from './auth.config';
 import { GOOGLE_REFUSAL_CODE, googleSignInCredentials } from './lib/google-sign-in';
+import { UnverifiedEmailSignin } from './lib/unverified-sign-in';
 
 /**
  * Full Auth.js config (Node runtime): email + password, plus Google when
  * AUTH_GOOGLE_ID/SECRET are set, with JWT sessions (Spec §10.2). Who may sign
  * in lives in @scribe/core (authenticateWithPassword, authenticateWithGoogle)
- * so it is integration-tested without Auth.js. Google never creates accounts.
+ * so it is integration-tested without Auth.js. A Google-verified email with no
+ * account gets one, with its own workspace, exactly like an email sign-up.
  *
  * JWT sessions let middleware authorize at the edge without a DB hit; this
  * file re-reads role, status and organisation from the database at sign-in and
@@ -41,8 +43,11 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           password: credentials?.password,
         });
         if (!result.ok) {
-          // The reason stays server-side; the UI only ever says "invalid".
           logger.warn({ reason: result.reason }, 'Blocked sign-in');
+          // Core reports 'unverified' only once the password matched, so the
+          // person who chose it may learn why; every other reason stays
+          // server-side and the UI only ever says "invalid".
+          if (result.reason === 'unverified') throw new UnverifiedEmailSignin();
           return null;
         }
         return {
@@ -62,6 +67,8 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       const result = await authenticateWithGoogle(prisma, {
         email: profile?.email,
         subject: account.providerAccountId,
+        // Names the workspace of a first-time Google sign-up ("Ana's workspace").
+        name: profile?.name,
         emailVerified: profile?.email_verified,
       });
       if (!result.ok) {

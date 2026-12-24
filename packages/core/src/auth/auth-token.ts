@@ -7,6 +7,9 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
  */
 export const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000;
+export const EMAIL_VERIFY_TTL_MS = 24 * 60 * 60 * 1000;
+/** Unconfirmed sign-ups (and their empty workspaces) are deleted after this. */
+export const UNVERIFIED_ACCOUNT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** 256 bits of randomness, URL-safe, 43 characters. */
 export function generateTokenSecret(): string {

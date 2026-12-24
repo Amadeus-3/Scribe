@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Actor } from '../auth/authorize';
 import { createTestBrand, createTestUser, getTestPrisma, truncateAll } from '../test/db';
 import { CrossTenantAccessError } from './scope';
@@ -208,6 +208,8 @@ describe('cross-tenant isolation', () => {
   });
 
   it('settings and budget are per organisation', async () => {
+    // Without a platform-wide total, so only the per-organisation limits apply.
+    vi.stubEnv('PLATFORM_MONTHLY_BUDGET_USD', '0');
     await db.setting.create({
       data: { organizationId: ORG_A, key: 'monthly_budget_usd', value: 7 },
     });
@@ -228,5 +230,6 @@ describe('cross-tenant isolation', () => {
       name: 'BudgetExceededError',
     });
     await expect(assertWithinBudget(db, { organizationId: ORG_B })).resolves.toBeUndefined();
+    vi.unstubAllEnvs();
   });
 });

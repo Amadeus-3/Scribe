@@ -4,6 +4,7 @@ import { pipelineTick } from './pipeline-tick';
 import { articleAutodraft } from './article-autodraft';
 import { publishOnApproval } from './publish';
 import { reviewDigest } from './review-digest';
+import { purgeUnverified } from './purge-unverified';
 import { brandExtractFn } from './brand-extract';
 import { campaignBriefFn } from './campaign-brief';
 import { assetGenerateFn } from './asset-generate';
@@ -31,6 +32,7 @@ export const functions: ScribeFunction[] = [
   articleAutodraft,
   publishOnApproval,
   reviewDigest,
+  purgeUnverified,
   brandExtractFn,
   campaignBriefFn,
   assetGenerateFn,

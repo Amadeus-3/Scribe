@@ -9,6 +9,7 @@ import { CAMPAIGN_BRIEF_CONFIG } from './campaign-brief';
 import { ASSET_GENERATE_CONFIG } from './asset-generate';
 import { ASSET_QA_CONFIG } from './asset-qa';
 import { ASSET_EXPORT_CONFIG } from './asset-export';
+import { PURGE_UNVERIFIED_CONFIG } from './purge-unverified';
 
 /**
  * Wiring tests, not logic tests. The logic lives in pure functions in
@@ -50,6 +51,7 @@ describe('function registry', () => {
         ASSET_GENERATE_CONFIG.id,
         ASSET_QA_CONFIG.id,
         ASSET_EXPORT_CONFIG.id,
+        PURGE_UNVERIFIED_CONFIG.id,
       ]),
     );
   });
@@ -98,6 +100,12 @@ describe('flow control', () => {
     expect(perSite).toEqual({ key: 'event.data.siteId', limit: 1 });
     // The global cap is what bounds worst-case budget overshoot.
     expect(global.limit).toBe(1);
+  });
+
+  it('purges unconfirmed sign-ups once a day, one run at a time', () => {
+    // The id is named in the docs; renaming it would orphan the old schedule.
+    expect(PURGE_UNVERIFIED_CONFIG.id).toBe('purge-unverified-accounts');
+    expect(PURGE_UNVERIFIED_CONFIG.concurrency.limit).toBe(1);
   });
 
   it('rate-limits discovery per site so it cannot be paid for twice a day', () => {

@@ -103,10 +103,12 @@ admin/root credentials).
 
 - Keywords: **manual seed only** (v1); `KeywordSource` interface, no paid API yet.
 - CMS: **WordPress or Strapi**; default publish status **draft** in the target CMS.
-- Auth: **email + password** (Auth.js Credentials, JWT), plus optional **Continue with Google** (`AUTH_GOOGLE_ID`/`AUTH_GOOGLE_SECRET`) that only admits an existing account or pending invitation for the same verified email and pins the first Google account (`User.googleSubject`). Empty instance → `/setup` creates the ADMIN (optional `SETUP_TOKEN` guard). Invitations and resets are single-use codes shown on the Team page and emailed when SMTP exists. No open sign-up.
+- Auth: **open sign-up** with **email + password** (Auth.js Credentials, JWT). `/signup` creates an UNVERIFIED account plus its own workspace (an `Organization`, the account is its ADMIN); the emailed `/verify` link plus the sign-up password activates it; unconfirmed accounts are purged after 7 days. Optional **Continue with Google** (`AUTH_GOOGLE_ID`/`AUTH_GOOGLE_SECRET`) creates the account and workspace for an unknown Google-verified email and pins the first Google account (`User.googleSubject`). Public auth forms are rate-limited (`security/rate-limit.ts`). Empty self-hosted instance → `/setup` creates the ADMIN of the default workspace (optional `SETUP_TOKEN` guard). Teammates join by invitation into the inviter's workspace.
+- Tenancy: **one workspace per user**; every actor carries `organizationId` and every query is scoped through `packages/core/src/tenancy/scope.ts` (fail closed; another workspace's ids behave like missing records). Background jobs take the workspace from the database row, never from the event payload.
+- Platform: every workspace uses the **platform workspace's** AI keys and email sender (`PLATFORM_ORGANIZATION_ID`, default `org_default`); only its admins manage them. Email: **Resend SMTP** via `EMAIL_SERVER`/`EMAIL_FROM`.
 - Brief gate: **auto-approve** (manual path implemented but off).
 - Hosting: **self-hosted Docker Compose**.
-- Budget: **$50/mo**, **$2/article** ceiling (seeded into Settings, editable in UI).
+- Budget: **$2/article** ceiling; monthly budget per workspace in Settings. Other workspaces are capped at `ORG_MONTHLY_BUDGET_CAP_USD` (default **$5/mo**) and all workspaces together at `PLATFORM_MONTHLY_BUDGET_USD` (default **$50/mo**), enforced in the budget guard (`cost/usage.ts`).
 
 ## Build protocol
 

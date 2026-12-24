@@ -16,11 +16,17 @@ export const metadata = { title: 'Team — Scribe' };
 
 const ROLES = ['ADMIN', 'EDITOR', 'VIEWER'] as const;
 
-function statusTone(status: TeamMember['status']): 'ok' | 'warn' | 'danger' {
-  if (status === 'ACTIVE') return 'ok';
-  if (status === 'INVITED') return 'warn';
-  return 'danger';
-}
+// Exhaustive over UserStatus, so a new status fails the typecheck here.
+const STATUS_BADGE: Record<
+  TeamMember['status'],
+  { label: string; tone: 'ok' | 'warn' | 'danger' }
+> = {
+  ACTIVE: { label: 'ACTIVE', tone: 'ok' },
+  INVITED: { label: 'INVITED', tone: 'warn' },
+  // Signed up but never opened the confirmation link; deleted after 7 days.
+  UNVERIFIED: { label: 'UNCONFIRMED', tone: 'warn' },
+  DISABLED: { label: 'DISABLED', tone: 'danger' },
+};
 
 function fmt(date: Date | null): string {
   return date ? date.toISOString().replace('T', ' ').slice(0, 16) : '—';
@@ -47,7 +53,7 @@ export default async function TeamPage() {
       <PageHeader
         eyebrow="Settings · Team"
         title="Team"
-        description="Who can sign in and what they may do. Access is by invitation: nobody can sign up on their own. ADMIN manages everything, EDITOR reviews and approves articles, VIEWER reads."
+        description="Who can sign in to this workspace and what they may do. People join it only by your invitation. ADMIN manages everything, EDITOR reviews and approves articles, VIEWER reads."
       />
       <div className="grid gap-6">
         <Card
@@ -102,10 +108,14 @@ export default async function TeamPage() {
                     <tr key={member.id} className="border-t border-panel-2 align-top">
                       <td className="py-3 pr-3">
                         <div className="font-semibold text-fg">{member.email}</div>
-                        {isSelf ? <div className="font-mono text-[11px] text-accent">you</div> : null}
+                        {isSelf ? (
+                          <div className="font-mono text-[11px] text-accent">you</div>
+                        ) : null}
                       </td>
                       <td className="py-3 pr-3">
-                        <Badge tone={statusTone(member.status)}>{member.status}</Badge>
+                        <Badge tone={STATUS_BADGE[member.status].tone}>
+                          {STATUS_BADGE[member.status].label}
+                        </Badge>
                       </td>
                       <td className="py-3 pr-3">
                         <InlineActionForm action={updateUserRoleAction} submitLabel="Save">

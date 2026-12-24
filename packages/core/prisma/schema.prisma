@@ -25,6 +25,9 @@ enum UserStatus {
   INVITED
   ACTIVE
   DISABLED
+  // Signed up but has not confirmed their email yet: cannot sign in, and is
+  // deleted with its workspace after 7 days.
+  UNVERIFIED
 }
 
 enum CmsType {
@@ -129,6 +132,7 @@ model User {
 enum AuthTokenPurpose {
   INVITE
   PASSWORD_RESET
+  EMAIL_VERIFY
 }
 
 /// Single-use, expiring secrets for the password-less steps of auth. Only the

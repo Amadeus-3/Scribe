@@ -35,6 +35,9 @@ export * from './domain/brand';
 // Tenancy
 export * from './tenancy/organization';
 export * from './tenancy/scope';
+export * from './tenancy/platform';
+export * from './tenancy/workspace';
+export * from './security/rate-limit';
 
 // Pipeline (autopilot)
 export * from './pipeline/pacing';

@@ -1,6 +1,7 @@
 import type { PrismaClient } from '@prisma/client';
 import { z } from 'zod';
-import { authorize, type Actor } from '../auth/authorize';
+import { AuthorizationError, authorize, type Actor } from '../auth/authorize';
+import { isPlatformOrganization, platformOrganizationId } from '../tenancy/platform';
 import { recordAudit } from '../audit/audit-log';
 import { decryptSecret, encryptSecret } from '../crypto/encryption';
 
@@ -97,18 +98,36 @@ async function storedEmailConfig(
 }
 
 /**
- * The config to send with for one organisation: its own dashboard SMTP first,
- * the environment (the platform's sender) second, or null.
- * No actor: this is called by Auth.js and the worker, not on a user's behalf.
+ * The config to send with on behalf of one organisation. Every workspace sends
+ * through the platform's sender: the platform workspace's dashboard SMTP first,
+ * the environment second, or null. (Only the platform workspace can save SMTP;
+ * the parameter stays so a per-workspace sender can be added without touching
+ * callers.) No actor: called by Auth.js and the worker, not on a user's behalf.
  */
 export async function resolveEmailConfig(
   db: PrismaClient,
   organizationId: string,
 ): Promise<ResolvedEmailConfig | null> {
-  const stored = await storedEmailConfig(db, organizationId);
+  const sender = isPlatformOrganization(organizationId) ? organizationId : platformOrganizationId();
+  const stored = await storedEmailConfig(db, sender);
   if (stored?.config) return { config: stored.config, source: 'stored' };
   const env = envEmailConfig();
   return env ? { config: env, source: 'env' } : null;
+}
+
+/** Whether the platform can send email at all (sign-up depends on it). */
+export async function platformEmailConfigured(db: PrismaClient): Promise<boolean> {
+  return Boolean(await resolveEmailConfig(db, platformOrganizationId()));
+}
+
+function assertManagesPlatformEmail(actor: Actor): void {
+  if (!isPlatformOrganization(actor.organizationId)) {
+    throw new AuthorizationError(
+      actor,
+      'settings.update',
+      'Email delivery is managed by Scribe for every workspace.',
+    );
+  }
 }
 
 export async function getEmailConfigSummary(
@@ -136,6 +155,7 @@ export async function setEmailConfig(
 ): Promise<void> {
   const organizationId = actor.organizationId;
   authorize(actor, 'settings.update', { organizationId });
+  assertManagesPlatformEmail(actor);
   const config = EmailConfigSchema.parse(input);
   const ciphertext = encryptSecret(JSON.stringify(config));
   await db.$transaction(async (tx) => {
@@ -160,6 +180,7 @@ export async function setEmailConfig(
 export async function clearEmailConfig(db: PrismaClient, actor: Actor): Promise<void> {
   const organizationId = actor.organizationId;
   authorize(actor, 'settings.update', { organizationId });
+  assertManagesPlatformEmail(actor);
   await db.$transaction(async (tx) => {
     const deleted = await tx.providerCredential.deleteMany({
       where: { organizationId, provider: EMAIL_PROVIDER },

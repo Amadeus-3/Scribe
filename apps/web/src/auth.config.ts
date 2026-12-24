@@ -8,12 +8,15 @@ import type { NextAuthConfig } from 'next-auth';
  */
 
 /**
- * Routes a signed-out visitor may open: sign in, first-run setup, redeem codes,
- * OAuth consent (checks session itself), and client approval links, where the
- * secret in the address is checked on every request.
+ * Routes a signed-out visitor may open: sign in, sign up and confirm the email,
+ * first-run setup, redeem codes, OAuth consent (checks session itself), and
+ * client approval links, where the secret in the address is checked on every
+ * request.
  */
 export const PUBLIC_PATHS = [
   '/login',
+  '/signup',
+  '/verify',
   '/setup',
   '/join',
   '/forgot',

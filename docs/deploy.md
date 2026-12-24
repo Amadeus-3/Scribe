@@ -23,9 +23,9 @@ The VPS never builds anything. CI builds the image on GitHub, the VPS pulls it.
 
 - Ubuntu 22.04 or 24.04, **2 GB RAM minimum** (4 GB comfortable), 20 GB disk.
 - A domain (or subdomain) you control, e.g. `scribe.example.com`.
-- Optional: an SMTP provider (Resend, Postmark, Mailgun, SES, your mail host)
-  so invitations, password resets and the review digest can be emailed. Set it
-  from the dashboard whenever you like; nothing in setup depends on it.
+- An SMTP provider for sign-up confirmations, password resets, invitations
+  and the review digest. [Resend](#email-with-resend) is the default. Without
+  email, `/setup` and invitations still work, but nobody can sign up.
 - OpenRouter and Gemini API keys.
 
 ## 1. DNS
@@ -214,11 +214,16 @@ exists, whoever reaches the page first can claim it. If the server is public
 before you can get to it, set `SETUP_TOKEN` in `.env` (any string of 8+
 characters) and the page will ask for it.
 
-From there: Settings → Email (optional, with "Send test email to me"), the
-OpenRouter and Gemini keys, a site, and invitations from the Team page. Every
-invitation is a link; Scribe emails it when SMTP is configured and always shows
-it to you to pass on by hand. The invitee opens it, chooses a password, and is
-in. Nobody can sign up on their own.
+Your workspace is the platform workspace (`PLATFORM_ORGANIZATION_ID`, default
+`org_default`): its AI keys and email sender serve every workspace, and only
+its admins see those settings. From there: Settings → Email (with "Send test
+email to me"), the OpenRouter and Gemini keys, a site, and invitations from the
+Team page.
+
+Anyone else signs up at `/signup` with a name, email, password and workspace
+name. They confirm the address with the emailed link and the password they
+chose, and land in their own empty workspace as its admin. Unconfirmed sign-ups
+are deleted after 7 days. Their AI spend is capped (see [Limits](#limits)).
 
 ## 8. Verify the pipeline is alive
 
@@ -230,7 +235,7 @@ ssh -i ~/.ssh/scribe_deploy -L 8288:127.0.0.1:8288 deploy@YOUR_VPS_IP
 
 Open http://localhost:8288 → **Apps**. `scribe` must list `pipeline-tick`,
 `article-autodraft`, `discovery-run`, `discovery-weekly`, `review-digest`,
-`publish-run`. An empty list means the server could not sync the worker: check
+`publish-run`, `purge-unverified-accounts`. An empty list means the server could not sync the worker: check
 
 ```bash
 docker compose -f /opt/scribe/docker-compose.yml logs inngest worker | tail -n 50
@@ -241,13 +246,49 @@ Then in the dashboard: Settings → fill the OpenRouter/Gemini keys if not in
 keywords, and turn on **Autopilot** globally and on the site. The dashboard's
 autopilot panel shows the next tick's decision and why it is or isn't drafting.
 
+## Email with Resend
+
+Sign-up confirmations, password resets, invitations and the review digest go
+out through one sender for every workspace.
+
+1. Create an account at [resend.com](https://resend.com).
+2. **Domains → Add domain**: your domain (e.g. `example.com`). Add the DNS
+   records it lists (SPF, DKIM, and optionally DMARC) at your DNS host, then
+   wait until Resend shows the domain as verified.
+3. **API Keys → Create API key** with _Sending access_ for that domain.
+4. Add the sender to the server's `.env` without the key passing through your
+   shell history, then restart:
+
+   ```bash
+   read -r -s -p "Resend API key: " key && echo && printf 'EMAIL_SERVER=smtps://resend:%s@smtp.resend.com:465\nEMAIL_FROM=Scribe <no-reply@example.com>\n' "$key" >> .env && docker compose up -d web worker
+   ```
+
+5. Settings → Email → **Send test email to me**.
+
+## Limits
+
+Every workspace spends your AI keys, so the others are capped. Set these in
+`.env` (all optional) and restart `web` and `worker`:
+
+| Variable                      | Default       | Meaning                                                                           |
+| ----------------------------- | ------------- | --------------------------------------------------------------------------------- |
+| `PLATFORM_ORGANIZATION_ID`    | `org_default` | Your workspace: manages AI keys and email, not capped per workspace               |
+| `ORG_MONTHLY_BUDGET_CAP_USD`  | `5`           | Most any other workspace may spend on AI per month (0 = no AI)                    |
+| `PLATFORM_MONTHLY_BUDGET_USD` | `50`          | Most all workspaces together may spend per month, yours included (0 = no ceiling) |
+
+Workspace admins can lower their own monthly budget in Settings but not raise
+it above the cap. Sign-up, sign-in, confirmation resends and password resets
+are rate-limited per IP (the app trusts `X-Real-IP` from the proxy, so keep
+the web container reachable only through it).
+
 ## Google sign-in (optional)
 
-Adds **Continue with Google** to the sign-in and join pages. It only lets in an
-email that already has an account or an invitation, and it never creates
-accounts. The first Google sign-in links that Google account to the Scribe
-account; after that, only the same Google account works for that email.
-Password sign-in keeps working.
+Adds **Continue with Google** to the sign-in, sign-up and join pages. A
+Google-verified email with no account gets one, with its own workspace; an
+invitation or an unconfirmed sign-up for that email is accepted. The first
+Google sign-in links that Google account to the Scribe account; after that,
+only the same Google account works for that email. Password sign-in keeps
+working.
 
 1. In [Google Cloud Console](https://console.cloud.google.com/), create or pick
    a project.
@@ -343,7 +384,7 @@ sudo apt-get update && sudo apt-get upgrade -y && docker compose pull && docker 
 
   It prints a one-hour, single-use link to `/reset`.
 
-- **Invitation or reset email never arrives.** `docker compose logs web | grep -i email`.
+- **Sign-up, invitation or reset email never arrives.** `docker compose logs web | grep -i email`.
   Check Settings → Email (or `EMAIL_SERVER`) and that the provider allows the From
   domain. Meanwhile the link itself is shown on the Team page; send it another way.
 - **Deploy job fails with `.env missing`.** Step 4 was skipped.
@@ -354,7 +395,8 @@ sudo apt-get update && sudo apt-get upgrade -y && docker compose pull && docker 
 - **Autopilot does nothing.** Dashboard panel shows the skip reason (paused,
   outside run window, target met, backlog full, budget reserve, no style guide,
   no queued keywords). If the Inngest Apps list is empty, see step 7.
-- **Budget.** `monthly_budget_usd` in Settings is the hard stop; the autopilot
+- **Budget.** `monthly_budget_usd` in Settings is the hard stop (capped for
+  other workspaces, see [Limits](#limits)); the autopilot
   additionally keeps `autopilot_budget_reserve_pct` back for human edits.
 
 ## What this setup deliberately does not do
