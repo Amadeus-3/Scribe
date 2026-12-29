@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import sharp from 'sharp';
 import { z } from 'zod';
 import { renderBasicMarkdownToHtml } from '../domain/markdown';
 import type { WordPressCredentials } from '../domain/site';
@@ -25,10 +26,13 @@ const WORDPRESS: CmsWording = {
   name: 'WordPress',
   addressField: 'WordPress address',
   fixByStatus: {
-    401: " Check the username and application password in the site's setup.",
+    401: " Check the username and application password in the site's setup. If both are right, ask the web host to let the Authorization header through.",
     403: ' Give this WordPress user the Author or Editor role. If it has one, a security plugin may be blocking Scribe.',
     404: " Check the WordPress address in the site's setup, and that Permalinks in WordPress is not set to Plain.",
+    413: ' The picture is larger than this WordPress accepts. Ask the web host to raise the upload limit.',
   },
+  fixRedirect:
+    ' If it is already the final one, check that Permalinks in WordPress is not set to Plain.',
 };
 
 /** WordPress resizes pictures before it answers, so an upload may take a while. */
@@ -278,14 +282,50 @@ async function claimAddress(
   );
 }
 
-async function uploadImage(call: Call, image: ImageInput): Promise<z.infer<typeof UploadSchema>> {
-  const filename = image.filename ?? `article-image.${image.mimeType.split('/')[1] ?? 'png'}`;
-  const form = new FormData();
-  form.append(
-    'file',
-    new Blob([Buffer.from(image.dataBase64, 'base64')], { type: image.mimeType }),
+/** Web hosts often refuse files over 1 or 2 MB, and a drawn PNG can weigh more. */
+const HEAVY_PICTURE_BYTES = 1_000_000;
+/** WordPress itself scales anything larger down to this. */
+const LARGEST_PICTURE_SIDE = 2560;
+
+/** The picture, as a lighter JPEG when it is a heavy one. */
+async function lighten(
+  image: ImageInput,
+  filename: string,
+): Promise<{ bytes: Buffer; mimeType: string; filename: string }> {
+  const original = {
+    bytes: Buffer.from(image.dataBase64, 'base64'),
+    mimeType: image.mimeType,
     filename,
+  };
+  // A GIF may be an animation, which a JPEG would freeze.
+  if (original.bytes.length <= HEAVY_PICTURE_BYTES || image.mimeType === 'image/gif') {
+    return original;
+  }
+  try {
+    const bytes = await sharp(original.bytes)
+      .rotate()
+      .resize(LARGEST_PICTURE_SIDE, LARGEST_PICTURE_SIDE, {
+        fit: 'inside',
+        withoutEnlargement: true,
+      })
+      .flatten({ background: '#ffffff' })
+      .jpeg({ quality: 82, mozjpeg: true })
+      .toBuffer();
+    if (bytes.length >= original.bytes.length) return original;
+    return { bytes, mimeType: 'image/jpeg', filename: filename.replace(/\.[^.]+$/, '') + '.jpg' };
+  } catch {
+    // Not a picture sharp can read: WordPress gets to say what is wrong with it.
+    return original;
+  }
+}
+
+async function uploadImage(call: Call, image: ImageInput): Promise<z.infer<typeof UploadSchema>> {
+  const { bytes, mimeType, filename } = await lighten(
+    image,
+    image.filename ?? `article-image.${image.mimeType.split('/')[1] ?? 'png'}`,
   );
+  const form = new FormData();
+  form.append('file', new Blob([new Uint8Array(bytes)], { type: mimeType }), filename);
   form.append('title', mediaNameFromFilename(filename));
   const alt = image.alt?.trim();
   if (alt) form.append('alt_text', alt);
@@ -297,6 +337,20 @@ async function uploadImage(call: Call, image: ImageInput): Promise<z.infer<typeo
     body: form,
   });
   return data;
+}
+
+/**
+ * Many themes, WordPress's own included, show a picture in the text at its full
+ * width, past the column and off a phone. The class makes WordPress offer the
+ * smaller copies it made of its own pictures.
+ */
+function fitPictures(html: string, idByAddress: Map<string, number>): string {
+  return html.replace(/<img ([^>]*)>/g, (_tag, attributes: string) => {
+    const address = decodeEntities(/src="([^"]*)"/.exec(attributes)?.[1] ?? '');
+    const id = idByAddress.get(address);
+    const ours = id ? `class="wp-image-${id}" ` : '';
+    return `<img ${ours}style="max-width:100%;height:auto" ${attributes}>`;
+  });
 }
 
 /** The numbers WordPress knows these by. Ones it does not have are left out. */
@@ -356,14 +410,13 @@ export async function publishToWordPress({
 
   const heroId = article.image ? (await uploadImage(call, article.image)).id : null;
   const embedded: Array<{ placement?: string | null; alt?: string | null; url: string }> = [];
+  const idByAddress = new Map<string, number>();
   for (const image of article.inlineImages ?? []) {
-    const { source_url } = await uploadImage(call, image);
-    embedded.push({
-      placement: image.placement,
-      alt: image.alt,
-      // Brackets would end the Markdown link early.
-      url: source_url.replace(/\(/g, '%28').replace(/\)/g, '%29'),
-    });
+    const { id, source_url } = await uploadImage(call, image);
+    // Brackets would end the Markdown link early.
+    const url = source_url.replace(/\(/g, '%28').replace(/\)/g, '%29');
+    idByAddress.set(url, id);
+    embedded.push({ placement: image.placement, alt: image.alt, url });
   }
   const markdown = embedInlineImagesIntoMarkdown(article.contentMarkdown ?? '', embedded);
 
@@ -375,7 +428,10 @@ export async function publishToWordPress({
     body: {
       title: article.title,
       slug: article.slug,
-      content: markdown ? renderBasicMarkdownToHtml(markdown) : (article.contentHtml ?? ''),
+      content: fitPictures(
+        markdown ? renderBasicMarkdownToHtml(markdown) : (article.contentHtml ?? ''),
+        idByAddress,
+      ),
       status: goesLive ? 'publish' : 'draft',
       ...(article.metaDescription ? { excerpt: article.metaDescription } : {}),
       ...(heroId ? { featured_media: heroId } : {}),

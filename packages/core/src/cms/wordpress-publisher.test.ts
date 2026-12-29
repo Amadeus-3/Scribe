@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+import sharp from 'sharp';
 import { describe, expect, it, vi } from 'vitest';
 import { WordPressCredentialsSchema } from '../domain/site';
 import { fetchWordPressTaxonomy, publishToWordPress } from './wordpress-publisher';
@@ -166,6 +168,48 @@ describe('publishToWordPress', () => {
     });
   });
 
+  it('keeps pictures inside the text column of any theme, and lets WordPress offer smaller ones', async () => {
+    const wp = fakeWordPress();
+    await publish(wp.fetchFn, { article: { ...article, inlineImages: [png] } });
+    const { content } = wp.saves()[0]?.body as { content: string };
+    const [picture] = /<img[^>]*>/.exec(content) ?? [''];
+    expect(picture).toContain('class="wp-image-7"');
+    expect(picture).toContain('style="max-width:100%;height:auto"');
+    expect(picture).toContain('src="https://client.example/up/tea.png"');
+  });
+
+  describe('a picture that is heavier than many web hosts accept', () => {
+    const upload = async (image: typeof png) => {
+      const wp = fakeWordPress();
+      await publish(wp.fetchFn, { article: { ...article, image } });
+      const form = wp.calls.find((call) => call.path === '/media')?.body;
+      const file = form instanceof FormData ? form.get('file') : null;
+      if (!(file instanceof File)) throw new Error('expected an upload');
+      return file;
+    };
+    // Noise does not compress, so this PNG weighs about 2.4 MB.
+    const heavy = async () =>
+      sharp(randomBytes(900 * 900 * 3), { raw: { width: 900, height: 900, channels: 3 } })
+        .png()
+        .toBuffer();
+
+    it('is sent as a lighter JPEG of the same size', async () => {
+      const original = await heavy();
+      const file = await upload({ ...png, dataBase64: original.toString('base64') });
+      expect(original.length).toBeGreaterThan(2_000_000);
+      expect(file.size).toBeLessThan(original.length / 2);
+      expect([file.name, file.type]).toEqual(['tea.jpg', 'image/jpeg']);
+      const { width, format } = await sharp(Buffer.from(await file.arrayBuffer())).metadata();
+      expect([width, format]).toEqual([900, 'jpeg']);
+    });
+
+    it('is sent as it is when it cannot be read, so WordPress can say what is wrong', async () => {
+      const broken = Buffer.alloc(1_500_000, 1);
+      const file = await upload({ ...png, dataBase64: broken.toString('base64') });
+      expect([file.name, file.size]).toEqual(['tea.png', broken.length]);
+    });
+  });
+
   it('connects the chosen category and tags, and skips ones WordPress does not have', async () => {
     const wp = fakeWordPress({
       'GET /categories': () => Response.json([{ id: 3, slug: 'drinks' }]),
@@ -322,6 +366,55 @@ describe('publishToWordPress', () => {
       expect(error).toMatchObject({ message: expect.stringMatching(expected), permanent: true });
       expect(String(error)).not.toMatch(/abcd|<html>/);
     }
+  });
+
+  // What WordPress 7.2 really answers to a wrong password, or when the web host
+  // removes the login: a 400 about the filter, with the refusal inside.
+  const refusedFilter = (status: number) =>
+    Response.json(
+      {
+        code: 'rest_invalid_param',
+        message: 'Invalid parameter(s): status',
+        data: {
+          status: 400,
+          params: { status: 'Status is forbidden.' },
+          details: {
+            status: {
+              code: 'rest_forbidden_status',
+              message: 'Status is forbidden.',
+              data: { status },
+            },
+          },
+        },
+      },
+      { status: 400 },
+    );
+
+  it('sees through the 400 that WordPress wraps a refused login in', async () => {
+    const wrongLogin = publish(fakeWordPress({ 'GET /posts': () => refusedFilter(401) }).fetchFn);
+    await expect(wrongLogin).rejects.toMatchObject({ status: 401, permanent: true });
+    await expect(wrongLogin).rejects.toThrow(/Check the username and application password/);
+    await expect(wrongLogin).rejects.not.toThrow(/Invalid parameter/);
+
+    const weakRole = publish(fakeWordPress({ 'GET /posts': () => refusedFilter(403) }).fetchFn);
+    await expect(weakRole).rejects.toThrow(/Author or Editor role/);
+  });
+
+  it('mentions Permalinks when WordPress redirects, as it does when they are Plain', async () => {
+    const redirect = () =>
+      new Response(null, { status: 301, headers: { location: 'https://client.example/x/' } });
+    await expect(publish(fakeWordPress({ 'GET /posts': redirect }).fetchFn)).rejects.toThrow(
+      /Permalinks in WordPress is not set to Plain/,
+    );
+  });
+
+  it('says what to do when the web host refuses the size of a picture', async () => {
+    const tooLarge = () => new Response('<html>nginx</html>', { status: 413 });
+    await expect(
+      publish(fakeWordPress({ 'POST /media': tooLarge }).fetchFn, {
+        article: { ...article, image: png },
+      }),
+    ).rejects.toThrow(/raise the upload limit/);
   });
 
   it('leaves an outage open to a retry', async () => {

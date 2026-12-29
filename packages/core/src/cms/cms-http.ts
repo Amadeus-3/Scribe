@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { assertPublicHttpUrl } from '../site-context/public-site-context';
 
 /** What error messages call a CMS, and where to fix each kind of refusal. */
@@ -6,6 +7,8 @@ export interface CmsWording {
   /** The label of its address field in the site's setup. */
   addressField: string;
   fixByStatus: Record<number, string>;
+  /** Another thing to check when it redirects although the address is right. */
+  fixRedirect?: string;
 }
 
 /** The parts of a response a CMS call needs, so tests can pass a plain object. */
@@ -71,10 +74,32 @@ export function createCmsFetch(
   };
 }
 
+/**
+ * WordPress answers a refused login with a 400 about the filter it guards, and
+ * keeps the real reason (401 or 403) inside.
+ */
+const WrappedRefusalSchema = z.object({
+  data: z.object({
+    details: z.record(z.object({ data: z.object({ status: z.number() }) })),
+  }),
+});
+
+function wrappedRefusal(answer: unknown): number | null {
+  const parsed = WrappedRefusalSchema.safeParse(answer);
+  if (!parsed.success) return null;
+  const statuses = Object.values(parsed.data.data.details).map((detail) => detail.data.status);
+  return statuses.find((status) => status === 401 || status === 403) ?? null;
+}
+
 /** The CMS's own explanation. An HTML error page explains nothing, so it is dropped. */
-function errorDetail(body: string): { detail: string; code: string | null } {
+function errorDetail(body: string): {
+  detail: string;
+  code: string | null;
+  refusal: number | null;
+} {
   let detail = body;
   let code: string | null = null;
+  let refusal: number | null = null;
   try {
     // Strapi wraps its message in `error`; WordPress puts it at the top.
     const parsed = JSON.parse(body) as {
@@ -85,10 +110,17 @@ function errorDetail(body: string): { detail: string; code: string | null } {
     const message = parsed?.error?.message ?? parsed?.message;
     if (typeof message === 'string') detail = message;
     if (typeof parsed?.code === 'string') code = parsed.code;
+    refusal = wrappedRefusal(parsed);
+    // It names the filter, which says nothing to the person reading it.
+    if (refusal) detail = '';
   } catch {
     // Not JSON: use the text as it is.
   }
-  return { detail: detail.trimStart().startsWith('<') ? '' : detail.trim().slice(0, 240), code };
+  return {
+    detail: detail.trimStart().startsWith('<') ? '' : detail.trim().slice(0, 240),
+    code,
+    refusal,
+  };
 }
 
 /**
@@ -117,17 +149,18 @@ export async function requestCms(args: {
       signal,
     });
 
-    const { status } = response;
-    if (status >= 300 && status < 400) {
+    if (response.status >= 300 && response.status < 400) {
       throw new CmsRequestError(
-        `${action} failed: the address redirects somewhere else. Put the final address, usually the https one, in the ${cms.addressField}.`,
-        { status, permanent: true },
+        `${action} failed: the address redirects somewhere else. Put the final address, usually the https one, in the ${cms.addressField}.${cms.fixRedirect ?? ''}`,
+        { status: response.status, permanent: true },
       );
     }
     if (!response.ok) {
-      const { detail, code } = errorDetail(await response.text());
+      const { detail, code, refusal } = errorDetail(await response.text());
+      const status = refusal ?? response.status;
+      const label = refusal ? `${refusal}` : `${status} ${response.statusText}`.trim();
       throw new CmsRequestError(
-        `${action} failed (${`${status} ${response.statusText}`.trim()})${detail ? `: ${detail}` : '.'}${cms.fixByStatus[status] ?? ''}`,
+        `${action} failed (${label})${detail ? `: ${detail}` : '.'}${cms.fixByStatus[status] ?? ''}`,
         {
           status,
           code,
