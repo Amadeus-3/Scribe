@@ -4,6 +4,7 @@ import { test, expect } from '@playwright/test';
 // closed to visitors, and client links fail closed.
 test('signed-out visitors can preview the studio and reach sign-in', async ({ page }) => {
   await page.goto('/');
+  await expect(page).toHaveURL(/\/welcome$/);
   await expect(page).toHaveTitle('Plurafold — AI content studio');
   await expect(page.getByRole('banner').getByRole('link', { name: 'Plurafold home' })).toHaveText(
     'Plurafold',
@@ -34,6 +35,9 @@ test('an unknown client link shows one neutral message and hides itself', async 
   await page.goto(address);
   await expect(page.getByRole('heading', { name: 'This link is not active' })).toBeVisible();
   await expect(page).toHaveTitle('Content for your approval');
+  // Clients see the brand the content is for, never the tool behind it.
+  expect(await page.content()).not.toContain('Plurafold');
+  await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', 'data:,');
 
   const response = await request.get(address);
   expect(response.headers()['referrer-policy']).toBe('no-referrer');

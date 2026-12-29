@@ -8,6 +8,8 @@ export const metadata: Metadata = {
   description: 'Look through your content and tell us what you think.',
   robots: { index: false, follow: false },
   referrer: 'no-referrer',
+  // An empty icon: the tool's own would show in the client's browser tab.
+  icons: { icon: 'data:,' },
 };
 
 export default function ClientLayout({ children }: { children: ReactNode }) {

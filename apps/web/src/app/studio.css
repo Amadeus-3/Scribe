@@ -372,8 +372,10 @@ body:has(.studio) {
 .studio :is(input, textarea, select).border {
   border-radius: 12px;
   background: white;
-  border-color: var(--color-border-field);
   box-shadow: 0 1px 2px #25170a06;
+}
+.studio :is(input, textarea, select).border:not(.border-warn) {
+  border-color: var(--color-border-field);
 }
 .studio :is(input, textarea, select).border:focus {
   border-color: var(--color-accent);
@@ -500,9 +502,6 @@ body:has(.studio) {
 }
 .studio :is(details, dialog).border {
   border-radius: 16px;
-}
-.studio details > summary {
-  list-style: none;
 }
 .studio-main table {
   font-size: 14px;

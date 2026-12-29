@@ -43,7 +43,9 @@ export const authConfig = {
       if (!auth?.user && pathname === '/' && ['GET', 'HEAD'].includes(request.method)) {
         const url = request.nextUrl.clone();
         url.pathname = '/welcome';
-        return NextResponse.rewrite(url);
+        // Not a rewrite: this address is AUTH_URL's, so the server would fetch its
+        // own public site and fail wherever it cannot reach it.
+        return NextResponse.redirect(url);
       }
       if (isPublicPath(request.nextUrl.pathname)) return true;
       return !!auth?.user;

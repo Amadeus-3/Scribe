@@ -49,7 +49,7 @@ export default async function TeamPage() {
         eyebrow="Settings"
         lead="Your"
         title="team"
-        description="Invite teammates and set their access. Admins manage the studio, editors review and approve work, and viewers can read it."
+        description="Access is by invitation: nobody can sign up on their own. Admins manage the studio, editors review and approve work, and viewers can read it."
       />
       <div className="grid gap-6">
         <Card

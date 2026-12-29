@@ -1,4 +1,6 @@
 import type { Metadata } from 'next';
+import { redirect } from 'next/navigation';
+import { needsSetup, prisma } from '@scribe/core';
 import { absoluteUrl } from '@/lib/app-url';
 import { getActor } from '@/lib/session';
 import cover from './art/plurafold.jpg';
@@ -45,6 +47,8 @@ export function generateMetadata(): Metadata {
 }
 
 export default async function Welcome() {
+  // Until someone claims the administrator account, that is the only thing to do here.
+  if (await needsSetup(prisma)) redirect('/setup');
   const actor = await getActor();
   return (
     <div className="plurafold" id="top">

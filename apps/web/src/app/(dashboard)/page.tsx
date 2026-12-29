@@ -122,7 +122,11 @@ export default async function DashboardHome() {
   const hasApiKeys = openRouterRows > 0 || Boolean(process.env.OPENROUTER_API_KEY?.trim());
   const canRunAutopilot = can(actor.role, 'article.create');
 
-  const headline = dashboardHeadline({ waiting: pendingReview + pendingAssets, failed });
+  const headline = dashboardHeadline({
+    waiting: pendingReview + pendingAssets,
+    failed,
+    canCreate: canRunAutopilot,
+  });
   const studioHeader = (
     <section className="studio-hero">
       <div className="min-w-0">
@@ -155,9 +159,9 @@ export default async function DashboardHome() {
               New campaign
             </Link>
           )}
-          {canRunAutopilot && (
+          {canRunAutopilot && headline.action.href !== '/sites' && (
             <Link href="/sites" className={buttonClass({ variant: 'secondary' })}>
-              {articles ? 'Create article' : 'Set up articles'}
+              Create article
             </Link>
           )}
         </div>
