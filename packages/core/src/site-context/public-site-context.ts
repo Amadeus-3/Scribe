@@ -51,6 +51,7 @@ export interface FetchPublicUrlResult {
   finalUrl: string;
   status: number;
   contentType: string;
+  bytes: Buffer;
   text: string;
 }
 
@@ -249,7 +250,7 @@ export function extractReadableTextFromHtml(html: string): string {
     .trim();
 }
 
-async function readResponseTextCapped(response: HttpResponseLike, maxBytes: number): Promise<string> {
+async function readResponseCapped(response: HttpResponseLike, maxBytes: number): Promise<Buffer> {
   const rawLength = response.headers?.get('content-length');
   if (rawLength) {
     const contentLength = Number(rawLength);
@@ -274,17 +275,17 @@ async function readResponseTextCapped(response: HttpResponseLike, maxBytes: numb
         }
         chunks.push(value);
       }
-      return Buffer.concat(chunks).toString('utf8');
+      return Buffer.concat(chunks);
     } finally {
       reader.releaseLock();
     }
   }
 
-  const text = await response.text();
-  if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+  const bytes = Buffer.from(await response.text(), 'utf8');
+  if (bytes.byteLength > maxBytes) {
     throw new Error('Response exceeds maximum allowed size.');
   }
-  return text;
+  return bytes;
 }
 
 /**
@@ -342,12 +343,13 @@ export async function fetchPublicUrl({
         return null;
       }
 
-      const text = await readResponseTextCapped(response, maxBytes);
+      const bytes = await readResponseCapped(response, maxBytes);
       return {
         finalUrl: safeUrl.toString(),
         status: response.status,
         contentType,
-        text,
+        bytes,
+        text: bytes.toString('utf8'),
       };
     }
 

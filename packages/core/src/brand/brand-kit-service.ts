@@ -306,7 +306,7 @@ export async function listBrandKitSuggestions(
  * A suggestion of a brand inside the scope. One of another organisation is
  * reported exactly like a missing one, so suggestion ids cannot be probed.
  */
-async function findSuggestionInScope(
+export async function findSuggestionInScope(
   db: PrismaClient,
   suggestionId: string,
   scope: TenantScope,
