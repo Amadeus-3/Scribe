@@ -36,7 +36,7 @@ afterEach(() => {
 
 const input = {
   serverUrl: 'smtp://u:secret-pass@mail.test.local:587',
-  from: 'Scribe <s@test.local>',
+  from: 'Plurafold <s@test.local>',
 };
 
 describe('email config (Spec §10.3: secrets encrypted at rest)', () => {
@@ -125,7 +125,7 @@ describe('email config (Spec §10.3: secrets encrypted at rest)', () => {
         () => transport,
       ),
     ).toBe(true);
-    expect(seen).toEqual(['Scribe <s@test.local>|x@test.local']);
+    expect(seen).toEqual(['Plurafold <s@test.local>|x@test.local']);
   });
 
   it('one organisation’s saved SMTP is never used for another', async () => {

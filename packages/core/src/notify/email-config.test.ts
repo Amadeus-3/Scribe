@@ -7,11 +7,11 @@ describe('EmailConfigSchema', () => {
     expect(
       EmailConfigSchema.parse({
         serverUrl: ' smtp://user:p%40ss@smtp.example.com:587 ',
-        from: 'Scribe <no-reply@example.com>',
+        from: 'Plurafold <no-reply@example.com>',
       }),
     ).toEqual({
       serverUrl: 'smtp://user:p%40ss@smtp.example.com:587',
-      from: 'Scribe <no-reply@example.com>',
+      from: 'Plurafold <no-reply@example.com>',
     });
     expect(
       EmailConfigSchema.safeParse({ serverUrl: 'smtps://h:465', from: 'a@b.co' }).success,
@@ -25,14 +25,14 @@ describe('EmailConfigSchema', () => {
     expect(EmailConfigSchema.safeParse({ serverUrl: 'smtp://', from: 'a@b.co' }).success).toBe(
       false,
     );
-    expect(EmailConfigSchema.safeParse({ serverUrl: 'smtp://h:25', from: 'Scribe' }).success).toBe(
-      false,
-    );
+    expect(
+      EmailConfigSchema.safeParse({ serverUrl: 'smtp://h:25', from: 'Plurafold' }).success,
+    ).toBe(false);
   });
 });
 
 describe('sendEmailWith', () => {
-  const config = { serverUrl: 'smtp://h:25', from: 'Scribe <s@example.com>' };
+  const config = { serverUrl: 'smtp://h:25', from: 'Plurafold <s@example.com>' };
 
   it('sends through the injected transport with the configured From', async () => {
     const calls: unknown[] = [];
@@ -49,7 +49,7 @@ describe('sendEmailWith', () => {
     );
     expect(calls).toEqual([
       {
-        from: 'Scribe <s@example.com>',
+        from: 'Plurafold <s@example.com>',
         to: 'a@x.io, b@x.io',
         subject: 's',
         text: 't',

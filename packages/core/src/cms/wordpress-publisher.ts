@@ -26,7 +26,7 @@ const WORDPRESS: CmsWording = {
   addressField: 'WordPress address',
   fixByStatus: {
     401: " Check the username and application password in the site's setup.",
-    403: ' Give this WordPress user the Author or Editor role. If it has one, a security plugin may be blocking Scribe.',
+    403: ' Give this WordPress user the Author or Editor role. If it has one, a security plugin may be blocking Plurafold.',
     404: " Check the WordPress address in the site's setup, and that Permalinks in WordPress is not set to Plain.",
   },
 };
@@ -184,7 +184,7 @@ function connect({ baseUrl, credentials, fetchFn = wordPressFetch }: Connection)
     const parsed = schema.safeParse(raw);
     if (!parsed.success) {
       throw new CmsRequestError(
-        `${request.action} got an answer Scribe does not understand. Check the WordPress address in the site's setup.`,
+        `${request.action} got an answer Plurafold does not understand. Check the WordPress address in the site's setup.`,
       );
     }
     return { data: parsed.data, total };
@@ -273,7 +273,7 @@ async function claimAddress(
     }
   }
   throw new CmsRequestError(
-    `WordPress already has a post with the address "${article.slug}", and Scribe will not overwrite it. Give this article another slug, or remove the other post in WordPress.`,
+    `WordPress already has a post with the address "${article.slug}", and Plurafold will not overwrite it. Give this article another slug, or remove the other post in WordPress.`,
     { permanent: true },
   );
 }

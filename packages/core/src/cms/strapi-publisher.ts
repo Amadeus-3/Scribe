@@ -486,7 +486,7 @@ async function findOwnEntry({
     // could have created one; otherwise creating is as safe as it ever was.
     if (earlierAttempts.length === 0) return null;
     throw new StrapiPublishError(
-      `An earlier attempt may already have created this post, and Scribe could not check. ${
+      `An earlier attempt may already have created this post, and Plurafold could not check. ${
         e instanceof StrapiRequestError ? e.message : 'Strapi sent an unexpected answer.'
       } Allow the API token to read (find) posts, then send it again.`,
       { permanent: true },
@@ -500,7 +500,7 @@ async function findOwnEntry({
     return entry.documentId;
   }
   throw new StrapiPublishError(
-    `Strapi already has a post with the address "${slug}", and Scribe will not overwrite it. Give this article another slug, or remove the other post in Strapi.`,
+    `Strapi already has a post with the address "${slug}", and Plurafold will not overwrite it. Give this article another slug, or remove the other post in Strapi.`,
     { permanent: true },
   );
 }
@@ -527,7 +527,7 @@ export async function publishToStrapi(input: PublishToStrapiInput): Promise<Stra
     }
     if (e instanceof z.ZodError) {
       throw new StrapiPublishError(
-        "Strapi sent an answer Scribe does not understand. Check the Strapi API URL and the collection API ID in the site's setup.",
+        "Strapi sent an answer Plurafold does not understand. Check the Strapi API URL and the collection API ID in the site's setup.",
       );
     }
     throw e;

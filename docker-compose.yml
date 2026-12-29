@@ -19,7 +19,7 @@ services:
       POSTGRES_PASSWORD: scribe
       POSTGRES_DB: scribe
     ports:
-      # Host port 5434 (container stays 5432) so Scribe's DB coexists with other
+      # Host port 5434 (container stays 5432) so Plurafold's DB coexists with other
       # local Postgres stacks that use host 5432/5433.
       - '127.0.0.1:5434:5432'
     volumes:

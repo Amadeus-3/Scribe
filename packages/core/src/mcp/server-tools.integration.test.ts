@@ -124,7 +124,7 @@ beforeEach(async () => {
   viewer = { id: v.id, role: 'VIEWER', organizationId: v.organizationId };
 });
 
-describe('Scribe MCP quality and editing tools (integration)', () => {
+describe('Plurafold MCP quality and editing tools (integration)', () => {
   it('queues keywords with metadata, then skips, re-queues and clears fields with update_keyword', async () => {
     const site = await createBlog();
 

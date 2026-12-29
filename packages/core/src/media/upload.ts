@@ -55,7 +55,7 @@ export type SniffedMediaMime =
  */
 export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 
-/** The larger ones are for files Scribe makes itself, which never pass through a form. */
+/** The larger ones are for files Plurafold makes itself, which never pass through a form. */
 const SIZE_CAPS_BYTES: Record<SniffedMediaMime, number> = {
   'image/png': MAX_UPLOAD_BYTES,
   'image/jpeg': MAX_UPLOAD_BYTES,

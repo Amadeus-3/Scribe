@@ -12,7 +12,7 @@ import { createAuthToken, type IssuedCode } from './auth-service';
  * An invitation is a pre-created User row with status INVITED plus a
  * single-use invite code (auth-service). The invitee redeems the code on
  * /join, sets a password and the row becomes ACTIVE. Delivery of the code is
- * the admin's choice: Scribe emails it when SMTP is configured and always
+ * the admin's choice: Plurafold emails it when SMTP is configured and always
  * shows it on the Team page to hand over by other means.
  *
  * Every mutation is gated by `authorize(actor, 'user.manage')` and writes its
@@ -90,7 +90,7 @@ export async function inviteUser(
     // workspace can't be invited here, and the message doesn't say whose.
     throw new UserManagementError(
       existing.organizationId !== actor.organizationId
-        ? 'This email already has a Scribe account.'
+        ? 'This email already has a Plurafold account.'
         : existing.status === 'DISABLED'
           ? 'That account exists but is disabled. Enable it instead of inviting again.'
           : 'That email already has an account.',

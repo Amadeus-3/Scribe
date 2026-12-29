@@ -61,11 +61,10 @@ Fill this out once for each blog/site and attach it to your AI project.
 - Things to avoid:
 - Brand safety constraints:
 
-## Scribe Field Mapping Notes
+## Plurafold Field Mapping Notes
 
 - Title field:
 - Slug field:
 - Content field:
 - Meta description field:
 - Strapi create mode: Draft / Published
-

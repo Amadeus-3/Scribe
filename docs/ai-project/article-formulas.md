@@ -20,7 +20,7 @@ Structure:
 Prompt:
 
 ```text
-Create a Scribe-ready how-to article for:
+Create a Plurafold-ready how-to article for:
 Keyword: [keyword]
 Audience: [audience]
 Goal: [reader goal]
@@ -204,4 +204,3 @@ Return:
 - internal linking map
 - recommended publish order
 ```
-

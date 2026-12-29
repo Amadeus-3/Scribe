@@ -1,7 +1,7 @@
 # Security policy
 
-Scribe publishes content to a CMS using credentials you give it, so a security
-bug in Scribe is a security bug in your site. Please report issues privately.
+Plurafold publishes content to a CMS using credentials you give it, so a security
+bug in Plurafold is a security bug in your site. Please report issues privately.
 
 ## Reporting a vulnerability
 
@@ -44,7 +44,7 @@ resolved IP validated, redirects, size and time capped).
 ## Out of scope
 
 - Issues in third-party services (OpenRouter, Strapi, WordPress,
-  Inngest) that are not caused by how Scribe calls them.
+  Inngest) that are not caused by how Plurafold calls them.
 - Deployments that expose Postgres or the Inngest UI to the public internet
   against the instructions in `docs/deploy.md`.
 - Vulnerabilities requiring an already-compromised Admin account.

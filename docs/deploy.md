@@ -5,7 +5,7 @@ be writable by the deploy user (owner you, group `deploy`, mode `2770`) and the
 deploy user needs traverse rights on the parent: `setfacl -m u:deploy:x /home/you`.
 Every `/opt/scribe` below then means that directory.
 
-# Deploying Scribe to an Ubuntu VPS
+# Deploying Plurafold to an Ubuntu VPS
 
 One box, Docker Compose, automatic HTTPS, redeploy on every green push to
 `main`. Files involved:
@@ -163,7 +163,7 @@ Pick one.
 ### A. The host already runs nginx (default)
 
 This is the case when the VPS serves other sites: nginx owns ports 80/443, so
-Scribe's web container binds to `127.0.0.1:4010` and nginx forwards to it.
+Plurafold's web container binds to `127.0.0.1:4010` and nginx forwards to it.
 
 Copy the server block from `deploy/nginx-scribe.conf`, substituting your
 hostname for `YOUR_DOMAIN` (the file is in the repo you cloned; from the server
@@ -216,7 +216,7 @@ characters) and the page will ask for it.
 
 From there: Settings → Email (optional, with "Send test email to me"), the
 OpenRouter key, a site, and invitations from the Team page. Every
-invitation is a link; Scribe emails it when SMTP is configured and always shows
+invitation is a link; Plurafold emails it when SMTP is configured and always shows
 it to you to pass on by hand. The invitee opens it, chooses a password, and is
 in. Nobody can sign up on their own.
 
@@ -246,7 +246,7 @@ autopilot panel shows the next tick's decision and why it is or isn't drafting.
 
 Adds **Continue with Google** to the sign-in and join pages. It only lets in an
 email that already has an account or an invitation, and it never creates
-accounts. The first Google sign-in links that Google account to the Scribe
+accounts. The first Google sign-in links that Google account to the Plurafold
 account; after that, only the same Google account works for that email.
 Password sign-in keeps working.
 
@@ -267,7 +267,7 @@ Password sign-in keeps working.
    ```
 
 The button appears once both values are set. Each person signs in with the
-Google account whose email matches their Scribe account.
+Google account whose email matches their Plurafold account.
 
 ## Day-to-day
 
@@ -345,7 +345,7 @@ docker compose up -d
 ### Alerts
 
 Set `ALERT_WEBHOOK_URL` in `.env` to a Slack or Discord incoming webhook, then
-run `docker compose up -d`. Scribe posts there when a draft, publish or render
+run `docker compose up -d`. Plurafold posts there when a draft, publish or render
 fails for good. Add an outside check too (UptimeRobot, for example) on
 `https://<DOMAIN>/login`: a server that is down cannot report it.
 

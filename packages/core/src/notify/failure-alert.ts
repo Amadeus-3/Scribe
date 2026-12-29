@@ -16,7 +16,7 @@ export async function sendFailureAlert(
   options: { webhookUrl: string | undefined; fetchFn?: typeof fetch },
 ): Promise<boolean> {
   if (!options.webhookUrl) return false;
-  const text = `Scribe: ${failure.job} failed. ${failure.error.slice(0, MAX_ERROR_LENGTH)} (Inngest run ${failure.runId})`;
+  const text = `Plurafold: ${failure.job} failed. ${failure.error.slice(0, MAX_ERROR_LENGTH)} (Inngest run ${failure.runId})`;
   try {
     const response = await (options.fetchFn ?? fetch)(options.webhookUrl, {
       method: 'POST',

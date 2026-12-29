@@ -50,7 +50,7 @@ async function main(): Promise<void> {
   const auth = await authenticateMcpToken(prisma, rawToken);
   if (!auth.ok) {
     process.stderr.write(
-      `Scribe MCP stdio authentication failed (${auth.reason}). Set SCRIBE_MCP_TOKEN to a valid token from Scribe Settings.\n`,
+      `Plurafold MCP stdio authentication failed (${auth.reason}). Set SCRIBE_MCP_TOKEN to a valid token from Plurafold Settings.\n`,
     );
     await prisma.$disconnect();
     process.exit(1);
@@ -73,7 +73,7 @@ async function main(): Promise<void> {
 
 main().catch((err: unknown) => {
   process.stderr.write(
-    `Scribe MCP stdio fatal error: ${err instanceof Error ? err.message : String(err)}\n`,
+    `Plurafold MCP stdio fatal error: ${err instanceof Error ? err.message : String(err)}\n`,
   );
   process.exit(1);
 });

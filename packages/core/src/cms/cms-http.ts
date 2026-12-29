@@ -63,7 +63,7 @@ export function createCmsFetch(
         );
       }
       throw new CmsRequestError(
-        `${host} is a private or local address, and Scribe only connects to public ones. Set the ${cms.addressField} to an address that works from the internet.`,
+        `${host} is a private or local address, and Plurafold only connects to public ones. Set the ${cms.addressField} to an address that works from the internet.`,
         { permanent: true },
       );
     }

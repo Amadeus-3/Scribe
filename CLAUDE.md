@@ -1,6 +1,8 @@
-# CLAUDE.md — Scribe / Article Engine
+# CLAUDE.md — Plurafold (was Scribe)
 
-Condensed, always-loaded project guide.
+Condensed, always-loaded project guide. People see the name **Plurafold** (look and
+voice: `docs/brand/README.md`). Technical names keep `scribe`: packages, database,
+containers, `X-Scribe-*` headers and the MCP server id.
 
 ## What this is
 

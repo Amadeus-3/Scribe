@@ -34,7 +34,7 @@ export async function sendTestEmail(
     resolved.config,
     {
       to: [user.email],
-      subject: 'Scribe test email',
+      subject: 'Plurafold test email',
       text: `Email delivery from ${appBaseUrl} works. Source: ${resolved.source}.`,
       html: `<p>Email delivery from <a href="${appBaseUrl}">${appBaseUrl}</a> works.</p><p>Source: ${resolved.source}.</p>`,
     },

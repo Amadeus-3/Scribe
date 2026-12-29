@@ -150,7 +150,7 @@ describe('one workspace per person', () => {
   it('an address that already has an account elsewhere cannot be invited, without saying where', async () => {
     await expect(
       inviteUser(db, outsider, { email: 'editor@test.local', role: 'VIEWER' }),
-    ).rejects.toThrow('This email already has a Scribe account.');
+    ).rejects.toThrow('This email already has a Plurafold account.');
   });
 
   it('another organisation’s people are not found for any team action', async () => {

@@ -1,18 +1,21 @@
-# Scribe
+# Plurafold
 
-Scribe is a self-hosted SEO article pipeline with one mandatory human approval
-gate. It turns a keyword list into briefs and drafts, runs automated QA, queues
-the result for a human to review, and publishes approved articles to your CMS
-as drafts. Nothing reaches your site without a person clicking approve.
+**One idea. Every format.** Plurafold is a self-hosted AI content studio for articles,
+social posts, carousels, stories, slide decks and reels. Your team has the final say
+on every piece. Visit `/` for the public introduction when signed out or your
+dashboard when signed in. The introduction is always available at `/welcome`.
+
+Existing `@scribe` packages, environment variables and integration identifiers keep
+their original names for compatibility.
 
 - **Autopilot.** A scheduled tick picks the next keyword, drafts the article
   with OpenRouter models you choose, adds hero and inline images, scores it for
   SEO, and parks it in review. Pacing, budgets and run windows
   are dashboard settings.
-- **Social studio.** Give a topic and a brand, and Scribe writes the brief, the
+- **Social studio.** Give a topic and a brand, and Plurafold writes the brief, the
   posts, carousels, stories, decks and reels, then draws the final images and
   video in the brand's colours and fonts. Every asset waits for a human; only
-  approved ones can be downloaded without a watermark. Scribe does not post to
+  approved ones can be downloaded without a watermark. Plurafold does not post to
   social networks.
 - **Editorial calendar.** Plan posts, videos and articles per client on a month
   or week view, drag them between days, start the writing when ready, and mark
