@@ -102,7 +102,8 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
   return (
     <div className="space-y-6">
       <PageHeader
-        title={`${brand.name}: brand kit`}
+        eyebrow="Brand kit"
+        title={brand.name}
         description={`Version ${snapshot.version}. The colors, fonts, logo and words used for everything made for this brand.`}
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -124,7 +125,7 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
         <BrandCheckPreview brand={templateBrand} languages={brand.languages} />
       </Card>
 
-      <div className="grid gap-4 lg:grid-cols-[1.2fr_0.8fr]">
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_0.8fr]">
         <Card
           title="Edit the brand kit"
           description="Each save makes a new version. Content that is already made does not change."
@@ -424,7 +425,7 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
                   {['bg-white', 'bg-black'].map((background, index) => (
                     <div
                       key={background}
-                      className={`flex h-24 items-center justify-center rounded-[4px] border border-border p-3 ${background}`}
+                      className={`flex h-24 items-center justify-center rounded-xl border border-border p-3 ${background}`}
                     >
                       <img
                         src={`/api/media/${logoId}`}

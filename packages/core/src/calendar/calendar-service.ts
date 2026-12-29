@@ -480,7 +480,7 @@ export async function removeIdea(
 }
 
 /**
- * Record that a person posted an approved piece. Scribe does not post to social
+ * Record that a person posted an approved piece. Plurafold does not post to social
  * networks, so this is bookkeeping and triggers nothing.
  */
 export async function setAssetPosted(

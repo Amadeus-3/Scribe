@@ -51,7 +51,7 @@ const RawVideoSchema = NamedSchema.extend({
 });
 type RawVideo = z.infer<typeof RawVideoSchema>;
 
-/** Batch variants answer hours later, which no Scribe step waits for. */
+/** Batch variants answer hours later, which no Plurafold step waits for. */
 const isLive = ({ id }: { id: string }) => !id.endsWith(':batch');
 
 const RESOLUTION_HEIGHTS: Record<string, number> = {

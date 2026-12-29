@@ -1,8 +1,8 @@
-# AI Project Docs for Scribe
+# AI Project Docs for Plurafold
 
 Use these files as project knowledge or custom instructions in Claude, ChatGPT,
 or any other LLM workspace that helps you plan, validate, and improve articles
-before they go into Scribe.
+before they go into Plurafold.
 
 ## Files
 
@@ -12,11 +12,10 @@ before they go into Scribe.
 - `article-formulas.md` - reusable article structures and prompt recipes.
 - `image-generation-guide.md` - prompt rules for manual image generation.
 - `quality-review-checklist.md` - final article validation before approval/publishing.
-- `scribe-workflow.md` - how the AI assistant should fit into the Scribe app workflow.
+- `scribe-workflow.md` - how the AI assistant should fit into the Plurafold app workflow.
 
 ## Safety
 
 Never paste API keys, Strapi tokens, database URLs, auth secrets, encryption keys,
-or private credentials into a chat project. Keep secrets in Scribe settings or
+or private credentials into a chat project. Keep secrets in Plurafold settings or
 your `.env` file only.
-

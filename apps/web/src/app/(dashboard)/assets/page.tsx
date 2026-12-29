@@ -30,7 +30,9 @@ export default async function AssetsPage() {
     <div className="space-y-6">
       {working ? <AutoRefresh /> : null}
       <PageHeader
-        title="Social posts and decks"
+        eyebrow="Content"
+        lead="Social posts"
+        title="and decks"
         description={
           activeBrand
             ? `Posts, carousels, stories, decks, and reels for ${activeBrand.name}.`
@@ -38,7 +40,7 @@ export default async function AssetsPage() {
         }
       />
 
-      <div className="grid gap-4 lg:grid-cols-[1.2fr_380px]">
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
         <Card
           title={`All pieces (${assets.length})`}
           description="Open a piece to edit, review or download it."
@@ -105,7 +107,7 @@ export default async function AssetsPage() {
 
         <Card
           title="Create one piece"
-          description="Give a topic. Scribe writes and designs it, then sends it to your inbox."
+          description="Give a topic. Plurafold writes and designs it, then sends it to your inbox."
         >
           {canCreate && brands.length > 0 ? (
             <ActionForm action={createQuickAssetAction} submitLabel="Create">

@@ -1,10 +1,11 @@
 import type { ReactNode } from 'react';
 import Link from 'next/link';
 import clsx from 'clsx';
-import { CropMarks, CrossMark, ScribeMark } from '@/components/brand';
+import { StudioIcon, type StudioIconName } from './studio-icons';
+import { CropMarks, CrossMark, PlurafoldMark } from '@/components/brand';
 
 export const inputClass =
-  'w-full min-h-11 rounded-[4px] border border-border-field bg-bg px-3 py-2 text-sm text-fg outline-none transition placeholder:text-caption focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:border-dashed disabled:border-ink-500 disabled:text-caption';
+  'w-full min-h-11 rounded-xl border border-border-field bg-bg px-3 py-2 text-sm text-fg outline-none transition placeholder:text-caption focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:border-dashed disabled:border-ink-500 disabled:text-caption';
 
 export type ButtonVariant = 'approve' | 'primary' | 'secondary' | 'ghost' | 'danger';
 export type ButtonSize = 'default' | 'sm';
@@ -19,24 +20,25 @@ export function buttonClass({
   className?: string;
 } = {}) {
   const variants: Record<ButtonVariant, string> = {
-    approve:
-      'btn-approve border-0 rounded-none text-ink-950 font-bold active:translate-y-px',
+    approve: 'border-0 rounded-full text-ink-950 font-bold active:translate-y-px',
     primary:
-      'border border-transparent rounded-[4px] bg-paper text-ink-950 font-bold hover:bg-white active:bg-[#D9DBD4] active:translate-y-px',
+      'border border-transparent rounded-full bg-paper text-ink-950 font-bold hover:bg-white active:bg-[#D9DBD4] active:translate-y-px',
     secondary:
-      'border border-border-field rounded-[4px] bg-panel-2 text-fg font-semibold hover:border-caption hover:bg-panel-3 active:bg-panel active:translate-y-px',
+      'border border-border-field rounded-xl bg-panel-2 text-fg font-semibold hover:border-caption hover:bg-panel-3 active:bg-panel active:translate-y-px',
     ghost:
-      'border border-transparent rounded-[4px] bg-transparent text-accent font-semibold hover:bg-panel-2/60 hover:text-fg',
+      'border border-transparent rounded-xl bg-transparent text-accent font-semibold hover:bg-panel-2/60 hover:text-fg',
     danger:
-      'border border-danger rounded-[4px] bg-transparent text-danger font-semibold hover:bg-danger/10 hover:text-[#FF8A7A] active:bg-danger/20 active:translate-y-px',
+      'border border-danger rounded-full bg-transparent text-danger font-semibold hover:bg-danger/10 hover:text-[#FF8A7A] active:bg-danger/20 active:translate-y-px',
   };
   const sizes: Record<ButtonSize, string> = {
     default: variant === 'approve' ? 'h-11 pl-[18px] pr-5 text-sm' : 'h-11 px-4 text-sm',
-    sm: variant === 'approve' ? 'min-h-11 pl-4 pr-[18px] text-[13px]' : 'min-h-11 px-3.5 text-[13px]',
+    sm:
+      variant === 'approve' ? 'min-h-11 pl-4 pr-[18px] text-[13px]' : 'min-h-11 px-3.5 text-[13px]',
   };
 
   return clsx(
-    'inline-flex items-center justify-center gap-2 whitespace-nowrap transition cursor-pointer disabled:pointer-events-none disabled:border disabled:border-dashed disabled:border-ink-500 disabled:bg-transparent disabled:text-caption',
+    'ui-button inline-flex items-center justify-center gap-2 whitespace-nowrap transition cursor-pointer disabled:pointer-events-none disabled:border disabled:border-dashed disabled:border-ink-500 disabled:bg-transparent disabled:text-caption',
+    `ui-${variant}`,
     variants[variant],
     sizes[size],
     className,
@@ -47,12 +49,14 @@ export function PageHeader({
   eyebrow,
   eyebrowTone = 'blue',
   title,
+  lead,
   description,
   actions,
 }: {
   eyebrow?: string;
   eyebrowTone?: 'blue' | 'warn' | 'muted';
   title: string;
+  lead?: string;
   description?: string;
   actions?: ReactNode;
 }) {
@@ -63,31 +67,35 @@ export function PageHeader({
   }[eyebrowTone];
 
   return (
-    <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+    <div className="studio-heading">
       <div className="min-w-0">
         {eyebrow ? (
-          <div
-            className={clsx(
-              'mb-2 font-mono text-[11px] uppercase tracking-[0.08em]',
-              eyebrowColors,
-            )}
-          >
-            {eyebrow}
+          <div className={clsx('studio-label studio-eyebrow', eyebrowColors)}>
+            <StudioIcon name="spark" size={18} /> {eyebrow}
           </div>
         ) : null}
-        <h1 className="text-[clamp(28px,3vw,36px)] font-extrabold leading-[1.08] tracking-[-0.04em] text-fg">
-          {title}
+        <h1>
+          {lead ? (
+            <>
+              {lead} <em>{title}</em>
+            </>
+          ) : (
+            title
+          )}
         </h1>
         {description ? (
-          <p className="mt-2 max-w-3xl text-[15px] leading-[1.55] text-muted">{description}</p>
+          <p className="mt-3 max-w-2xl text-[15px] leading-[1.55] text-muted">{description}</p>
         ) : null}
       </div>
-      {actions ? <div className="flex shrink-0 flex-wrap items-center gap-2.5">{actions}</div> : null}
+      {actions ? (
+        <div className="flex max-w-full flex-wrap items-center gap-2.5">{actions}</div>
+      ) : null}
     </div>
   );
 }
 
 export function Card({
+  id,
   title,
   description,
   actions,
@@ -96,6 +104,7 @@ export function Card({
   className,
   children,
 }: {
+  id?: string;
   title?: string;
   description?: string;
   actions?: ReactNode;
@@ -106,14 +115,15 @@ export function Card({
 }) {
   return (
     <section
+      id={id}
       className={clsx(
-        'relative min-w-0 rounded-[4px] border border-border bg-panel',
+        'studio-card relative min-w-0 rounded-xl border border-border bg-panel',
         className,
       )}
     >
       {cropMarks ? <CropMarks /> : null}
       {title || description || actions ? (
-        <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-3">
+        <div className="studio-card-head flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3">
           <div className="min-w-0">
             {title ? (
               <h2 className="text-[17px] font-bold tracking-[-0.01em] text-fg">{title}</h2>
@@ -122,7 +132,7 @@ export function Card({
               <p className="mt-1 max-w-2xl text-[13px] leading-5 text-muted">{description}</p>
             ) : null}
           </div>
-          {actions ? <div className="shrink-0">{actions}</div> : null}
+          {actions ? <div className="max-w-full">{actions}</div> : null}
         </div>
       ) : null}
       <div className={clsx('min-w-0', padded ? 'p-5' : '')}>{children}</div>
@@ -154,7 +164,7 @@ export function Field({
   }[hintTone];
 
   return (
-    <label className={clsx('grid gap-1.5 text-sm', className)} htmlFor={name}>
+    <label className={clsx('grid min-w-0 gap-1.5 text-sm', className)} htmlFor={name}>
       <span className="flex items-center justify-between gap-2 text-[13px] font-semibold text-fg">
         <span>{label}</span>
         {meta ? <span className="font-mono text-[11px] font-normal">{meta}</span> : null}
@@ -177,7 +187,7 @@ export function Disclosure({
   children: ReactNode;
 }) {
   return (
-    <details open={defaultOpen} className="group rounded-[4px] border border-border bg-bg">
+    <details open={defaultOpen} className="group rounded-xl border border-border bg-bg">
       <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2.5 px-3.5 text-sm font-semibold text-fg [&::-webkit-details-marker]:hidden">
         <span>{summary}</span>
         <span className="flex items-center gap-2.5 font-mono text-[11px] font-normal text-muted">
@@ -221,20 +231,22 @@ export function Badge({
   className?: string;
 }) {
   const tones: Record<BadgeTone, string> = {
-    default: 'rounded-[3px] border border-accent bg-transparent px-2 py-1 text-accent',
-    ok: 'rounded-[3px] border border-accent bg-transparent px-2 py-1 text-accent',
-    warn: 'rounded-[3px] border border-warn bg-warn/12 px-2 py-1 text-warn',
-    signed: 'rounded-[3px] border border-transparent bg-lime px-[9px] py-[5px] text-ink-950 font-medium',
-    danger: 'rounded-[3px] border border-danger bg-transparent px-2 py-1 text-danger',
-    retired: 'rounded-[3px] border border-dashed border-ink-500 bg-transparent px-2 py-1 text-muted',
-    muted: 'rounded-[3px] border border-border bg-panel-2 px-2 py-1 text-muted',
+    default: 'rounded-md border border-accent bg-transparent px-2 py-1 text-accent',
+    ok: 'rounded-md border border-accent bg-transparent px-2 py-1 text-accent',
+    warn: 'rounded-md border border-warn-line bg-warn-soft px-2 py-1 text-warn',
+    signed:
+      'rounded-md border border-transparent bg-lime px-[9px] py-[5px] text-ink-950 font-medium',
+    danger: 'rounded-md border border-danger bg-transparent px-2 py-1 text-danger',
+    retired: 'rounded-md border border-dashed border-ink-500 bg-transparent px-2 py-1 text-muted',
+    muted: 'rounded-md border border-border bg-panel-2 px-2 py-1 text-muted',
     pill: 'rounded-full border-0 bg-panel-2 px-2.5 py-1 text-fg font-semibold',
   };
 
   return (
     <span
       className={clsx(
-        'inline-flex items-center gap-1.5 whitespace-nowrap font-mono text-[11px] leading-none',
+        'studio-badge inline-flex items-center gap-1.5 whitespace-nowrap font-mono text-[11px] leading-none',
+        `studio-badge-${tone}`,
         tones[tone],
         className,
       )}
@@ -286,6 +298,7 @@ export function StatusBadge({ status }: { status: string }) {
 }
 
 export function Stat({
+  icon,
   label,
   value,
   valueTone = 'default',
@@ -293,6 +306,7 @@ export function Stat({
   progress,
 }: {
   label: string;
+  icon: StudioIconName;
   value: ReactNode;
   valueTone?: 'default' | 'blue' | 'warn' | 'danger';
   description?: ReactNode;
@@ -306,16 +320,24 @@ export function Stat({
   }[valueTone];
 
   return (
-    <div className="rounded-[4px] border border-border bg-panel p-4">
-      <div className="text-xs text-muted">{label}</div>
-      <div className={clsx('mt-1 font-mono text-[28px] font-medium leading-tight', toneClass)}>
+    <div className="studio-stat">
+      <div className="flex items-center gap-2 text-[13px] font-medium text-muted">
+        <StudioIcon name={icon} size={16} />
+        {label}
+      </div>
+      <div
+        className={clsx(
+          'mt-3 text-[34px] font-semibold tracking-[-0.055em] leading-tight tabular-nums',
+          toneClass,
+        )}
+      >
         {value}
       </div>
       {progress ? (
         <div
           role="img"
           aria-label={progress.label}
-          className="mt-2 h-1 w-full bg-panel-2"
+          className="mt-2 h-1 w-full bg-panel-2 rounded-full overflow-hidden"
         >
           <div
             className="h-1 bg-accent"
@@ -323,7 +345,9 @@ export function Stat({
           />
         </div>
       ) : null}
-      {description ? <div className="mt-1.5 text-xs leading-5 text-muted">{description}</div> : null}
+      {description ? (
+        <div className="mt-1.5 text-xs leading-5 text-muted">{description}</div>
+      ) : null}
     </div>
   );
 }
@@ -338,8 +362,10 @@ export function EmptyState({
   action?: ReactNode;
 }) {
   return (
-    <div className="grid justify-items-center gap-2 rounded-[4px] border border-dashed border-border-field px-5 py-7 text-center">
-      <ScribeMark size={36} variant="muted" />
+    <div className="studio-empty grid justify-items-center gap-2 rounded-xl border border-dashed border-border-field px-5 py-7 text-center">
+      <span className="studio-empty-mark" aria-hidden="true">
+        <PlurafoldMark size={36} />
+      </span>
       <div className="text-[15px] font-bold text-fg">{title}</div>
       {description ? (
         <p className="max-w-xs text-[13px] leading-5 text-muted">{description}</p>
@@ -374,12 +400,12 @@ export function StepList({
             key={`${step.label}-${index}`}
             aria-current={isCurrent ? 'step' : undefined}
             className={clsx(
-              'flex flex-wrap items-center gap-3.5 rounded-[4px] px-4 py-3.5',
+              'flex flex-wrap items-center gap-3.5 rounded-xl px-4 py-3.5',
               isCurrent && 'bg-panel-2',
             )}
           >
             {step.done ? (
-              <span className="flex size-7 shrink-0 items-center justify-center rounded-[3px] bg-paper text-ink-950">
+              <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-fg text-bg">
                 <svg
                   width="13"
                   height="13"
@@ -395,10 +421,8 @@ export function StepList({
             ) : (
               <span
                 className={clsx(
-                  'flex size-7 shrink-0 items-center justify-center rounded-[3px] border font-mono text-xs',
-                  isCurrent
-                    ? 'border-accent text-accent'
-                    : 'border-border-field text-muted',
+                  'flex size-7 shrink-0 items-center justify-center rounded-full border font-mono text-xs',
+                  isCurrent ? 'border-accent text-accent' : 'border-border-field text-muted',
                 )}
               >
                 {num}

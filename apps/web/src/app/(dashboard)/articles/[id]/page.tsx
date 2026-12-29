@@ -204,12 +204,12 @@ export default async function ArticleDetailPage({
   return (
     <div className="mx-auto w-full max-w-[1400px]">
       {/* Sticky Review Header */}
-      <header className="sticky top-0 z-10 -mx-4 mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-border bg-panel px-4 py-2.5 sm:-mx-7 sm:px-7">
+      <header className="sticky top-0 z-10 mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-border bg-bg py-3">
         <div className="flex min-w-0 items-center gap-3.5">
           <Link
             href="/inbox"
             aria-label="Back to inbox"
-            className="flex size-11 shrink-0 items-center justify-center rounded-[4px] border border-border-field text-fg no-underline hover:bg-panel-2"
+            className="flex size-11 shrink-0 items-center justify-center rounded-full border border-border text-fg no-underline hover:bg-panel-2"
           >
             <svg
               width="16"
@@ -225,7 +225,12 @@ export default async function ArticleDetailPage({
           </Link>
           <div className="hidden min-w-0 sm:block">
             <div className="font-mono text-[11px] text-muted">{siteLabel} / inbox</div>
-            <div className="text-base font-bold text-fg">Review editor</div>
+            <div className="text-xl font-semibold tracking-tight text-fg">
+              Review{' '}
+              <em className="font-[family-name:var(--font-display)] text-2xl font-normal">
+                editor
+              </em>
+            </div>
           </div>
           <StatusBadge status={article.status} />
           {queueIndex >= 0 ? (
@@ -237,7 +242,7 @@ export default async function ArticleDetailPage({
                 <Link
                   href={`/articles/${prevId}`}
                   aria-label="Previous article"
-                  className="flex size-11 items-center justify-center rounded-[4px] text-fg no-underline hover:bg-panel-2"
+                  className="flex size-11 items-center justify-center rounded-xl text-fg no-underline hover:bg-panel-2"
                 >
                   ‹
                 </Link>
@@ -251,7 +256,7 @@ export default async function ArticleDetailPage({
                 <Link
                   href={`/articles/${nextId}`}
                   aria-label="Next article"
-                  className="flex size-11 items-center justify-center rounded-[4px] text-fg no-underline hover:bg-panel-2"
+                  className="flex size-11 items-center justify-center rounded-xl text-fg no-underline hover:bg-panel-2"
                 >
                   ›
                 </Link>
@@ -316,8 +321,8 @@ export default async function ArticleDetailPage({
       {regeneration.state === 'idle' ? null : (
         <p
           role="status"
-          className={`mb-6 rounded-[4px] border px-3 py-2 text-[13px] leading-5 ${
-            rewriting ? 'border-border-field text-fg' : 'border-warn bg-warn/12 text-warn'
+          className={`mb-6 rounded-xl border px-3 py-2 text-[13px] leading-5 ${
+            rewriting ? 'border-border-field text-fg' : 'border-warn-line bg-warn-soft text-warn'
           }`}
         >
           {regeneration.state === 'running'
@@ -329,7 +334,7 @@ export default async function ArticleDetailPage({
 
       {/* Above the text: below it, nobody would notice that sending failed. */}
       {showSendStatus || showPublishButton ? (
-        <section className="mb-6 grid gap-3 rounded-[4px] border border-border bg-panel p-[18px]">
+        <section className="mb-6 grid gap-3 studio-surface border border-border bg-panel p-[18px]">
           <h2 className="text-[15px] font-bold text-fg">Publishing</h2>
           {showSendStatus ? (
             <SendStatus
@@ -378,7 +383,7 @@ export default async function ArticleDetailPage({
           {openFlagsCount > 0 ? (
             <section
               id="flags"
-              className="grid gap-3 rounded-[4px] border border-border bg-panel p-[18px]"
+              className="grid gap-3 studio-surface border border-border bg-panel p-[18px]"
             >
               <h2 className="text-[15px] font-bold text-fg">
                 Before you sign{' '}
@@ -402,7 +407,7 @@ export default async function ArticleDetailPage({
 
           {/* Published record */}
           {latestPublishRecord?.status === 'success' ? (
-            <section className="grid gap-2.5 rounded-[4px] border border-border bg-panel p-[18px]">
+            <section className="grid gap-2.5 studio-surface border border-border bg-panel p-[18px]">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-[15px] font-bold text-fg">Published record</h2>
                 {latestApproval ? (
@@ -554,7 +559,7 @@ export default async function ArticleDetailPage({
 
           {/* Regenerate with AI. The notice at the top is out of sight from here. */}
           {rewriting ? (
-            <p className="rounded-[4px] border border-border-field px-3 py-2 text-[13px] leading-5 text-fg">
+            <p className="rounded-xl border border-border-field px-3 py-2 text-[13px] leading-5 text-fg">
               Rewriting now. The new text appears by itself in a few minutes.
             </p>
           ) : null}

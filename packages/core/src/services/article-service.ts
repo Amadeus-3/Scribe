@@ -424,7 +424,7 @@ const SentPostSchema = z.object({ title: z.string(), slug: z.string() });
 const WORDPRESS_POST_ID = { startsWith: 'https://' };
 
 /**
- * The site's existing published posts (both Scribe-published articles and synced
+ * The site's existing published posts (both Plurafold-published articles and synced
  * `SitePost` rows from Strapi/sitemap) that a draft may link to. Excludes the
  * article being edited/regenerated so it never links to itself.
  */

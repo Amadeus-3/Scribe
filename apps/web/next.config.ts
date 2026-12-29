@@ -57,8 +57,8 @@ const nextConfig: NextConfig = {
     // The sign-in check runs in middleware, which has its own, lower, limit.
     middlewareClientMaxBodySize: requestBodyLimit,
   },
-  // No page uses next/image, but its resizing service is public and decodes files
-  // on request. Several holes were found in it, so it stays off.
+  // The resizing service of next/image is public and decodes files on request.
+  // Several holes were found in it, so it stays off and pictures are served as is.
   images: { unoptimized: true },
   // @scribe/core and @scribe/templates are consumed as TypeScript source; Next must transpile them.
   transpilePackages: ['@scribe/core', '@scribe/templates'],

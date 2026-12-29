@@ -1,9 +1,15 @@
+import Image from 'next/image';
+import lake from '@/app/welcome/art/lake.webp';
+import summit from '@/app/welcome/art/summit.webp';
+import shoe from '@/app/welcome/art/shoe.webp';
+import { StudioIcon } from '@/components/studio-icons';
 import Link from 'next/link';
 import {
   articleWhere,
   can,
   getSettings,
   keywordWhere,
+  mediaAssetWhere,
   monthToDateSpendUsd,
   parseSeoReport,
   prisma,
@@ -11,7 +17,9 @@ import {
 } from '@scribe/core';
 import { requireActor } from '@/lib/session';
 import { getActiveBrandContext } from '@/lib/brand-context';
-import { Card, PageHeader, Stat, StatusBadge, StepList, buttonClass } from '@/components/ui';
+import { Card, Stat, StatusBadge, StepList, buttonClass } from '@/components/ui';
+import { dashboardHeadline } from '@/lib/dashboard-headline';
+import { STUDIO_ENABLED } from '@/lib/features';
 import { GateLine } from '@/components/brand';
 import { AutopilotPanel } from '@/components/autopilot-panel';
 
@@ -66,6 +74,7 @@ export default async function DashboardHome() {
     spendThisMonth,
     settings,
     openRouterRows,
+    pendingAssets,
   ] = await Promise.all([
     prisma.site.count({ where: sFilter }),
     prisma.site.count({ where: { ...sFilter, cmsCredentialsEnc: { not: null } } }),
@@ -105,12 +114,67 @@ export default async function DashboardHome() {
     prisma.providerCredential.count({
       where: { organizationId: actor.organizationId, provider: 'openrouter' },
     }),
+    prisma.mediaAsset.count({
+      where: { ...mediaAssetWhere(scope), status: { in: ['PENDING_REVIEW', 'CHANGES_REQUESTED'] } },
+    }),
   ]);
 
   const hasApiKeys = openRouterRows > 0 || Boolean(process.env.OPENROUTER_API_KEY?.trim());
   const canRunAutopilot = can(actor.role, 'article.create');
 
-  // First-run state: DashboardStart.dc.html
+  const headline = dashboardHeadline({
+    waiting: pendingReview + pendingAssets,
+    failed,
+    canCreate: canRunAutopilot,
+  });
+  const studioHeader = (
+    <section className="studio-hero">
+      <div className="min-w-0">
+        <div className="studio-label studio-eyebrow">
+          <StudioIcon name="spark" size={18} />
+          {activeBrand?.name ?? 'Overview'} · {formatDashboardDate(new Date())}
+        </div>
+        <h1>
+          {headline.lead}{' '}
+          <em>
+            {headline.emphasis}
+            <svg viewBox="0 0 300 26" aria-hidden="true" preserveAspectRatio="none">
+              <path
+                d="M4 20 Q105 -3 294 11"
+                pathLength="1"
+                stroke="currentColor"
+                strokeWidth="6"
+                strokeLinecap="round"
+                fill="none"
+              />
+            </svg>
+          </em>
+        </h1>
+        <div className="flex flex-wrap gap-2.5">
+          <Link href={headline.action.href} className={buttonClass()}>
+            {headline.action.label} <StudioIcon name="arrow" />
+          </Link>
+          {STUDIO_ENABLED && can(actor.role, 'campaign.create') && (
+            <Link href="/campaigns" className={buttonClass({ variant: 'secondary' })}>
+              New campaign
+            </Link>
+          )}
+          {canRunAutopilot && headline.action.href !== '/sites' && (
+            <Link href="/sites" className={buttonClass({ variant: 'secondary' })}>
+              Create article
+            </Link>
+          )}
+        </div>
+      </div>
+      <div className="studio-prints" aria-hidden="true">
+        {[lake, summit, shoe].map((photo) => (
+          <Image src={photo} key={photo.src} alt="" unoptimized />
+        ))}
+      </div>
+    </section>
+  );
+
+  // First-run state
   if (articles === 0) {
     const step1Done = configuredSites > 0;
     const step2Done = sitesWithStyleGuide > 0;
@@ -119,14 +183,11 @@ export default async function DashboardHome() {
 
     return (
       <div className="flex flex-col gap-6">
-        <PageHeader
-          eyebrow="Dashboard · Getting started"
-          title="Four steps to your first draft."
-          description="Once these are in place, Scribe writes on its own. It will still stop at your inbox and wait for a person to sign."
-        />
+        {studioHeader}
+        <h2 className="text-2xl font-semibold tracking-tight">Set up your first article</h2>
 
         <div className="flex flex-wrap items-start gap-5">
-          <section className="min-w-0 flex-[999_1_520px] rounded-[4px] border border-border bg-panel p-2">
+          <section className="min-w-0 flex-[999_1_520px] studio-surface border border-border bg-panel p-2">
             <h2 className="sr-only">Setup steps</h2>
             <StepList
               steps={[
@@ -165,13 +226,13 @@ export default async function DashboardHome() {
           </section>
 
           <div className="flex min-w-0 flex-[1_1_300px] flex-col gap-5">
-            <Card title="How the gate works">
+            <Card title="Before publication">
               <div className="grid gap-3">
                 <GateLine />
                 <p className="text-[13px] leading-[1.55] text-muted">
                   Autopilot briefs, drafts, and checks each article. Then it stops. Only an Admin or
-                  Editor can approve. Before you sign, Scribe tells you whether it goes live or is
-                  saved as a draft in your CMS.
+                  Editor can approve. Before you sign, Plurafold tells you whether it goes live or
+                  is saved as a draft in your CMS.
                 </p>
               </div>
             </Card>
@@ -182,7 +243,6 @@ export default async function DashboardHome() {
     );
   }
 
-  // Active dashboard: Dashboard.dc.html
   const budget = settings.monthly_budget_usd;
   const spendPct = budget > 0 ? Math.round((spendThisMonth / budget) * 100) : 0;
   const approxDays =
@@ -190,40 +250,19 @@ export default async function DashboardHome() {
       ? Math.max(1, Math.round((queuedKeywords / settings.autopilot_articles_per_week) * 7))
       : null;
 
-  const headline =
-    pendingReview === 1
-      ? '1 draft is waiting for your signature.'
-      : pendingReview > 1
-        ? `${pendingReview} drafts are waiting for your signature.`
-        : failed > 0
-          ? `${failed === 1 ? '1 article' : `${failed} articles`} could not be published.`
-          : 'Inbox zero. Every draft has a decision.';
-
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader
-        eyebrow={`Dashboard · ${formatDashboardDate(new Date())}${activeBrand ? ` · ${activeBrand.name}` : ''}`}
-        title={headline}
-        actions={
-          pendingReview > 0 ? (
-            <Link href="/inbox" className={buttonClass({ variant: 'primary' })}>
-              Open inbox
-            </Link>
-          ) : failed > 0 ? (
-            <Link href="/articles" className={buttonClass({ variant: 'primary' })}>
-              See articles
-            </Link>
-          ) : (
-            <Link href="/sites" className={buttonClass({ variant: 'primary' })}>
-              Create article
-            </Link>
-          )
-        }
-      />
+      {studioHeader}
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Stat label="Sites" value={sites} description={`${configuredSites} with CMS credentials`} />
+      <div className="studio-stats">
         <Stat
+          icon="sites"
+          label="Sites"
+          value={sites}
+          description={`${configuredSites} with CMS credentials`}
+        />
+        <Stat
+          icon="articles"
           label="Queued keywords"
           value={queuedKeywords}
           valueTone="blue"
@@ -234,6 +273,7 @@ export default async function DashboardHome() {
           }
         />
         <Stat
+          icon="published"
           label="Published / failed"
           value={
             <>
@@ -246,6 +286,7 @@ export default async function DashboardHome() {
           description="Sent to CMS · retryable"
         />
         <Stat
+          icon="budget"
           label="AI spend (month)"
           value={`$${spendThisMonth.toFixed(2)}`}
           progress={
@@ -257,38 +298,28 @@ export default async function DashboardHome() {
         />
       </div>
 
-      <Card title="Pipeline">
-        <div className="flex flex-wrap items-center gap-2.5 font-mono text-xs">
-          <span className="text-accent">queued {queuedKeywords}</span>
-          <span
-            aria-hidden="true"
-            className="min-w-6 flex-1 border-t border-dashed border-accent"
-          />
-          <span className="text-accent">drafting {draftingCount}</span>
-          <span
-            aria-hidden="true"
-            className="min-w-6 flex-1 border-t border-dashed border-accent"
-          />
-          <span className="text-accent">qa {qaCount}</span>
-          <span
-            aria-hidden="true"
-            className="min-w-6 flex-1 border-t border-dashed border-accent"
-          />
-          <Link
-            href="/inbox"
-            className="whitespace-nowrap rounded-[3px] border border-warn bg-warn/12 px-2 py-1 text-[11px] text-warn no-underline hover:bg-warn/20"
-          >
-            your review {pendingReview}
-          </Link>
-          <span aria-hidden="true" className="h-[22px] w-[2px] shrink-0 bg-lime" />
-          <span aria-hidden="true" className="min-w-6 flex-1 border-t border-lime" />
-          <Link
-            href="/articles"
-            className="whitespace-nowrap rounded-[3px] bg-lime px-[9px] py-[5px] text-[11px] font-medium text-ink-950 no-underline hover:bg-lime-hover"
-          >
-            published {published}
-          </Link>
-        </div>
+      <Card title="Article pipeline">
+        <ol className="studio-pipeline">
+          <li>
+            Queued <strong>{queuedKeywords}</strong>
+          </li>
+          <li>
+            Drafting <strong>{draftingCount}</strong>
+          </li>
+          <li>
+            QA <strong>{qaCount}</strong>
+          </li>
+          <li>
+            <Link href="/inbox">
+              Review <strong>{pendingReview}</strong>
+            </Link>
+          </li>
+          <li>
+            <Link href="/articles">
+              Published <strong>{published}</strong>
+            </Link>
+          </li>
+        </ol>
       </Card>
 
       <div className="flex flex-wrap items-start gap-5">

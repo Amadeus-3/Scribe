@@ -65,23 +65,23 @@ export function ActionForm({
           {state.error ? (
             <span
               role="alert"
-              className="inline-flex items-start gap-2 rounded-[4px] border border-danger bg-danger/8 px-3 py-2 text-[13px] leading-5 text-fg"
+              className="inline-flex items-start gap-2 rounded-xl border border-danger bg-danger/8 px-3 py-2 text-[13px] leading-5 text-fg"
             >
-              <CrossMark size={10} color="#FF6B57" className="mt-1.5" />
+              <CrossMark size={10} color="var(--color-danger)" className="mt-1.5" />
               <span>{state.error}</span>
             </span>
           ) : null}
           {state.ok && state.message ? (
             <span
               role="status"
-              className="inline-flex items-center gap-2 rounded-[4px] border border-border-field px-3 py-2 text-[13px] leading-5 text-fg"
+              className="inline-flex items-center gap-2 rounded-xl border border-border-field px-3 py-2 text-[13px] leading-5 text-fg"
             >
               <svg
                 width="14"
                 height="14"
                 viewBox="0 0 24 24"
                 fill="none"
-                stroke="#7CC8F0"
+                stroke="var(--color-ok)"
                 strokeWidth="3"
                 aria-hidden="true"
                 className="shrink-0"
@@ -94,7 +94,7 @@ export function ActionForm({
         </div>
       ) : null}
       {state.ok && state.detail ? (
-        <code className="mt-2.5 block select-all break-all rounded-[4px] border border-border bg-panel-2 px-3 py-2 font-mono text-xs text-fg">
+        <code className="mt-2.5 block select-all break-all rounded-xl border border-border bg-panel-2 px-3 py-2 font-mono text-xs text-fg">
           {state.detail}
         </code>
       ) : null}

@@ -22,7 +22,9 @@ export default async function BrandsPage() {
   return (
     <>
       <PageHeader
-        title="Brands"
+        eyebrow="Manage"
+        lead="Your"
+        title="brands"
         description="The brands you make content for, and the sites they publish to."
         actions={
           canCreate ? (
@@ -32,7 +34,7 @@ export default async function BrandsPage() {
           ) : undefined
         }
       />
-      <div className="grid gap-4 lg:grid-cols-[1fr_360px]">
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
         <Card title="Brands" description="Open a brand to change its settings or see its sites.">
           {brands.length === 0 ? (
             <EmptyState

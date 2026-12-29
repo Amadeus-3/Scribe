@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 #
-# Single multi-stage image for the Scribe monorepo. Both apps/web (next start)
+# Single multi-stage image for the Plurafold monorepo. Both apps/web (next start)
 # and apps/worker (tsx) run from the same `runtime` image; docker-compose picks
 # the command per service. Production-style: deps are installed fresh for Linux,
 # so host (macOS) binaries never leak in.

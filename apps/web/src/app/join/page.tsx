@@ -8,7 +8,7 @@ import { Field, inputClass } from '@/components/ui';
 import { joinAction } from '@/server/auth-actions';
 import { googleSignInEnabled } from '@/lib/google-sign-in';
 
-export const metadata = { title: 'Join Scribe' };
+export const metadata = { title: 'Join Plurafold' };
 export const dynamic = 'force-dynamic';
 
 export default async function JoinPage({

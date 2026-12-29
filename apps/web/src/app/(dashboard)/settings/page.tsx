@@ -48,11 +48,11 @@ export default async function SettingsPage({
     ? cwd
     : existsSync(resolve(cwd, '../../pnpm-workspace.yaml'))
       ? resolve(cwd, '../..')
-      : '/path/to/Scribe';
+      : '/path/to/Plurafold';
   const claudeDesktopSnippet = JSON.stringify(
     {
       mcpServers: {
-        scribe: {
+        plurafold: {
           command: 'pnpm',
           args: ['--silent', '--dir', repoDir, 'mcp:stdio'],
           env: {
@@ -91,13 +91,13 @@ export default async function SettingsPage({
   );
 
   const checkbox = (name: string, checked: boolean, label: string) => (
-    <label className="mt-1 flex min-h-11 cursor-pointer items-center gap-2.5 rounded-[4px] border border-border-field bg-bg px-3 py-2 text-sm">
+    <label className="mt-1 flex min-h-11 cursor-pointer items-center gap-2.5 rounded-xl border border-border-field bg-bg px-3 py-2 text-sm">
       <input
         type="checkbox"
         name={name}
         defaultChecked={checked}
         disabled={!canEdit}
-        className="size-4 accent-[#7CC8F0]"
+        className="size-4 accent-accent"
       />
       <span>{label}</span>
     </label>
@@ -112,8 +112,10 @@ export default async function SettingsPage({
   return (
     <>
       <PageHeader
-        title="Settings"
-        description="Budget, AI models, keys and email."
+        eyebrow="Manage"
+        lead="Studio"
+        title="settings"
+        description="Choose your models, manage spending and connect your services."
         actions={
           <>
             {can(actor.role, 'user.manage') ? (
@@ -130,7 +132,7 @@ export default async function SettingsPage({
       {justSetUp ? (
         <div
           role="status"
-          className="mb-6 rounded-[4px] border border-accent bg-accent/10 px-4 py-3 text-sm leading-6 text-fg"
+          className="mb-6 rounded-xl border border-ok bg-ok/8 px-4 py-3 text-sm leading-6 text-fg"
         >
           <span className="font-medium">Your administrator account is ready.</span> Two things make
           the rest work: email delivery below (so invitations and reset links can be emailed; until
@@ -143,10 +145,27 @@ export default async function SettingsPage({
           Only an Admin can change these. Your password and AI app connections are yours to change.
         </p>
       ) : null}
-      <div className="grid items-start gap-4 lg:grid-cols-[1fr_360px]">
+      <nav aria-label="Settings sections" className="studio-jump">
+        {Object.entries({
+          models: 'AI models',
+          budget: 'Budget',
+          autopilot: 'Autopilot',
+          'api-key': 'API key',
+          email: 'Email',
+          password: 'Password',
+          mcp: 'MCP',
+          'search-console': 'Search Console',
+          catalog: 'Catalog',
+        }).map(([id, label]) => (
+          <a key={id} href={'#' + id}>
+            {label}
+          </a>
+        ))}
+      </nav>
+      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
         <div className="grid gap-4">
           <ModelSettings settings={settings} canEdit={canEdit} />
-          <Card title="Budget & pipeline">
+          <Card id="budget" title="Budget & pipeline">
             <ActionForm
               action={updateSettingsAction}
               submitLabel="Save settings"
@@ -180,7 +199,9 @@ export default async function SettingsPage({
               </label>
 
               <div className="mt-4 border-t border-border pt-3">
-                <h3 className="text-sm font-medium">Autopilot</h3>
+                <h3 id="autopilot" className="scroll-mt-6 text-lg font-semibold">
+                  Autopilot
+                </h3>
                 <p className="mt-1 text-xs text-muted">
                   Discovers topics and produces complete drafts on its own. Articles always stop at
                   review — nothing publishes until you approve it.
@@ -307,6 +328,7 @@ export default async function SettingsPage({
 
         <div className="grid content-start gap-4">
           <Card
+            id="password"
             title="Your password"
             description="Changing it signs out your other devices, disconnects every AI app below, and cancels any reset link issued for you."
           >
@@ -346,6 +368,7 @@ export default async function SettingsPage({
           </Card>
 
           <Card
+            id="mcp"
             title="MCP connections (Claude & ChatGPT)"
             description="Draft and revise articles using your Claude or ChatGPT subscription instead of OpenRouter. Drafts always wait for a person's review: a connected app can never approve or publish."
           >
@@ -417,7 +440,7 @@ export default async function SettingsPage({
                   <div>
                     <div className="font-medium text-fg">1. Claude.ai / ChatGPT (HTTPS OAuth)</div>
                     <p>
-                      Expose Scribe over HTTPS (e.g. Cloudflare Tunnel or your domain) and add{' '}
+                      Expose Plurafold over HTTPS (e.g. Cloudflare Tunnel or your domain) and add{' '}
                       <code>{mcpEndpointUrl}</code> as a custom MCP connector — OAuth 2.1 signs you
                       in automatically.
                     </p>
@@ -425,7 +448,7 @@ export default async function SettingsPage({
                   <div>
                     <div className="font-medium text-fg">2. Claude Code (HTTP + Bearer token)</div>
                     <code className="mt-1 block select-all break-all rounded-md border border-border bg-panel-2 px-2 py-1.5 text-[11px] text-fg">
-                      {`claude mcp add --transport http scribe ${mcpEndpointUrl} --header "Authorization: Bearer scr_..."`}
+                      {`claude mcp add --transport http plurafold ${mcpEndpointUrl} --header "Authorization: Bearer scr_..."`}
                     </code>
                   </div>
                   <div>
@@ -442,6 +465,7 @@ export default async function SettingsPage({
           </Card>
 
           <Card
+            id="email"
             title="Email delivery"
             description="SMTP used to email invitations, password reset links and the review digest. Optional: invite and reset links can always be copied from the Team page. The URL is stored encrypted; the environment EMAIL_SERVER/EMAIL_FROM remain a fallback."
           >
@@ -488,7 +512,7 @@ export default async function SettingsPage({
                       name="from"
                       type="text"
                       defaultValue={emailConfig.from ?? ''}
-                      placeholder="Scribe <no-reply@example.com>"
+                      placeholder="Plurafold <no-reply@example.com>"
                       className={inputClass}
                     />
                   </Field>
@@ -516,8 +540,9 @@ export default async function SettingsPage({
           </Card>
 
           <Card
+            id="api-key"
             title="OpenRouter API key"
-            description="Stored encrypted. The only AI key Scribe needs: text, pictures, voice, music and video."
+            description="Stored encrypted. The only AI key Plurafold needs: text, pictures, voice, music and video."
           >
             <div className="grid gap-2 text-sm">
               <div className="flex items-center justify-between gap-2">
@@ -556,6 +581,7 @@ export default async function SettingsPage({
           </Card>
 
           <Card
+            id="search-console"
             title="Google Search Console"
             description="Service-account JSON (read-only) for trending-topic discovery. Add the service account's email as a user on each GSC property."
           >
@@ -601,6 +627,7 @@ export default async function SettingsPage({
           </Card>
 
           <Card
+            id="catalog"
             title="OpenRouter catalog"
             description="Which models can be picked, and what they cost. Sync now and then to see new ones."
           >

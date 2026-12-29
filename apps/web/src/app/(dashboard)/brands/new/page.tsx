@@ -12,7 +12,9 @@ export default async function OnboardBrandPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Add a brand"
+        eyebrow="Brands"
+        lead="Add a"
+        title="brand"
         description="Tell us the name, the website and the colors. You will see right away how the brand looks on content."
         actions={
           <Link href="/brands" className={buttonClass({ variant: 'secondary', size: 'sm' })}>

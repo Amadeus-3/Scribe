@@ -45,6 +45,7 @@ export default async function CampaignDetailPage({ params }: { params: Promise<{
     <div className="space-y-6">
       {unfinished || writingBrief ? <AutoRefresh /> : null}
       <PageHeader
+        eyebrow="Campaign"
         title={campaign.title}
         description={`Made from: ${CAMPAIGN_SOURCE_LABELS[campaign.source]} · ${approvedCount}/${campaign.assets.length} approved · Cost $${campaign.costUsd.toFixed(4)}`}
         actions={
@@ -68,19 +69,19 @@ export default async function CampaignDetailPage({ params }: { params: Promise<{
       {campaign.lastError ? (
         <p
           role="alert"
-          className="rounded-[4px] border border-danger bg-danger/8 px-3 py-2 text-[13px] text-fg"
+          className="rounded-xl border border-danger bg-danger/8 px-3 py-2 text-[13px] text-fg"
         >
           {campaign.lastError}
         </p>
       ) : null}
 
-      <div className="grid gap-4 lg:grid-cols-[380px_1fr]">
+      <div className="grid gap-4 xl:grid-cols-[380px_minmax(0,1fr)]">
         <Card title="Campaign brief" description="Every piece is written from this brief.">
           {canEdit ? (
             <div className="space-y-4" key={campaign.brief ? 'written' : 'empty'}>
               {writingBrief ? (
                 <p role="status" className="text-xs text-muted">
-                  Scribe is writing this brief. You can also write it yourself.
+                  Plurafold is writing this brief. You can also write it yourself.
                 </p>
               ) : null}
               <ActionForm
@@ -168,15 +169,12 @@ export default async function CampaignDetailPage({ params }: { params: Promise<{
             {campaign.assets.length === 0 ? (
               <EmptyState
                 title="No pieces yet"
-                description="They appear here as Scribe writes them."
+                description="They appear here as Plurafold writes them."
               />
             ) : (
               <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
                 {[...byKind.entries()].map(([kind, items]) => (
-                  <div
-                    key={kind}
-                    className="space-y-2 rounded-[4px] border border-border bg-bg p-3"
-                  >
+                  <div key={kind} className="space-y-2 rounded-xl border border-border bg-bg p-3">
                     <div className="flex flex-wrap items-center justify-between gap-1">
                       <Badge tone="default">{FORMAT_LABELS[kind]}</Badge>
                       <span className="font-mono text-[11px] text-muted">
@@ -187,7 +185,7 @@ export default async function CampaignDetailPage({ params }: { params: Promise<{
                       {items.map((item) => (
                         <li
                           key={item.id}
-                          className="rounded-[4px] border border-border bg-panel p-2.5 text-xs"
+                          className="studio-surface border border-border bg-panel p-2.5 text-xs"
                         >
                           <div className="font-medium text-fg">{item.title}</div>
                           <div className="mt-1 flex flex-wrap items-center justify-between gap-2">

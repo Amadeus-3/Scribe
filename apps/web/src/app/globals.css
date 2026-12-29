@@ -1,43 +1,45 @@
 @import 'tailwindcss';
 
-/* Scribe Ink & Paper design tokens (Brand Boards 01–05). */
+/* Plurafold studio palette. */
 @theme {
-  --color-ink-950: #0d0f14;
-  --color-ink-900: #151821;
-  --color-ink-800: #1e2230;
-  --color-ink-700: #2a2f40;
-  --color-ink-600: #646c82;
-  --color-ink-500: #5b6278;
-  --color-fog-500: #7d859b;
-  --color-fog-300: #a9b0c2;
-  --color-fog-200: #c9ceda;
-  --color-paper: #f2f3ef;
+  --color-ink-950: #141412;
+  --color-ink-900: #1d1d1b;
+  --color-ink-800: #282825;
+  --color-ink-700: #363632;
+  --color-ink-600: #777771;
+  --color-ink-500: #686862;
+  --color-fog-500: #a09f98;
+  --color-fog-300: #bab9b1;
+  --color-fog-200: #d8d7d1;
+  --color-paper: #faf9f5;
 
-  --color-bg: #0d0f14;
-  --color-panel: #151821;
-  --color-panel-2: #1e2230;
-  --color-panel-3: #2a2f40;
-  --color-border: #2a2f40;
-  --color-border-field: #646c82;
+  --color-bg: #141412;
+  --color-panel: #1d1d1b;
+  --color-panel-2: #282825;
+  --color-panel-3: #363632;
+  --color-border: #363632;
+  --color-border-field: #777771;
 
-  --color-fg: #f2f3ef;
-  --color-fg-soft: #c9ceda;
-  --color-muted: #a9b0c2;
-  --color-caption: #7d859b;
+  --color-fg: #faf9f5;
+  --color-fg-soft: #d8d7d1;
+  --color-muted: #bab9b1;
+  --color-caption: #a09f98;
 
-  /* Machine accent & focus ring: Proof Blue */
-  --color-accent: #7cc8f0;
-  --color-accent-fg: #0d0f14;
+  /* Machine accent & focus ring: Apricot */
+  --color-accent: #ff9c74;
+  --color-accent-fg: #141412;
   --color-blue-deep: #0f5e9c;
-  --color-ok: #7cc8f0;
+  --color-ok: #ff9c74;
 
-  /* Human-act accent: Signal Lime (reserved for Approve, signature, human gate) */
-  --color-lime: #c8f03c;
-  --color-lime-hover: #d8fa62;
-  --color-lime-active: #aed624;
+  /* Human-act accent: Pistachio (reserved for Approve, signature, human gate) */
+  --color-lime: #d5eb96;
+  --color-lime-hover: #e6f9ac;
+  --color-lime-active: #bed879;
 
   /* Semantic state accents */
   --color-warn: #f5b53d;
+  --color-warn-soft: #fff5e1;
+  --color-warn-line: #edd5a6;
   --color-danger: #ff6b57;
 }
 
@@ -94,7 +96,7 @@ p {
 }
 
 ::selection {
-  background: rgb(124 200 240 / 0.28);
+  background: rgb(255 104 51 / 0.28);
 }
 
 table {
@@ -103,29 +105,6 @@ table {
 
 summary::-webkit-details-marker {
   display: none;
-}
-
-/* Signature tab & Approve cut-corner (background, never clip-path, so focus-visible stays whole). */
-.btn-approve {
-  background-color: transparent;
-  background-image: linear-gradient(225deg, transparent 9px, #c8f03c 9px);
-}
-
-.btn-approve:hover:not(:disabled) {
-  background-image: linear-gradient(225deg, transparent 9px, #d8fa62 9px);
-}
-
-.btn-approve:active:not(:disabled) {
-  background-image: linear-gradient(225deg, transparent 9px, #aed624 9px);
-}
-
-.btn-approve:disabled {
-  background-image: none;
-}
-
-.signature-tab {
-  background-color: transparent;
-  background-image: linear-gradient(225deg, transparent 7px, #c8f03c 7px);
 }
 
 /* Stretched row link (Inbox & tables). */
@@ -146,4 +125,39 @@ summary::-webkit-details-marker {
 
 .row-link:focus-visible {
   outline: none;
+}
+
+.brand-prints {
+  display: flex;
+  justify-content: center;
+  margin: 5vh 0;
+}
+.brand-prints img {
+  width: min(34%, 24vh);
+  aspect-ratio: 0.78;
+  height: auto;
+  object-fit: cover;
+  border-radius: 8%;
+  box-shadow: 0 18px 30px #271e1320;
+}
+.brand-prints img:first-child {
+  transform: translate(10%, 12%) rotate(-12deg);
+}
+.brand-prints img:nth-child(2) {
+  z-index: 1;
+}
+.brand-prints img:last-child {
+  transform: translate(-10%, 12%) rotate(12deg);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .brand-prints img {
+    animation: unfold-prints 0.9s cubic-bezier(0.2, 0.85, 0.2, 1);
+  }
+  @keyframes unfold-prints {
+    from {
+      opacity: 0;
+      translate: 0 25%;
+      rotate: 6deg;
+    }
+  }
 }

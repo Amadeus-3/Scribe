@@ -33,7 +33,7 @@ export const GOOGLE_REFUSAL_CODE: Record<GoogleSignInFailure, string> = {
 export function signInErrorMessage(code: string): string {
   switch (code) {
     case 'google_not_invited':
-      return 'No Scribe account uses that Google email. Ask an admin to invite it, then try again.';
+      return 'No Plurafold account uses that Google email. Ask an admin to invite it, then try again.';
     case 'google_unverified':
       return 'Google has not verified that email address, so it cannot be used to sign in.';
     case 'google_disabled':

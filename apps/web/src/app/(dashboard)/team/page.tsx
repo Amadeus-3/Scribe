@@ -13,7 +13,7 @@ import {
   updateUserRoleAction,
 } from '@/server/actions';
 
-export const metadata = { title: 'Team — Scribe' };
+export const metadata = { title: 'Team — Plurafold' };
 
 const ROLES = ['ADMIN', 'EDITOR', 'VIEWER'] as const;
 
@@ -33,7 +33,7 @@ export default async function TeamPage() {
   if (!can(actor.role, 'user.manage')) {
     return (
       <>
-        <PageHeader title="Team" />
+        <PageHeader eyebrow="Settings" lead="Your" title="team" />
         <EmptyState
           title="Admins only"
           description="Only an ADMIN can view accounts, invite people or change roles."
@@ -46,9 +46,10 @@ export default async function TeamPage() {
   return (
     <>
       <PageHeader
-        eyebrow="Settings · Team"
-        title="Team"
-        description="Who can sign in and what they may do. Access is by invitation: nobody can sign up on their own. ADMIN manages everything, EDITOR reviews and approves articles, VIEWER reads."
+        eyebrow="Settings"
+        lead="Your"
+        title="team"
+        description="Access is by invitation: nobody can sign up on their own. Admins manage the studio, editors review and approve work, and viewers can read it."
       />
       <div className="grid gap-6">
         <Card

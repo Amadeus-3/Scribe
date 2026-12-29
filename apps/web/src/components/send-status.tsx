@@ -101,13 +101,15 @@ export function SendStatus({
     <div
       role={problem ? 'alert' : 'status'}
       className={clsx(
-        'flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-[4px] border px-3.5 py-2.5 text-[13px] leading-5 text-fg',
+        'flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border px-3.5 py-2.5 text-[13px] leading-5 text-fg',
         problem ? 'border-danger bg-danger/8' : 'border-border-field bg-panel',
       )}
     >
       <span className="flex min-w-0 items-start gap-2.5">
         {sending ? <Spinner size={14} className="mt-[3px]" /> : null}
-        {problem ? <CrossMark size={10} color="#FF6B57" className="mt-[5px] shrink-0" /> : null}
+        {problem ? (
+          <CrossMark size={10} color="var(--color-danger)" className="mt-[5px] shrink-0" />
+        ) : null}
         <span className="min-w-0 break-words">{text}</span>
       </span>
       {status.phase === 'sent' && live && status.url ? (

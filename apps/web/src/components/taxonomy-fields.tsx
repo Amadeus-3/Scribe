@@ -67,7 +67,7 @@ function TaxonomyFields({
       .map((slug) => ({ slug, name: `${slug} (not in CMS)` })),
   ];
   return (
-    <div className="grid gap-3.5 rounded-[4px] border border-border bg-bg p-3.5">
+    <div className="grid gap-3.5 rounded-xl border border-border bg-bg p-3.5">
       <input type="hidden" name="taxonomyPicker" value="1" />
       <Field label="Category" name="categorySlug" hint="Connected to the CMS category on publish.">
         <select

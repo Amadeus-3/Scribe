@@ -27,7 +27,7 @@ describe('normalizeVideoModel', () => {
     });
   });
 
-  it('drops models a reel cannot use or Scribe cannot price', () => {
+  it('drops models a reel cannot use or Plurafold cannot price', () => {
     for (const unusable of [
       { supported_tasks: ['edit'] },
       { supported_aspect_ratios: ['16:9'] },

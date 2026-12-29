@@ -141,7 +141,6 @@ export default async function UnifiedInboxPage({
           <SendStatus key={signedSendStatus.articleId} initial={signedSendStatus} />
         </div>
       ) : null}
-      <ClientRequests requests={clientRequests} />
       <InboxView
         // Another brand has other work: choose the tab again.
         key={activeBrand?.id ?? 'all'}
@@ -151,7 +150,9 @@ export default async function UnifiedInboxPage({
         initialTab={initialTab}
         initialAssetKind={initialTab === 'media' && kind ? kind : 'all'}
         brandName={activeBrand?.name}
-      />
+      >
+        <ClientRequests requests={clientRequests} />
+      </InboxView>
     </>
   );
 }

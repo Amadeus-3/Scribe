@@ -1,7 +1,14 @@
 import type { ReactNode } from 'react';
 import type { Metadata } from 'next';
-import { Martian_Mono, Schibsted_Grotesk } from 'next/font/google';
+import { Instrument_Serif, Martian_Mono, Schibsted_Grotesk } from 'next/font/google';
 import './globals.css';
+
+const display = Instrument_Serif({
+  subsets: ['latin'],
+  weight: '400',
+  style: 'italic',
+  variable: '--font-display',
+});
 
 const schibsted = Schibsted_Grotesk({
   subsets: ['latin'],
@@ -18,13 +25,14 @@ const martianMono = Martian_Mono({
 });
 
 export const metadata: Metadata = {
-  title: 'Scribe — Machines draft. Humans publish.',
-  description: 'Self-hosted SEO article engine with one mandatory human approval gate.',
+  title: 'Plurafold — AI content studio',
+  description:
+    'Turn a brief into articles, carousels, stories and reels in your brand’s voice. Your team reviews every piece before it goes out.',
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" className={`${schibsted.variable} ${martianMono.variable}`}>
+    <html lang="en" className={`${schibsted.variable} ${martianMono.variable} ${display.variable}`}>
       <body>{children}</body>
     </html>
   );

@@ -1,6 +1,6 @@
 # Image Generation Guide
 
-Scribe now uses manual image generation. The LLM should create detailed image
+Plurafold now uses manual image generation. The LLM should create detailed image
 prompts, then a human generates the image externally and uploads the result into
 the article.
 
@@ -36,7 +36,7 @@ Avoid:
 [logos, text in image, fake UI, distorted hands, misleading money claims, clutter, copyrighted characters]
 ```
 
-## Scribe Image Prompt Output
+## Plurafold Image Prompt Output
 
 When returning `imagePrompt`, use:
 
@@ -79,29 +79,35 @@ luxury flexing, crypto charts, distorted hands, fake app interfaces.
 ## Image Types By Article Formula
 
 How-to:
+
 - Process scene.
 - Tools laid out clearly.
 - Before/after concept.
 
 Comparison:
+
 - Two-option visual balance.
 - Split workspace.
 - Neutral decision-making scene.
 
 Best/listicle:
+
 - Curated set of objects.
 - Clean product/tool arrangement.
 - Abstract ranking concept without numbers in image.
 
 Mistakes:
+
 - Subtle problem scene.
 - Avoid panic or shame.
 - Use repair, correction, checklist, or warning symbol carefully.
 
 Checklist:
+
 - Organized checklist, notebook, dashboard, planning surface.
 
 Finance:
+
 - Use calm planning visuals.
 - Avoid unrealistic wealth imagery, luxury cars, cash stacks, fake guarantees,
   and anything that implies guaranteed returns.
@@ -135,4 +141,3 @@ Before using an image prompt, check:
 - Does it avoid misleading claims?
 - Is the aspect ratio clear?
 - Would it still make sense if the article title changes slightly?
-

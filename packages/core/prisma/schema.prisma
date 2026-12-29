@@ -1,4 +1,4 @@
-// Scribe / Article Engine — canonical data model (Spec §5).
+// Plurafold / Article Engine — canonical data model (Spec §5).
 // All Json columns MUST be validated by a Zod schema before write (Spec §5.1).
 // All article state transitions MUST go through transitionArticle() (Spec §5.1).
 
@@ -672,7 +672,7 @@ model OAuthAuthCode {
 }
 
 /// Existing live posts synced from the site's CMS (Strapi) or public sitemap.
-/// Merged with Scribe's own PUBLISHED articles for internal-link allowlists
+/// Merged with Plurafold's own PUBLISHED articles for internal-link allowlists
 /// and topic cannibalization checks.
 model SitePost {
   id         String   @id @default(cuid())

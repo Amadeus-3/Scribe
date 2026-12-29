@@ -94,7 +94,7 @@ export function buildStandaloneHtmlDocument(options: {
   fontFaceCss?: string;
   title?: string;
 }): string {
-  const safeTitle = escapeHtmlText(options.title ?? 'Scribe Render');
+  const safeTitle = escapeHtmlText(options.title ?? 'Plurafold Render');
   const fontCss = options.fontFaceCss ?? '';
   return `<!DOCTYPE html>
 <html>
@@ -135,7 +135,7 @@ function pdfEscapeText(text: string): string {
  */
 export async function buildPdfFromImages(
   frames: ReadonlyArray<{ imageBytes: Buffer; width: number; height: number }>,
-  title = 'Scribe Export',
+  title = 'Plurafold Export',
 ): Promise<Buffer> {
   if (frames.length === 0) {
     throw new Error('Cannot build PDF from zero frames');
@@ -211,7 +211,7 @@ export async function buildPdfFromImages(
   objects.push({
     id: infoId,
     body: Buffer.from(
-      `<< /Title (${pdfEscapeText(title)}) /Producer (Scribe Renderer) >>`,
+      `<< /Title (${pdfEscapeText(title)}) /Producer (Plurafold Renderer) >>`,
       'ascii',
     ),
   });

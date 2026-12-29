@@ -1,5 +1,5 @@
 name: Bug report
-description: Something in Scribe does not work as documented
+description: Something in Plurafold does not work as documented
 labels: [bug]
 body:
   - type: markdown

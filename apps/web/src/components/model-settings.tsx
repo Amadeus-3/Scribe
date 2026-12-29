@@ -82,20 +82,20 @@ function Toggle({
   disabled: boolean;
 }) {
   return (
-    <label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-[4px] border border-border-field bg-bg px-3 py-2 text-sm">
+    <label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-xl border border-border-field bg-bg px-3 py-2 text-sm">
       <input
         type="checkbox"
         name={name}
         defaultChecked={checked}
         disabled={disabled}
-        className="size-4 accent-[#7CC8F0]"
+        className="size-4 accent-accent"
       />
       <span>{label}</span>
     </label>
   );
 }
 
-/** Every model Scribe uses, in one form. All of them run through OpenRouter. */
+/** Every model Plurafold uses, in one form. All of them run through OpenRouter. */
 export function ModelSettings({ settings, canEdit }: { settings: Settings; canEdit: boolean }) {
   const { models, media_models: media, media_catalog: catalog } = settings;
   const text = settings.openrouter.modelCatalog.map((model) => ({
@@ -114,6 +114,7 @@ export function ModelSettings({ settings, canEdit }: { settings: Settings; canEd
 
   return (
     <Card
+      id="models"
       title="AI models"
       description="Text, pictures, voice, music and video all run on your OpenRouter key."
     >

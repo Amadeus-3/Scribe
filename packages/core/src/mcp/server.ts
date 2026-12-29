@@ -162,7 +162,7 @@ function formatSafeToolError(err: unknown): string {
     },
     'MCP tool failed',
   );
-  return 'Something went wrong in Scribe. Please try again.';
+  return 'Something went wrong in Plurafold. Please try again.';
 }
 
 function safeToolHandler<TArgs>(
@@ -219,7 +219,7 @@ function safeToolHandler<TArgs>(
 }
 
 /**
- * Construct a per-request Scribe MCP server bound to a narrowed `McpActor`.
+ * Construct a per-request Plurafold MCP server bound to a narrowed `McpActor`.
  *
  * Security invariant (Spec §10.1.1): This server exposes ONLY reading, live-post
  * syncing, keyword queuing and editing, SEO scoring, typo/format linting,
@@ -255,9 +255,9 @@ export function createScribeMcpServer(
   server.registerTool(
     'list_sites',
     {
-      title: 'List Scribe sites',
+      title: 'List Plurafold sites',
       description:
-        'List configured Scribe blogs/sites, whether each has a style guide, and counts of queued keywords, synced live posts, and articles awaiting review.',
+        'List configured Plurafold blogs/sites, whether each has a style guide, and counts of queued keywords, synced live posts, and articles awaiting review.',
       annotations: { readOnlyHint: true },
     },
     safeToolHandler(async () => {
@@ -306,7 +306,7 @@ export function createScribeMcpServer(
     {
       title: 'Get article writing brief',
       description:
-        'Fetch the site style guide, SEO rules, target keyword (explicit, by id, or next queued — optionally claiming it IN_PROGRESS), valid internal-link URLs (Scribe published + synced live posts), CMS taxonomy slugs, recent/live articles to avoid cannibalization, and (when articleId is passed) existing draft + SEO issues + review comments.',
+        'Fetch the site style guide, SEO rules, target keyword (explicit, by id, or next queued — optionally claiming it IN_PROGRESS), valid internal-link URLs (Plurafold published + synced live posts), CMS taxonomy slugs, recent/live articles to avoid cannibalization, and (when articleId is passed) existing draft + SEO issues + review comments.',
       inputSchema: {
         siteId: z
           .string()
@@ -353,7 +353,7 @@ export function createScribeMcpServer(
     'list_keywords',
     {
       title: 'List site keywords',
-      description: 'List keywords for a Scribe site, optionally filtered by status.',
+      description: 'List keywords for a Plurafold site, optionally filtered by status.',
       inputSchema: {
         siteId: z.string().min(1).describe('Site ID.'),
         status: z.enum(KEYWORD_STATUSES).optional().describe('Optional keyword status filter.'),
@@ -504,7 +504,7 @@ export function createScribeMcpServer(
     {
       title: 'Score article SEO (dry run)',
       description:
-        'Run Scribe’s deterministic on-page SEO scorer against a site’s style guide and internal-link allowlist without saving anything. Pass articleId to score an existing saved draft (with optional field overrides), or pass siteId + keyword + draft fields.',
+        'Run Plurafold’s deterministic on-page SEO scorer against a site’s style guide and internal-link allowlist without saving anything. Pass articleId to score an existing saved draft (with optional field overrides), or pass siteId + keyword + draft fields.',
       inputSchema: {
         articleId: z
           .string()
@@ -552,7 +552,7 @@ export function createScribeMcpServer(
     {
       title: 'Sync existing live site posts',
       description:
-        'Sync published posts from the site’s Strapi CMS or public sitemap.xml into Scribe so get_writing_brief and score_article_seo know real internal-link targets and live topics.',
+        'Sync published posts from the site’s Strapi CMS or public sitemap.xml into Plurafold so get_writing_brief and score_article_seo know real internal-link targets and live topics.',
       inputSchema: {
         siteId: z.string().min(1).describe('Site ID.'),
         source: z
@@ -648,7 +648,7 @@ export function createScribeMcpServer(
     {
       title: 'Submit new article draft',
       description:
-        'Save a complete SEO article draft to Scribe in PENDING_REVIEW status ($0 OpenRouter cost). Refuses drafts with failing critical SEO checks or typo/format errors (run lint_article first) unless overrideReason is provided. Never auto-publishes.',
+        'Save a complete SEO article draft to Plurafold in PENDING_REVIEW status ($0 OpenRouter cost). Refuses drafts with failing critical SEO checks or typo/format errors (run lint_article first) unless overrideReason is provided. Never auto-publishes.',
       inputSchema: {
         siteId: z.string().min(1).describe('Target site ID.'),
         keywordId: z
@@ -708,7 +708,7 @@ export function createScribeMcpServer(
         linksStripped: result.linksStripped,
         seoReport: result.seoReport,
         lint: lintSummary(result.lintReport),
-        note: `Saved in PENDING_REVIEW. Open ${reviewUrl} in Scribe to resolve any [VERIFY] markers, generate images, approve, and publish.`,
+        note: `Saved in PENDING_REVIEW. Open ${reviewUrl} in Plurafold to resolve any [VERIFY] markers, generate images, approve, and publish.`,
       });
     }),
   );
@@ -718,7 +718,7 @@ export function createScribeMcpServer(
     {
       title: 'Update existing article draft',
       description:
-        'Save a revised draft for an existing Scribe article, recording an AI revision and recalculating SEO QA. Refuses typo/format errors unless overrideReason is provided. For small fixes prefer edit_article_draft. Returns the article to PENDING_REVIEW for human approval. Cannot revive REJECTED articles; requires allowReopenPublished=true to reopen APPROVED/PUBLISHED articles.',
+        'Save a revised draft for an existing Plurafold article, recording an AI revision and recalculating SEO QA. Refuses typo/format errors unless overrideReason is provided. For small fixes prefer edit_article_draft. Returns the article to PENDING_REVIEW for human approval. Cannot revive REJECTED articles; requires allowReopenPublished=true to reopen APPROVED/PUBLISHED articles.',
       inputSchema: {
         articleId: z.string().min(1).describe('Existing article ID.'),
         title: z.string().min(1).describe('Updated article title.'),
@@ -765,7 +765,7 @@ export function createScribeMcpServer(
         linksStripped: result.linksStripped,
         seoReport: result.seoReport,
         lint: lintSummary(result.lintReport),
-        note: `Updated and placed in PENDING_REVIEW. Open ${reviewUrl} in Scribe to review and approve.`,
+        note: `Updated and placed in PENDING_REVIEW. Open ${reviewUrl} in Plurafold to review and approve.`,
       });
     }),
   );
@@ -1017,7 +1017,7 @@ export function createScribeMcpServer(
   server.registerPrompt(
     'write_seo_article',
     {
-      title: 'Write SEO article for Scribe',
+      title: 'Write SEO article for Plurafold',
       description:
         'Guide Claude/ChatGPT to fetch the brief, research dated primary sources, draft with real internal links, loop SEO QA until green, and submit for human review.',
       argsSchema: {
@@ -1039,10 +1039,10 @@ export function createScribeMcpServer(
           content: {
             type: 'text',
             text: [
-              `Write a complete, people-first SEO article for Scribe site "${siteId}"${keyword ? ` targeting the keyword "${keyword}"` : ' using the next queued keyword'}.`,
+              `Write a complete, people-first SEO article for Plurafold site "${siteId}"${keyword ? ` targeting the keyword "${keyword}"` : ' using the next queued keyword'}.`,
               instructions ? `Extra instructions: ${instructions}` : null,
               '',
-              'Follow this workflow using the Scribe MCP tools and resources:',
+              'Follow this workflow using the Plurafold MCP tools and resources:',
               keyword
                 ? `1. Call get_writing_brief with { siteId: "${siteId}", keyword: ${JSON.stringify(keyword)} }.`
                 : `1. Call get_writing_brief with { siteId: "${siteId}", pickNextQueued: true, claim: true }.`,
@@ -1064,7 +1064,7 @@ export function createScribeMcpServer(
   server.registerPrompt(
     'revise_seo_article',
     {
-      title: 'Revise existing Scribe article',
+      title: 'Revise existing Plurafold article',
       description:
         'Guide Claude/ChatGPT to fetch an existing article’s brief, fix SEO issues and reviewer feedback, and submit the revision.',
       argsSchema: {
@@ -1079,10 +1079,10 @@ export function createScribeMcpServer(
           content: {
             type: 'text',
             text: [
-              `Revise Scribe article "${articleId}".`,
+              `Revise Plurafold article "${articleId}".`,
               feedback ? `Additional feedback: ${feedback}` : null,
               '',
-              'Follow this workflow using the Scribe MCP tools:',
+              'Follow this workflow using the Plurafold MCP tools:',
               `1. Call get_writing_brief with { articleId: "${articleId}" } to load the current draft, style guide, SEO issues, and reviewer comments.`,
               '2. Improve the draft to address every SEO issue and review comment while keeping valid internalLinks only and dating all figures.',
               `3. Call score_article_seo (passing excludeArticleId: "${articleId}") and lint_article (passing articleId plus your new content) to confirm zero critical checks fail and zero lint errors.`,
@@ -1099,7 +1099,7 @@ export function createScribeMcpServer(
   server.registerTool(
     'list_brands',
     {
-      title: 'List Scribe brands',
+      title: 'List Plurafold brands',
       description:
         'List configured brands in the active workspace with their primary URL, languages, and status.',
       annotations: { readOnlyHint: true },
@@ -1132,7 +1132,7 @@ export function createScribeMcpServer(
     {
       title: 'Create media asset draft',
       description:
-        'Create a new POST, CAROUSEL, STORY, SLIDES, or REEL. Pass a spec to use your own content, or leave it out and Scribe writes it. The asset is rendered and then waits for human review (never approved automatically).',
+        'Create a new POST, CAROUSEL, STORY, SLIDES, or REEL. Pass a spec to use your own content, or leave it out and Plurafold writes it. The asset is rendered and then waits for human review (never approved automatically).',
       inputSchema: {
         brandId: z.string().min(1),
         kind: z.enum(['POST', 'CAROUSEL', 'STORY', 'SLIDES', 'REEL']),

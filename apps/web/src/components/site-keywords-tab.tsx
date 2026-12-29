@@ -119,7 +119,7 @@ export async function SiteKeywordsTab({ actor, siteId }: { actor: Actor; siteId:
         {pause ? (
           <p
             role="status"
-            className="rounded-[4px] border border-warn bg-warn/12 px-3 py-2 text-[13px] leading-5 text-warn"
+            className="rounded-xl border border-warn-line bg-warn-soft px-3 py-2 text-[13px] leading-5 text-warn"
           >
             The last article could not be written. {pause.reason}
           </p>

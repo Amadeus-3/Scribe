@@ -194,7 +194,7 @@ async function toFirstFrame(picture: Buffer): Promise<string> {
 }
 
 /**
- * Ask for the moving pictures of a reel. Only pictures Scribe generated are
+ * Ask for the moving pictures of a reel. Only pictures Plurafold generated are
  * animated: a client's own photos of people and products stay as they are.
  */
 export async function startReelClips(
@@ -214,7 +214,9 @@ export async function startReelClips(
   if (clipsPerReel === 0) return [];
   const model = findMediaModel(settings.media_catalog, 'video', modelId);
   if (!model) {
-    throw new Error(`Scribe does not know the video model ${modelId}. Pick another in Settings.`);
+    throw new Error(
+      `Plurafold does not know the video model ${modelId}. Pick another in Settings.`,
+    );
   }
 
   const spec = ReelSpecSchema.parse(asset.spec);

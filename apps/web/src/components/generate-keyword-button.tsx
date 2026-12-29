@@ -38,7 +38,7 @@ export function GenerateKeywordButton({
           role="alert"
           className="inline-flex max-w-[32ch] items-start gap-1.5 text-xs leading-4 text-danger"
         >
-          <CrossMark size={9} color="#FF6B57" />
+          <CrossMark size={9} color="var(--color-danger)" />
           <span>{state.error}</span>
         </span>
       ) : null}

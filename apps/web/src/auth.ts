@@ -96,7 +96,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       // organisation from the DB rather than trusting the provider's object.
       if (user) {
         // A Google `user.id` is Google's id, not ours: map the email signIn
-        // just admitted to its Scribe account.
+        // just admitted to its Plurafold account.
         const id =
           account?.provider === 'google' ? await findUserIdByEmail(prisma, user.email) : user.id;
         if (!id) return null;

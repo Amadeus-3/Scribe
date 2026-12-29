@@ -146,7 +146,7 @@ export function ArticleReviewEditor({
   const reading = !canEdit || view === 'read';
 
   return (
-    <article className="relative min-w-0 flex-[999_1_600px] rounded-[4px] border border-border bg-panel px-5 pb-7 pt-8 sm:px-9 sm:pb-9">
+    <article className="relative min-w-0 flex-[999_1_600px] studio-surface border border-border bg-panel px-5 pb-7 pt-8 sm:px-9 sm:pb-9">
       <CropMarks offset={10} size={14} />
 
       <form
@@ -164,9 +164,9 @@ export function ArticleReviewEditor({
         {state.error ? (
           <div
             role="alert"
-            className="flex items-start gap-2 rounded-[4px] border border-danger bg-danger/8 px-3 py-2.5 text-[13px] text-fg"
+            className="flex items-start gap-2 rounded-xl border border-danger bg-danger/8 px-3 py-2.5 text-[13px] text-fg"
           >
-            <CrossMark size={10} color="#FF6B57" className="mt-1" />
+            <CrossMark size={10} color="var(--color-danger)" className="mt-1" />
             <span>{state.error}</span>
           </div>
         ) : null}
@@ -174,14 +174,14 @@ export function ArticleReviewEditor({
         {state.ok && state.message ? (
           <div
             role="status"
-            className="flex items-center gap-2 rounded-[4px] border border-border-field px-3 py-2.5 text-[13px] text-fg"
+            className="flex items-center gap-2 rounded-xl border border-border-field px-3 py-2.5 text-[13px] text-fg"
           >
             <svg
               width="14"
               height="14"
               viewBox="0 0 24 24"
               fill="none"
-              stroke="#7CC8F0"
+              stroke="var(--color-ok)"
               strokeWidth="3"
               aria-hidden="true"
             >
@@ -196,7 +196,7 @@ export function ArticleReviewEditor({
             <div
               role="group"
               aria-label="Draft view"
-              className="inline-flex overflow-hidden rounded-[4px] border border-border-field"
+              className="inline-flex overflow-hidden rounded-full border border-border"
             >
               {(['read', 'edit'] as const).map((mode) => (
                 <button
@@ -207,7 +207,7 @@ export function ArticleReviewEditor({
                   className={clsx(
                     'min-h-11 min-w-[72px] cursor-pointer px-4 text-sm',
                     view === mode
-                      ? 'bg-panel-3 font-semibold text-fg'
+                      ? 'bg-ink-950 font-semibold text-paper'
                       : 'bg-transparent text-muted hover:text-fg',
                   )}
                 >
@@ -245,7 +245,7 @@ export function ArticleReviewEditor({
               onInvalid={revealFields}
               disabled={!canEdit}
               defaultValue={initialTitle}
-              className="h-12 w-full min-w-0 rounded-[4px] border border-border-field bg-bg px-3 text-lg font-bold text-fg outline-none transition placeholder:text-caption focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-60"
+              className="h-12 w-full min-w-0 rounded-xl border border-border-field bg-bg px-3 text-lg font-semibold text-fg outline-none transition placeholder:text-caption focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-60"
             />
           </label>
 
@@ -280,7 +280,7 @@ export function ArticleReviewEditor({
               defaultValue={initialMetaDescription}
               aria-describedby={metaTooLong ? 'meta-hint' : undefined}
               className={clsx(
-                'w-full min-w-0 resize-y rounded-[4px] border bg-bg px-3 py-2.5 text-sm leading-6 text-fg outline-none transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-60',
+                'w-full min-w-0 resize-y rounded-xl border bg-bg px-3 py-2.5 text-sm leading-6 text-fg outline-none transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-60',
                 metaTooLong ? 'border-warn' : 'border-border-field',
               )}
             />
@@ -332,7 +332,7 @@ export function ArticleReviewEditor({
               onInvalid={revealFields}
               rows={28}
               defaultValue={initialMarkdown}
-              className="w-full resize-y rounded-[4px] border border-border-field bg-bg px-3.5 py-3 font-mono text-sm leading-6 text-fg outline-none transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              className="w-full resize-y rounded-xl border border-border-field bg-bg px-3.5 py-3 font-mono text-sm leading-6 text-fg outline-none transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
             />
           </label>
         ) : null}

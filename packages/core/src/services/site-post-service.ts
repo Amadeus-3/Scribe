@@ -54,7 +54,7 @@ export async function listSitePosts(
 /**
  * Sync existing published posts for a site from Strapi or its public sitemap
  * into `SitePost`, giving drafters real internal-link targets and cannibalization
- * visibility before Scribe itself has published articles.
+ * visibility before Plurafold itself has published articles.
  */
 export async function syncSitePosts(
   db: PrismaClient,

@@ -37,7 +37,7 @@ export function selectVoice(
   if (!enabled || !apiKey) return null;
   const model = findMediaModel(settings.media_catalog, 'voice', id);
   if (!model) {
-    throw new Error(`Scribe does not know the voice model ${id}. Pick another in Settings.`);
+    throw new Error(`Plurafold does not know the voice model ${id}. Pick another in Settings.`);
   }
   return {
     provider: new OpenRouterTtsProvider(apiKey, model, fetchFn),

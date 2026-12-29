@@ -44,7 +44,7 @@ function buildGoodMarkdown(extraParagraph = ''): string {
   return [
     'Solar battery storage lets homeowners shift midday solar power into evening peak hours, cutting utility bills by 35% to 60% as of November 2026.',
     '## How solar battery storage works',
-    'A hybrid inverter routes rooftop solar to household loads first, charges the lithium iron phosphate battery second, and exports surplus energy last. Compare that with our [synced live post](https://solar.example.com/blog/live-synced-guide) and [published Scribe guide](https://solar.example.com/blog/existing-solar-guide) alongside [NREL solar storage data](https://www.nrel.gov/research).',
+    'A hybrid inverter routes rooftop solar to household loads first, charges the lithium iron phosphate battery second, and exports surplus energy last. Compare that with our [synced live post](https://solar.example.com/blog/live-synced-guide) and [published Plurafold guide](https://solar.example.com/blog/existing-solar-guide) alongside [NREL solar storage data](https://www.nrel.gov/research).',
     section,
     '## Sizing solar battery storage for your home',
     '- Lithium iron phosphate (LFP) cells typically last 4,000 to 6,000 cycles as of November 2026.',
@@ -84,7 +84,7 @@ beforeEach(async () => {
   viewer = { id: v.id, role: 'VIEWER', organizationId: v.organizationId };
 });
 
-describe('Scribe MCP server (integration)', () => {
+describe('Plurafold MCP server (integration)', () => {
   it('merges SitePost targets, blocks fake links & critical fails unless overridden, enforces VERIFY approval gate, and narrows MCP reopen powers', async () => {
     const site = await createSite(db, admin, {
       name: 'Solar Blog',
@@ -98,7 +98,7 @@ describe('Scribe MCP server (integration)', () => {
       topicPillars: ['Solar storage'],
     });
 
-    // Seed one Scribe PUBLISHED article and one synced SitePost from live site.
+    // Seed one Plurafold PUBLISHED article and one synced SitePost from live site.
     const existingKw = await db.keyword.create({
       data: { siteId: site.id, term: 'existing solar guide', status: 'DONE' },
     });

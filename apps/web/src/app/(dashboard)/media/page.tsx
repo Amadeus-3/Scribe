@@ -40,8 +40,9 @@ export default async function MediaLibraryPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow="Create · Media"
-        title="Media library"
+        eyebrow="Content"
+        lead="Media"
+        title="library"
         description={
           activeBrand
             ? `Pictures and files the AI can use for ${activeBrand.name}.`
@@ -49,7 +50,7 @@ export default async function MediaLibraryPage() {
         }
       />
 
-      <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
         <Card title={`Files (${files.length})`} description="Only your team can open these.">
           {files.length === 0 ? (
             <EmptyState
@@ -63,11 +64,11 @@ export default async function MediaLibraryPage() {
                 return (
                   <div
                     key={file.id}
-                    className="flex flex-col justify-between rounded-[4px] border border-border bg-bg p-3 text-xs"
+                    className="flex flex-col justify-between rounded-xl border border-border bg-bg p-3 text-xs"
                   >
                     <div>
                       {isImage ? (
-                        <div className="mb-2 aspect-video overflow-hidden rounded-[3px] border border-border bg-panel-2">
+                        <div className="mb-2 aspect-video overflow-hidden rounded-lg border border-border bg-panel-2">
                           <img
                             src={`/api/media/${file.id}`}
                             alt={file.description ?? file.id}

@@ -2,18 +2,18 @@ import Link from 'next/link';
 import type { ClientRequest } from '@scribe/core';
 import { buttonClass } from '@/components/ui';
 
-/** Clients waiting for a change. Shown above the review queue: they are outside the team. */
+/** Clients waiting for a change. Shown before the review queue: they are outside the team. */
 export function ClientRequests({ requests }: { requests: ClientRequest[] }) {
   if (requests.length === 0) return null;
   return (
     <section
       aria-labelledby="client-requests"
-      className="mb-6 max-w-[1120px] rounded-[4px] border border-warn bg-warn/8 p-4"
+      className="rounded-[20px] border border-warn-line bg-warn-soft px-5 pb-2 pt-5"
     >
-      <h2 id="client-requests" className="text-sm font-bold text-fg">
+      <h2 id="client-requests" className="text-[17px] font-semibold tracking-[-0.03em] text-fg">
         Your clients asked for changes ({requests.length})
       </h2>
-      <ul className="mt-2 divide-y divide-border">
+      <ul className="mt-2 divide-y divide-warn-line">
         {requests.map((request) => (
           <li
             key={`${request.type}:${request.pieceId}`}

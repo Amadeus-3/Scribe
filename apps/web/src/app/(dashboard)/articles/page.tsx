@@ -2,14 +2,7 @@ import Link from 'next/link';
 import { articleWhere, authorize, parseSeoReport, prisma } from '@scribe/core';
 import { requireActor } from '@/lib/session';
 import { getActiveBrandContext } from '@/lib/brand-context';
-import {
-  Card,
-  EmptyState,
-  PageHeader,
-  Stat,
-  StatusBadge,
-  buttonClass,
-} from '@/components/ui';
+import { Card, EmptyState, PageHeader, Stat, StatusBadge, buttonClass } from '@/components/ui';
 
 function siteHost(baseUrl: string, fallback: string): string {
   try {
@@ -52,7 +45,9 @@ export default async function ArticlesPage() {
   return (
     <>
       <PageHeader
-        title="Articles"
+        eyebrow="Content"
+        lead="Your"
+        title="articles"
         description={
           activeBrand
             ? `Review drafts for ${activeBrand.name}, approve, and send to the configured CMS.`
@@ -65,16 +60,23 @@ export default async function ArticlesPage() {
         }
       />
 
-      <div className="mb-6 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="studio-stats mb-6">
         <Stat
+          icon="inbox"
           label="Needs review"
           value={pending}
           valueTone={pending > 0 ? 'warn' : 'default'}
           description="Edit, approve, or request changes"
         />
-        <Stat label="Approved" value={approved} description="Signed and queued for CMS" />
-        <Stat label="Published" value={published} description="Sent to your CMS" />
         <Stat
+          icon="approved"
+          label="Approved"
+          value={approved}
+          description="Signed and queued for CMS"
+        />
+        <Stat icon="published" label="Published" value={published} description="Sent to your CMS" />
+        <Stat
+          icon="failed"
           label="Failed"
           value={failed}
           valueTone={failed > 0 ? 'danger' : 'default'}
@@ -141,12 +143,8 @@ export default async function ArticlesPage() {
                         </div>
                       </td>
                       <td className="px-3 py-3.5 text-muted">{host}</td>
-                      <td className="px-3 py-3.5 font-mono text-fg">
-                        {seo ? seo.score : '—'}
-                      </td>
-                      <td className="px-3 py-3.5 font-mono text-fg">
-                        ${cost.toFixed(2)}
-                      </td>
+                      <td className="px-3 py-3.5 font-mono text-fg">{seo ? seo.score : '—'}</td>
+                      <td className="px-3 py-3.5 font-mono text-fg">${cost.toFixed(2)}</td>
                       <td className="px-5 py-3.5">
                         <StatusBadge status={article.status} />
                       </td>

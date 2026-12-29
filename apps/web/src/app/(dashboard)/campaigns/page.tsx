@@ -26,7 +26,9 @@ export default async function CampaignsPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Campaigns"
+        eyebrow="Content"
+        lead="Your"
+        title="campaigns"
         description={
           activeBrand
             ? `One brief feeding posts, carousels, stories, decks, and reels for ${activeBrand.name}.`
@@ -34,7 +36,7 @@ export default async function CampaignsPage() {
         }
       />
 
-      <div className="grid gap-4 lg:grid-cols-[1.2fr_380px]">
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
         <Card
           title={`Campaigns (${campaigns.length})`}
           description="Every piece in a campaign is reviewed on its own."
@@ -94,7 +96,7 @@ export default async function CampaignsPage() {
 
         <Card
           title="New Campaign"
-          description="Give a topic and how many of each format. Scribe writes the brief and the content."
+          description="Give a topic and how many of each format. Plurafold writes the brief and the content."
         >
           {canCreate && brands.length > 0 ? (
             <ActionForm action={createCampaignAction} submitLabel="Create campaign">

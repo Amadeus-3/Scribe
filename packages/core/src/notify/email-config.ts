@@ -39,7 +39,7 @@ export const EmailConfigSchema = z.object({
     .min(3, 'From address is required.')
     .refine(
       (v) => /@/.test(v),
-      'From must contain an email address, e.g. Scribe <no-reply@example.com>.',
+      'From must contain an email address, e.g. Plurafold <no-reply@example.com>.',
     ),
 });
 export type EmailConfig = z.infer<typeof EmailConfigSchema>;

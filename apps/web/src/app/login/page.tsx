@@ -10,7 +10,7 @@ import { loginAction } from '@/server/auth-actions';
 import { safeRedirectPath } from '@/lib/app-url';
 import { googleSignInEnabled, signInErrorMessage } from '@/lib/google-sign-in';
 
-export const metadata = { title: 'Sign in — Scribe' };
+export const metadata = { title: 'Sign in — Plurafold' };
 
 // Reads the user count, so it cannot be prerendered at build time.
 export const dynamic = 'force-dynamic';
@@ -51,9 +51,9 @@ export default async function LoginPage({
       {authError ? (
         <p
           role="alert"
-          className="flex items-center gap-2 rounded-[4px] border border-danger bg-danger/8 px-3 py-2 text-[13px] text-fg"
+          className="flex items-center gap-2 rounded-xl border border-danger bg-danger/8 px-3 py-2 text-[13px] text-fg"
         >
-          <CrossMark size={10} color="#FF6B57" />
+          <CrossMark size={10} color="var(--color-danger)" />
           <span>{authError}</span>
         </p>
       ) : null}

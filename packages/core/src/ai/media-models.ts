@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 /**
  * Which image, voice, music and video models can be picked, with the facts
- * Scribe needs before it calls one: voices, clip lengths and price. Synced from
+ * Plurafold needs before it calls one: voices, clip lengths and price. Synced from
  * OpenRouter in Settings; until then the recommended models below are used.
  */
 export const MediaCatalogSchema = z.object({

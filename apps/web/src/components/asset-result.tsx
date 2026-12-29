@@ -60,7 +60,7 @@ export function AssetResult({
         {asset.renderError ? (
           <p
             role="alert"
-            className="rounded-[4px] border border-danger bg-danger/8 px-3 py-2 text-[13px] text-fg"
+            className="rounded-xl border border-danger bg-danger/8 px-3 py-2 text-[13px] text-fg"
           >
             {asset.renderError}
           </p>
@@ -72,7 +72,7 @@ export function AssetResult({
             playsInline
             preload="metadata"
             poster={cover ? `/api/media/${cover.mediaFileId}` : undefined}
-            className="mx-auto max-h-[560px] rounded-[4px] border border-border"
+            className="mx-auto max-h-[560px] rounded-xl border border-border"
             aria-label={asset.title}
           >
             <source src={`/api/media/${video.mediaFileId}`} type="video/mp4" />
@@ -95,7 +95,7 @@ export function AssetResult({
                   <img
                     src={`/api/media/${still.mediaFileId}`}
                     alt={`${asset.title}, image ${still.index + 1} of ${stills.length}`}
-                    className="h-auto max-h-72 w-auto max-w-[80vw] rounded-[4px] border border-border"
+                    className="h-auto max-h-72 w-auto max-w-[80vw] rounded-xl border border-border"
                   />
                 </a>
               </li>

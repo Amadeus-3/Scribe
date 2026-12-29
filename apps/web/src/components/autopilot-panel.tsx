@@ -98,12 +98,12 @@ export async function AutopilotPanel({ canRun, actor }: { canRun: boolean; actor
       actions={
         <span
           className={`inline-flex items-center gap-1.5 font-mono text-[11px] ${
-            isRunning ? 'text-accent' : 'text-muted'
+            isRunning ? 'text-ok' : 'text-muted'
           }`}
         >
           <span
             aria-hidden="true"
-            className={`size-[7px] rounded-full ${isRunning ? 'bg-accent' : 'border border-muted'}`}
+            className={`size-[7px] rounded-full ${isRunning ? 'bg-ok' : 'border border-muted'}`}
           />
           <span>
             {!settings.autopilot_enabled
@@ -123,7 +123,7 @@ export async function AutopilotPanel({ canRun, actor }: { canRun: boolean; actor
         {settings.autopilot_enabled && problem ? (
           <p
             role="status"
-            className="rounded-[4px] border border-warn bg-warn/12 px-3 py-2 text-xs leading-5 text-warn"
+            className="rounded-xl border border-warn-line bg-warn-soft px-3 py-2 text-xs leading-5 text-warn"
           >
             Autopilot is waiting. {problem}
             {hasKey && pause
@@ -185,7 +185,7 @@ export async function AutopilotPanel({ canRun, actor }: { canRun: boolean; actor
         ) : (
           <ul className="grid grid-cols-1 gap-2 border-t border-border pt-3">
             {rows.map(({ site, target, stats, decision }, index) => (
-              <li key={site.id} className="rounded-[4px] border border-border bg-bg px-3 py-2.5">
+              <li key={site.id} className="rounded-xl border border-border bg-bg px-3 py-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate text-[13px] font-semibold text-fg">{site.name}</span>
                   <Badge tone={decision.slots === 1 && !problem ? 'default' : 'muted'}>
@@ -213,7 +213,7 @@ export async function AutopilotPanel({ canRun, actor }: { canRun: boolean; actor
         )}
 
         {blocked.length > 0 ? (
-          <p className="rounded-[4px] border border-warn bg-warn/12 px-3 py-2 text-xs text-warn">
+          <p className="rounded-xl border border-warn-line bg-warn-soft px-3 py-2 text-xs text-warn">
             Needs style guide: {blocked.map((site) => site.name).join(', ')}
           </p>
         ) : null}

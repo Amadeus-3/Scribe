@@ -15,15 +15,13 @@ export function BrandSwitcher({
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const activeBrand = brands.find((b) => b.id === activeBrandId) ?? null;
-  const monogram = activeBrand
-    ? activeBrand.name.trim().slice(0, 1).toUpperCase() || 'B'
-    : 'A';
+  const monogram = activeBrand ? activeBrand.name.trim().slice(0, 1).toUpperCase() || 'B' : 'A';
 
   return (
-    <div className="relative inline-flex h-11 items-center rounded-[4px] border border-border-field bg-panel px-3 transition focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-accent">
+    <div className="relative inline-flex min-w-0 h-11 items-center rounded-full border border-border bg-panel pl-2 pr-3 transition focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-accent">
       <span
         aria-hidden="true"
-        className="flex size-[22px] shrink-0 items-center justify-center rounded-[3px] bg-accent font-mono text-[11px] font-bold text-ink-950"
+        className="flex size-7 shrink-0 items-center justify-center rounded-full bg-[#ffe2d6] text-xs font-bold text-accent"
       >
         {monogram}
       </span>
@@ -42,7 +40,7 @@ export function BrandSwitcher({
             router.refresh();
           });
         }}
-        className="h-full max-w-[220px] cursor-pointer appearance-none bg-transparent pl-2.5 pr-6 text-sm font-semibold text-fg outline-none focus-visible:outline-none disabled:opacity-60"
+        className="h-full min-w-0 truncate max-w-[220px] cursor-pointer appearance-none bg-transparent pl-2.5 pr-6 text-sm font-semibold text-fg outline-none focus-visible:outline-none disabled:opacity-60"
       >
         <option value="all" className="bg-panel text-fg">
           All brands ({brands.length})

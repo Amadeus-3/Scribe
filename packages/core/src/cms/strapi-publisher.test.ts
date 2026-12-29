@@ -50,7 +50,7 @@ const article: StrapiArticleInput = {
 };
 
 describe('buildStrapiArticlePayload', () => {
-  it('maps Scribe article fields into configured Strapi field names', () => {
+  it('maps Plurafold article fields into configured Strapi field names', () => {
     expect(buildStrapiArticlePayload(credentials, article, 42)).toEqual({
       data: {
         title: 'How to Budget',

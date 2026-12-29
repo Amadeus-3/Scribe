@@ -29,7 +29,7 @@ export function SetupSection({
       id={id}
       open={open}
       onToggle={(event) => setOpen(event.currentTarget.open)}
-      className="group/section min-w-0 scroll-mt-4 rounded-[4px] border border-border bg-panel"
+      className="group/section min-w-0 scroll-mt-4 studio-surface border border-border bg-panel"
     >
       <summary className="flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 [&::-webkit-details-marker]:hidden">
         <span className="min-w-0">

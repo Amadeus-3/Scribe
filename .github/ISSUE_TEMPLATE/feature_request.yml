@@ -6,7 +6,7 @@ body:
     id: problem
     attributes:
       label: Problem
-      description: What are you trying to do that Scribe makes hard or impossible today?
+      description: What are you trying to do that Plurafold makes hard or impossible today?
     validations:
       required: true
   - type: textarea

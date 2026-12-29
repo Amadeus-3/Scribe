@@ -1,10 +1,10 @@
-# Scribe Workflow For AI Assistants
+# Plurafold Workflow For AI Assistants
 
-This document tells an external AI assistant how to work with Scribe.
+This document tells an external AI assistant how to work with Plurafold.
 
-## Scribe Is The Source Of Truth
+## Plurafold Is The Source Of Truth
 
-Scribe stores:
+Plurafold stores:
 
 - sites
 - style guides
@@ -23,22 +23,22 @@ Do not ask the user to paste secrets. Do not ask for Strapi tokens or API keys.
 1. Use the site context to create or improve a style guide.
 2. Suggest keyword ideas and validate them.
 3. Pick one keyword and draft an article.
-4. Return Scribe-ready fields:
+4. Return Plurafold-ready fields:
    - title
    - slug
    - metaDescription
    - contentMarkdown
    - imagePrompt
-5. The user reviews the article inside Scribe.
+5. The user reviews the article inside Plurafold.
 6. The user generates the image manually from the prompt.
-7. The user uploads the image in Scribe.
+7. The user uploads the image in Plurafold.
 8. The user approves the article.
-9. An Admin publishes the article from Scribe to Strapi.
+9. An Admin publishes the article from Plurafold to Strapi.
 
-## Scribe-Ready Article Prompt
+## Plurafold-Ready Article Prompt
 
 ```text
-Using the attached site context and style guide, create a Scribe-ready article.
+Using the attached site context and style guide, create a Plurafold-ready article.
 
 Keyword:
 [keyword]
@@ -64,7 +64,7 @@ The article must:
 - include supporting image prompts only if they improve the article
 ```
 
-## Validation Before Sending To Scribe
+## Validation Before Sending To Plurafold
 
 Before returning a final draft, run this self-check:
 
@@ -76,9 +76,9 @@ Before returning a final draft, run this self-check:
 - Is the image prompt detailed and brand-safe?
 - Is the JSON valid?
 
-## Working Through The Scribe MCP
+## Working Through The Plurafold MCP
 
-When the Scribe MCP server is connected, use its tools instead of returning JSON:
+When the Plurafold MCP server is connected, use its tools instead of returning JSON:
 
 1. `get_writing_brief` for the style guide, keyword, internal links and taxonomy.
 2. `score_article_seo` until no critical SEO check fails.
@@ -102,15 +102,14 @@ quotes the first words of the target paragraph, with no apostrophe inside the
 quotes: `Immediately before the paragraph starting 'At 3 percent, you leave'`.
 
 The MCP server can never approve, publish, reject or delete, and it cannot
-change site settings or the style guide. Those stay with a human in Scribe.
+change site settings or the style guide. Those stay with a human in Plurafold.
 
 ## Publishing Notes
 
-Scribe publishes approved articles to Strapi using the site's configured field
+Plurafold publishes approved articles to Strapi using the site's configured field
 map. Publishing can create a draft or published entry depending on the site's
 Strapi configuration.
 
 The current publish flow sends article text and metadata. If a site needs image
 publishing into a Strapi media field, the exact Strapi media field name and
 relation shape must be configured separately.
-

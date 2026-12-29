@@ -8,10 +8,7 @@ function renderInline(nodes: Inline[]): ReactNode {
         return <Fragment key={index}>{node.text}</Fragment>;
       case 'code':
         return (
-          <code
-            key={index}
-            className="rounded-[3px] bg-panel-2 px-1 py-0.5 font-mono text-[0.85em]"
-          >
+          <code key={index} className="rounded-md bg-panel-2 px-1 py-0.5 font-mono text-[0.85em]">
             {node.text}
           </code>
         );
@@ -41,7 +38,7 @@ function renderInline(nodes: Inline[]): ReactNode {
             key={index}
             src={node.src}
             alt={node.alt}
-            className="my-2 block max-w-full rounded-[4px] border border-border"
+            className="my-2 block max-w-full rounded-xl border border-border"
           />
         );
     }
@@ -76,7 +73,7 @@ function renderBlock(block: Block, key: number): ReactNode {
       return (
         <pre
           key={key}
-          className="overflow-x-auto rounded-[4px] border border-border bg-panel-2 px-4 py-3 font-mono text-sm leading-6"
+          className="overflow-x-auto rounded-xl border border-border bg-panel-2 px-4 py-3 font-mono text-sm leading-6"
         >
           <code>{block.text}</code>
         </pre>
@@ -152,7 +149,7 @@ export function ArticleReader({
   const blocks = useMemo(() => parseMarkdownBlocks(markdown), [markdown]);
   return (
     <div className="mx-auto w-full max-w-[70ch]">
-      <h1 className="text-[clamp(26px,3vw,34px)] font-extrabold leading-[1.12] tracking-[-0.03em] text-fg">
+      <h1 className="text-[clamp(26px,3vw,34px)] font-semibold leading-[1.12] tracking-[-0.045em] text-fg">
         {title || 'Untitled article'}
       </h1>
       {metaDescription ? (
@@ -167,10 +164,10 @@ export function ArticleReader({
         <img
           src={heroImageSrc}
           alt={title || 'Article hero image'}
-          className="mt-5 aspect-[21/9] w-full rounded-[4px] border border-border bg-panel-2 object-cover"
+          className="mt-5 aspect-[21/9] w-full rounded-xl border border-border bg-panel-2 object-cover"
         />
       ) : null}
-      <div className="mt-6 grid gap-4 break-words border-t border-border pt-6 text-[17px] leading-[1.7] text-[#DCE0E8]">
+      <div className="mt-6 grid gap-4 break-words border-t border-border pt-6 text-[17px] leading-[1.7] text-fg-soft">
         {blocks.length > 0 ? (
           blocks.map(renderBlock)
         ) : (

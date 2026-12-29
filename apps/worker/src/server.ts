@@ -8,5 +8,5 @@ const handler = serve({ client: inngest, functions });
 const port = Number(process.env.WORKER_PORT ?? 4100);
 
 createInngestServer(handler).listen(port, () => {
-  logger.info({ port }, 'Scribe worker listening (Inngest functions served)');
+  logger.info({ port }, 'Plurafold worker listening (Inngest functions served)');
 });

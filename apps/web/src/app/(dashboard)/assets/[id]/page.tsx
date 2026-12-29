@@ -206,7 +206,7 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
       <div className="grid gap-4 lg:grid-cols-3">
         <Card
           title="Your decision"
-          description="Scribe never posts for you. Approve this version to download it without the draft mark."
+          description="Plurafold never posts for you. Approve this version to download it without the draft mark."
         >
           {canApprove ? (
             <div className="space-y-4">
@@ -299,7 +299,7 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
                   {asset.qaReport.issues.map((issue, idx) => (
                     <li
                       key={`${issue.code}-${idx}`}
-                      className="rounded-[4px] border border-border p-2"
+                      className="rounded-xl border border-border p-2"
                     >
                       <span className="font-semibold text-fg">{CHECK_LABELS[issue.severity]}</span>:{' '}
                       <span className="text-muted">{issue.message}</span>
