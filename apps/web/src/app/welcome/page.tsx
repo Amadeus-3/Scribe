@@ -10,6 +10,10 @@ import { Hero } from './hero';
 import { Icon } from './campaign';
 import './welcome.css';
 
+// The answer depends on the visitor and on whether an account exists, so the page
+// must not be fixed at build time, when there is no database to ask.
+export const dynamic = 'force-dynamic';
+
 const questions = [
   [
     'What can I make with Plurafold?',
