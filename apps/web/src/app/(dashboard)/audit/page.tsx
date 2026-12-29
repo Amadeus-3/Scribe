@@ -18,8 +18,9 @@ export default async function AuditPage() {
   return (
     <>
       <PageHeader
-        eyebrow="Settings · Audit log"
-        title="Audit log"
+        eyebrow="Settings"
+        lead="Audit"
+        title="log"
         description="Every state-changing action, most recent first."
       />
       <Card

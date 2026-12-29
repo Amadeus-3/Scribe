@@ -1,9 +1,9 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import clsx from 'clsx';
-import { EmptyState, buttonClass } from '@/components/ui';
+import { EmptyState, PageHeader, buttonClass } from '@/components/ui';
 import { STUDIO_ENABLED } from '@/lib/features';
 
 export interface InboxArticleItem {
@@ -41,6 +41,7 @@ export function InboxView({
   initialTab = 'articles',
   initialAssetKind = 'all',
   brandName,
+  children,
 }: {
   articles: InboxArticleItem[];
   assets: InboxAssetItem[];
@@ -48,6 +49,8 @@ export function InboxView({
   initialTab?: 'articles' | 'media';
   initialAssetKind?: string;
   brandName?: string;
+  /** What needs an answer before the queue itself. */
+  children?: ReactNode;
 }) {
   const [tab, setTab] = useState<'articles' | 'media'>(initialTab);
   const [siteFilter, setSiteFilter] = useState<string>('all');
@@ -88,57 +91,53 @@ export function InboxView({
     );
 
   return (
-    <div className="flex max-w-[1120px] flex-col gap-5">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <div className="font-mono text-[11px] uppercase tracking-[0.08em] text-warn">
-            {totalWaiting} waiting on you{brandName ? ` · ${brandName}` : ''}
-          </div>
-          <h1 className="mt-2 text-[clamp(28px,3vw,36px)] font-extrabold leading-[1.08] tracking-[-0.04em] text-fg">
-            Review inbox
-          </h1>
-          <p className="mt-2 text-[15px] text-muted">
-            Oldest first. Nothing here is live until you sign it.
-          </p>
-        </div>
+    <div className="flex flex-col gap-5">
+      <PageHeader
+        eyebrow={`${totalWaiting} waiting on you${brandName ? ' · ' + brandName : ''}`}
+        lead="Review"
+        title="inbox"
+        description="Oldest first. Every piece waits here for your approval."
+        actions={
+          showTabs ? (
+            <div role="tablist" aria-label="Item type" className="flex border-b border-border">
+              <button
+                type="button"
+                role="tab"
+                id="tab-articles"
+                aria-controls="panel-articles"
+                aria-selected={tab === 'articles'}
+                onClick={() => setTab('articles')}
+                className={clsx(
+                  'min-h-11 cursor-pointer border-b-2 bg-transparent px-4 text-sm font-bold transition',
+                  tab === 'articles'
+                    ? 'border-accent text-fg'
+                    : 'border-transparent text-muted hover:text-fg',
+                )}
+              >
+                Articles <span className="ml-1 font-mono text-warn">{articles.length}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="tab-media"
+                aria-controls="panel-media"
+                aria-selected={tab === 'media'}
+                onClick={() => setTab('media')}
+                className={clsx(
+                  'min-h-11 cursor-pointer border-b-2 bg-transparent px-4 text-sm font-bold transition',
+                  tab === 'media'
+                    ? 'border-accent text-fg'
+                    : 'border-transparent text-muted hover:text-fg',
+                )}
+              >
+                Media assets <span className="ml-1 font-mono text-warn">{assets.length}</span>
+              </button>
+            </div>
+          ) : null
+        }
+      />
 
-        {showTabs ? (
-          <div role="tablist" aria-label="Item type" className="flex border-b border-border">
-            <button
-              type="button"
-              role="tab"
-              id="tab-articles"
-              aria-controls="panel-articles"
-              aria-selected={tab === 'articles'}
-              onClick={() => setTab('articles')}
-              className={clsx(
-                'min-h-11 cursor-pointer border-b-2 bg-transparent px-4 text-sm font-bold transition',
-                tab === 'articles'
-                  ? 'border-paper text-fg'
-                  : 'border-transparent text-muted hover:text-fg',
-              )}
-            >
-              Articles <span className="ml-1 font-mono text-warn">{articles.length}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              id="tab-media"
-              aria-controls="panel-media"
-              aria-selected={tab === 'media'}
-              onClick={() => setTab('media')}
-              className={clsx(
-                'min-h-11 cursor-pointer border-b-2 bg-transparent px-4 text-sm font-bold transition',
-                tab === 'media'
-                  ? 'border-paper text-fg'
-                  : 'border-transparent text-muted hover:text-fg',
-              )}
-            >
-              Media assets <span className="ml-1 font-mono text-warn">{assets.length}</span>
-            </button>
-          </div>
-        ) : null}
-      </div>
+      {children}
 
       {tab === 'articles' ? (
         <>
@@ -189,7 +188,7 @@ export function InboxView({
                 }
               />
             ) : visibleArticles.length === 0 ? (
-              <div className="rounded-[4px] border border-dashed border-border-field p-7 text-center text-sm text-muted">
+              <div className="rounded-xl border border-dashed border-border-field p-7 text-center text-sm text-muted">
                 No drafts match these filters.
               </div>
             ) : (
@@ -197,7 +196,7 @@ export function InboxView({
                 {visibleArticles.map((r, i) => (
                   <li
                     key={r.id}
-                    className="row-card flex flex-wrap items-center gap-x-[18px] gap-y-3.5 rounded-[4px] border border-border bg-panel px-[18px] py-4 transition hover:border-border-field hover:bg-panel-2/40"
+                    className="row-card flex flex-wrap items-center gap-x-[18px] gap-y-3.5 studio-surface border border-border bg-panel px-[18px] py-4 transition hover:border-border-field hover:bg-panel-2/40"
                   >
                     <span className="w-6 font-mono text-xs text-caption">
                       {String(i + 1).padStart(2, '0')}
@@ -222,14 +221,14 @@ export function InboxView({
                     </div>
                     <div className="flex flex-wrap gap-[18px] font-mono text-xs text-muted">
                       <span>{r.seoScore !== null ? `SEO ${r.seoScore}` : 'SEO —'}</span>
-                      <span className={r.flagCount > 0 ? 'text-warn' : 'text-accent'}>
+                      <span className={r.flagCount > 0 ? 'text-warn' : 'text-ok'}>
                         {r.flagCount} {r.flagCount === 1 ? 'flag' : 'flags'}
                       </span>
                       <span>${r.costUsd.toFixed(2)}</span>
                     </div>
                     <span
                       aria-hidden="true"
-                      className="inline-flex h-11 items-center rounded-[4px] border border-border-field bg-panel-2 px-4 text-[13px] font-semibold text-fg"
+                      className="inline-flex h-11 items-center rounded-full border border-border-field bg-panel-2 px-4 text-[13px] font-semibold text-fg"
                     >
                       Review
                     </span>
@@ -305,7 +304,7 @@ export function InboxView({
                 }
               />
             ) : visibleAssets.length === 0 ? (
-              <div className="rounded-[4px] border border-dashed border-border-field p-7 text-center text-sm text-muted">
+              <div className="rounded-xl border border-dashed border-border-field p-7 text-center text-sm text-muted">
                 No media assets match these filters.
               </div>
             ) : (
@@ -313,7 +312,7 @@ export function InboxView({
                 {visibleAssets.map((r, i) => (
                   <li
                     key={r.id}
-                    className="row-card flex flex-wrap items-center gap-x-[18px] gap-y-3.5 rounded-[4px] border border-border bg-panel px-[18px] py-4 transition hover:border-border-field hover:bg-panel-2/40"
+                    className="row-card flex flex-wrap items-center gap-x-[18px] gap-y-3.5 studio-surface border border-border bg-panel px-[18px] py-4 transition hover:border-border-field hover:bg-panel-2/40"
                   >
                     <span className="w-6 font-mono text-xs text-caption">
                       {String(i + 1).padStart(2, '0')}
@@ -331,7 +330,7 @@ export function InboxView({
                     </div>
                     <div className="flex flex-wrap gap-[18px] font-mono text-xs text-muted">
                       <span>{r.aspectRatio}</span>
-                      <span className={r.flagCount > 0 ? 'text-warn' : 'text-accent'}>
+                      <span className={r.flagCount > 0 ? 'text-warn' : 'text-ok'}>
                         {r.flagCount > 0
                           ? `${r.flagCount} ${r.flagCount === 1 ? 'flag' : 'flags'}`
                           : r.overallQa === 'pass'
@@ -342,7 +341,7 @@ export function InboxView({
                     </div>
                     <span
                       aria-hidden="true"
-                      className="inline-flex h-11 items-center rounded-[4px] border border-border-field bg-panel-2 px-4 text-[13px] font-semibold text-fg"
+                      className="inline-flex h-11 items-center rounded-full border border-border-field bg-panel-2 px-4 text-[13px] font-semibold text-fg"
                     >
                       Review
                     </span>

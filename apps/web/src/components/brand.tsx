@@ -1,49 +1,29 @@
 import clsx from 'clsx';
 
-/** The Caret: a proofreader's insertion mark with a Signal Lime point above it. */
-export function ScribeMark({
-  size = 26,
+export function PlurafoldMark({
+  size = 32,
   variant = 'dark',
   className,
 }: {
   size?: number;
-  variant?: 'dark' | 'paper' | 'muted' | 'lime';
+  variant?: 'dark' | 'paper' | 'muted';
   className?: string;
 }) {
-  const pointColor =
-    variant === 'dark' ? '#C8F03C' : variant === 'muted' ? '#7D859B' : '#0D0F14';
-  const strokeColor =
-    variant === 'dark'
-      ? '#7CC8F0'
-      : variant === 'paper'
-        ? '#0F5E9C'
-        : variant === 'muted'
-          ? '#7D859B'
-          : '#0D0F14';
-  const strokeWidth = variant === 'muted' ? 5 : 7;
-
   return (
     <svg
       width={size}
       height={size}
-      viewBox="0 0 48 48"
+      viewBox="0 0 50 42"
       aria-hidden="true"
       className={clsx('shrink-0', className)}
+      fill={variant === 'muted' ? 'currentColor' : '#ff5424'}
     >
-      <rect x="20" y="3" width="8" height="8" fill={pointColor} />
-      <path
-        d="M8 38 L24 16 L40 38"
-        fill="none"
-        stroke={strokeColor}
-        strokeWidth={strokeWidth}
-        strokeLinejoin="miter"
-        strokeLinecap="square"
-      />
+      <path d="M2 40V9L12 4V34ZM13 34L15 4L26 2L21 31ZM22 32L29 4L39 8L29 33ZM30 34L41 12L48 20L36 37ZM36 39L47 25V40Z" />
     </svg>
   );
 }
 
-export function ScribeWordmark({
+export function PlurafoldWordmark({
   size = 'md',
   variant = 'dark',
   className,
@@ -54,21 +34,21 @@ export function ScribeWordmark({
 }) {
   const sizes = {
     sm: { icon: 22, text: 'text-[20px]' },
-    md: { icon: 26, text: 'text-[22px]' },
-    lg: { icon: 30, text: 'text-[26px]' },
+    md: { icon: 31, text: 'text-[22px]' },
+    lg: { icon: 37, text: 'text-[26px]' },
   }[size];
 
   return (
-    <span className={clsx('inline-flex items-center gap-2.5', className)}>
-      <ScribeMark size={sizes.icon} variant={variant} />
+    <span className={clsx('inline-flex items-center gap-1.5', className)}>
+      <PlurafoldMark size={sizes.icon} variant={variant} />
       <span
         className={clsx(
-          'font-extrabold leading-none tracking-[-0.045em]',
+          'font-extrabold leading-none tracking-[-0.065em]',
           sizes.text,
           variant === 'paper' ? 'text-ink-950' : 'text-fg',
         )}
       >
-        scribe
+        Plurafold
       </span>
     </span>
   );
@@ -112,7 +92,7 @@ export function CropMarks({
   );
 }
 
-/** Dashed Proof Blue before review, 2px solid Signal Lime gate bar, Signal Lime after. */
+/** The solid bar marks the handoff to a human reviewer. */
 export function GateLine({
   showStartNode = false,
   className,
@@ -139,7 +119,7 @@ export function GateLine({
   );
 }
 
-/** Cut-corner human signature tab — reserved exclusively for human approval records. */
+/** Human signature tab — reserved exclusively for human approval records. */
 export function SignatureTab({
   actor,
   time,
@@ -173,7 +153,7 @@ export function SignatureTab({
 
 export function CaretIndicator({
   size = 10,
-  color = '#F2F3EF',
+  color = 'currentColor',
   strokeWidth = 9,
 }: {
   size?: number;
@@ -215,13 +195,7 @@ export function CrossMark({
   );
 }
 
-export function Spinner({
-  size = 14,
-  className,
-}: {
-  size?: number;
-  className?: string;
-}) {
+export function Spinner({ size = 14, className }: { size?: number; className?: string }) {
   return (
     <svg
       width={size}

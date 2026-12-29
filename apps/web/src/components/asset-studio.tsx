@@ -199,7 +199,7 @@ export function AssetStudio({
 
   return (
     <div className="grid gap-5 xl:grid-cols-[380px_1fr]">
-      <div className="min-w-0 space-y-3.5 rounded-[4px] border border-border bg-panel p-5">
+      <div className="min-w-0 space-y-3.5 studio-surface border border-border bg-panel p-5">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-accent">
             Preview{items.length > 1 ? ` (${clampedIdx + 1} of ${items.length})` : ''}
@@ -210,7 +210,7 @@ export function AssetStudio({
                 type="checkbox"
                 checked={showSafeZones}
                 onChange={(e) => setShowSafeZones(e.target.checked)}
-                className="size-4 rounded-[3px] border-border-field accent-[#7CC8F0]"
+                className="size-4 rounded-lg border-border-field accent-accent"
               />
               <span>Show what the app’s buttons cover</span>
             </label>
@@ -218,7 +218,7 @@ export function AssetStudio({
         </div>
 
         <div
-          className="mx-auto w-full overflow-hidden rounded-[3px] border border-border bg-panel-2"
+          className="mx-auto w-full overflow-hidden rounded-lg border border-border bg-panel-2"
           style={{ maxWidth: previewWidth }}
         >
           {Component ? (
@@ -245,9 +245,9 @@ export function AssetStudio({
                   aria-current={active ? 'true' : undefined}
                   aria-label={studioItemName(kind, idx)}
                   onClick={() => setActiveIndex(idx)}
-                  className={`min-h-11 min-w-11 cursor-pointer rounded-[4px] border px-3 font-mono text-xs ${
+                  className={`min-h-11 min-w-11 cursor-pointer rounded-xl border px-3 font-mono text-xs ${
                     active
-                      ? 'border-paper bg-paper font-bold text-ink-950'
+                      ? 'border-ink-950 bg-ink-950 font-bold text-paper'
                       : 'border-border-field bg-transparent text-fg-soft hover:bg-panel-2 hover:text-fg'
                   }`}
                 >
@@ -261,7 +261,7 @@ export function AssetStudio({
         {mainTextTooLong ? (
           <div
             role="status"
-            className="rounded-[4px] border border-warn bg-warn/12 px-3 py-2 text-xs text-warn"
+            className="rounded-xl border border-warn-line bg-warn-soft px-3 py-2 text-xs text-warn"
           >
             The main text is too long for this design and may be cut off. Shorten it.
           </div>
@@ -271,7 +271,7 @@ export function AssetStudio({
       <form
         action={formAction}
         onSubmit={checkAndSave}
-        className="min-w-0 space-y-5 rounded-[4px] border border-border bg-panel p-5"
+        className="min-w-0 space-y-5 studio-surface border border-border bg-panel p-5"
       >
         <input type="hidden" name="specJson" value={JSON.stringify(cleanSpec)} />
         <input type="hidden" name="copyJson" value={JSON.stringify(savedCopy)} />
@@ -339,7 +339,7 @@ export function AssetStudio({
           </div>
         </div>
 
-        <div className="space-y-3.5 rounded-[4px] border border-border bg-bg p-4">
+        <div className="space-y-3.5 rounded-xl border border-border bg-bg p-4">
           <div className="font-mono text-[11px] uppercase tracking-[0.08em] text-accent">
             {items.length > 1 ? `${studioItemName(kind, clampedIdx)} text` : 'Text'}
           </div>
@@ -355,7 +355,7 @@ export function AssetStudio({
           ))}
         </div>
 
-        <div className="space-y-3.5 rounded-[4px] border border-border bg-bg p-4">
+        <div className="space-y-3.5 rounded-xl border border-border bg-bg p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap gap-1.5">
               {platforms.map(({ id, label }) => {
@@ -366,7 +366,7 @@ export function AssetStudio({
                     type="button"
                     aria-pressed={active}
                     onClick={() => setActiveProfile(id)}
-                    className={`min-h-11 cursor-pointer rounded-[4px] border px-3 text-xs ${
+                    className={`min-h-11 cursor-pointer rounded-xl border px-3 text-xs ${
                       active
                         ? 'border-accent bg-accent/10 font-semibold text-accent'
                         : 'border-border-field text-fg-soft hover:text-fg'
@@ -396,7 +396,7 @@ export function AssetStudio({
             </div>
           </div>
           {notice ? (
-            <div role="status" className="text-xs text-accent">
+            <div role="status" className="text-xs text-ok">
               {notice}
             </div>
           ) : null}
@@ -462,12 +462,12 @@ export function AssetStudio({
             </button>
             {problem || state.error ? (
               <span role="alert" className="inline-flex items-center gap-1.5 text-xs text-danger">
-                <CrossMark size={9} color="#FF6B57" />
+                <CrossMark size={9} color="var(--color-danger)" />
                 <span>{problem ?? state.error}</span>
               </span>
             ) : null}
             {state.ok && state.message ? (
-              <span role="status" className="text-xs text-accent">
+              <span role="status" className="text-xs text-ok">
                 {state.message}
               </span>
             ) : null}

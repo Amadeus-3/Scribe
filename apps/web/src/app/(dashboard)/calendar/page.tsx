@@ -80,14 +80,17 @@ export default async function CalendarPage({
   const query = { view, date, channel, stage };
   const href = (patch: Partial<typeof query>) =>
     `/calendar?${new URLSearchParams({ ...query, ...patch })}`;
+  const heading = viewTitle(view, date);
+  const split = heading.lastIndexOf(' ');
   const navClass = buttonClass({ variant: 'secondary', size: 'sm' });
 
   return (
     <div className="space-y-6">
       {working ? <AutoRefresh /> : null}
       <PageHeader
-        eyebrow={activeBrand?.name ?? 'All clients'}
-        title={viewTitle(view, date)}
+        eyebrow={activeBrand ? `Calendar · ${activeBrand.name}` : 'Editorial calendar'}
+        lead={heading.slice(0, split)}
+        title={heading.slice(split + 1)}
         description="Plan posts, videos and articles, then start writing when you are ready."
         actions={
           <Link href="/calendar/share" className={navClass}>

@@ -24,10 +24,7 @@ export function InlineImagesCard({
   canEdit: boolean;
 }) {
   return (
-    <Card
-      title="In-body images"
-      description="Visuals the draft asked for, each tied to a section."
-    >
+    <Card title="In-body images" description="Visuals the draft asked for, each tied to a section.">
       {images.length === 0 ? (
         <div className="grid gap-3">
           <p className="text-[13px] leading-5 text-muted">
@@ -51,20 +48,17 @@ export function InlineImagesCard({
             const src = articleImageUrl(articleId, image.dataBase64, image.id);
             const fileInputId = `inline-image-file-${image.id}`;
             return (
-              <div
-                key={image.id}
-                className="grid gap-3 rounded-[4px] border border-border bg-bg p-3"
-              >
+              <div key={image.id} className="grid gap-3 rounded-xl border border-border bg-bg p-3">
                 <div className="grid grid-cols-[96px_minmax(0,1fr)] gap-3">
                   {src ? (
                     <img
                       src={src}
                       alt={image.alt ?? `In-body image ${index + 1}`}
                       loading="lazy"
-                      className="aspect-[4/3] w-24 rounded-[3px] bg-panel-2 object-cover"
+                      className="aspect-[4/3] w-24 rounded-md bg-panel-2 object-cover"
                     />
                   ) : (
-                    <div className="flex aspect-[4/3] w-24 items-center justify-center rounded-[3px] bg-panel-2 font-mono text-[11px] text-muted">
+                    <div className="flex aspect-[4/3] w-24 items-center justify-center rounded-md bg-panel-2 font-mono text-[11px] text-muted">
                       Image {index + 1}
                     </div>
                   )}
@@ -76,9 +70,7 @@ export function InlineImagesCard({
                       </span>
                       <Badge tone={src ? 'ok' : 'warn'}>{src ? 'added' : 'needed'}</Badge>
                     </div>
-                    {image.alt ? (
-                      <span className="text-fg-soft">Alt text: {image.alt}</span>
-                    ) : null}
+                    {image.alt ? <span className="text-fg-soft">Alt text: {image.alt}</span> : null}
                   </div>
                 </div>
 

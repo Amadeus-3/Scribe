@@ -4,7 +4,7 @@ import { ActionForm } from '@/components/action-form';
 import { Field, inputClass } from '@/components/ui';
 import { forgotPasswordAction } from '@/server/auth-actions';
 
-export const metadata = { title: 'Reset password — Scribe' };
+export const metadata = { title: 'Reset password — Plurafold' };
 
 export default function ForgotPasswordPage() {
   return (

@@ -26,14 +26,16 @@ export default async function SitesPage() {
   return (
     <>
       <PageHeader
-        title="Sites"
+        eyebrow="Manage"
+        lead="Connected"
+        title="sites"
         description={
           activeBrand
             ? `Sites belonging to ${activeBrand.name}.`
             : 'Configure each blog once, then generate and publish articles from its site page.'
         }
       />
-      <div className="grid gap-4 lg:grid-cols-[1fr_360px]">
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
         <Card
           title="Connected blogs"
           description="Open a site to edit its style guide, CMS mapping, keywords, and drafts."

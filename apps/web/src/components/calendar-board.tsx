@@ -23,7 +23,7 @@ const STAGES: Record<CalendarStage, { label: string; edge: string; text: string 
   idea: { label: 'Idea', edge: 'border-l-ink-500 border-dashed', text: 'text-muted' },
   making: { label: 'In progress', edge: 'border-l-accent', text: 'text-accent' },
   review: { label: 'To review', edge: 'border-l-warn', text: 'text-warn' },
-  approved: { label: 'Approved', edge: 'border-l-lime', text: 'text-lime' },
+  approved: { label: 'Approved', edge: 'border-l-ok', text: 'text-ok' },
   posted: { label: 'Posted', edge: 'border-l-fog-500', text: 'text-caption' },
   failed: { label: 'Needs attention', edge: 'border-l-danger', text: 'text-danger' },
 };
@@ -136,21 +136,18 @@ export function CalendarBoard({
       onDragStart={(event) => event.dataTransfer.setData('text/plain', keyOf(entry))}
       onClick={() => setOpenKey(keyOf(entry))}
       className={clsx(
-        'w-full cursor-pointer rounded-[3px] border border-l-[3px] border-border bg-panel-2 px-2 py-1.5 text-left text-xs leading-4 text-fg hover:bg-panel-3',
+        'w-full cursor-pointer rounded-lg border border-l-[3px] border-border bg-panel-2 px-2 py-1.5 text-left text-xs leading-4 text-fg hover:bg-panel-3',
         STAGES[entry.stage].edge,
       )}
     >
-      <span className="flex flex-wrap items-center justify-between gap-x-2 whitespace-nowrap font-mono text-[10px]">
+      <span className="flex flex-wrap items-center justify-between gap-x-2 text-[11px]">
         <span className="text-muted">{FORMAT_LABELS[entry.format]}</span>
         <span className={STAGES[entry.stage].text}>{STAGES[entry.stage].label}</span>
       </span>
       <span className="mt-0.5 line-clamp-2 font-medium">{entry.title}</span>
       {entry.client ? (
         <span
-          className={clsx(
-            'mt-0.5 block',
-            entry.client === 'APPROVED' ? 'text-accent' : 'text-warn',
-          )}
+          className={clsx('mt-0.5 block', entry.client === 'APPROVED' ? 'text-ok' : 'text-warn')}
         >
           {CLIENT_LABELS[entry.client]}
         </span>
@@ -188,21 +185,21 @@ export function CalendarBoard({
             Write all ideas shown ({ideas.length})
           </button>
         ) : null}
-        <p role="status" className="text-xs text-accent">
+        <p role="status" className="text-xs text-ok">
           {notice}
         </p>
       </div>
       {error ? (
         <p
           role="alert"
-          className="rounded-[4px] border border-danger bg-danger/8 px-3 py-2 text-[13px] text-fg"
+          className="rounded-xl border border-danger bg-danger/8 px-3 py-2 text-[13px] text-fg"
         >
           {error}
         </p>
       ) : null}
 
       {/* Wide screens: the grid. */}
-      <div className="hidden md:block">
+      <div className="studio-calendar hidden md:block">
         <div className="grid grid-cols-7 border-l border-t border-border" aria-hidden="true">
           {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((name) => (
             <div
@@ -232,7 +229,7 @@ export function CalendarBoard({
                   className={clsx(
                     'font-mono text-[11px]',
                     day.date === today
-                      ? 'rounded-[3px] bg-paper px-1.5 py-0.5 font-bold text-ink-950'
+                      ? 'studio-today'
                       : day.inMonth
                         ? 'text-fg-soft'
                         : 'text-caption',
@@ -245,7 +242,7 @@ export function CalendarBoard({
                     type="button"
                     aria-label={`Add to ${longDay(day.date)}`}
                     onClick={() => setPlanDate(day.date)}
-                    className="size-6 cursor-pointer rounded-[3px] text-muted opacity-0 hover:bg-panel-3 hover:text-fg focus-visible:opacity-100 group-hover:opacity-100"
+                    className="size-6 cursor-pointer rounded-lg text-muted pointer-fine:opacity-0 hover:bg-panel-3 hover:text-fg focus-visible:opacity-100 group-hover:opacity-100"
                   >
                     +
                   </button>
@@ -276,7 +273,7 @@ export function CalendarBoard({
         aria-label="Without a date"
         {...dropProps(null)}
         className={clsx(
-          'rounded-[4px] border border-border bg-panel p-4',
+          'studio-surface border border-border bg-panel p-4',
           dropTarget === 'tray' && 'outline-2 -outline-offset-2 outline-accent',
         )}
       >
@@ -366,7 +363,7 @@ function Dialog({
         // The dialog itself is only hit when the click lands on the backdrop.
         if (event.target === ref.current) onClose();
       }}
-      className="m-auto w-[min(480px,calc(100vw-2rem))] rounded-[4px] border border-border bg-panel p-0 text-fg backdrop:bg-ink-950/70"
+      className="m-auto w-[min(480px,calc(100vw-2rem))] studio-surface border border-border bg-panel p-0 text-fg backdrop:bg-ink-950/70"
     >
       <div className="space-y-4 p-5">
         <div className="flex items-start justify-between gap-3">
@@ -424,7 +421,7 @@ function EntryDetails({
         ) : null}
       </div>
       {entry.problem ? (
-        <p className="rounded-[4px] border border-danger bg-danger/8 px-3 py-2 text-[13px] text-fg">
+        <p className="rounded-xl border border-danger bg-danger/8 px-3 py-2 text-[13px] text-fg">
           {entry.problem}
         </p>
       ) : null}

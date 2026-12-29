@@ -38,22 +38,19 @@ export function InlineActionForm({
         </button>
       </div>
       {state.error ? (
-        <span
-          role="alert"
-          className="inline-flex items-center gap-1.5 text-xs text-danger"
-        >
-          <CrossMark size={9} color="#FF6B57" />
+        <span role="alert" className="inline-flex items-center gap-1.5 text-xs text-danger">
+          <CrossMark size={9} color="var(--color-danger)" />
           <span>{state.error}</span>
         </span>
       ) : null}
       {state.ok && state.message ? (
-        <span role="status" className="inline-flex items-center gap-1.5 text-xs text-accent">
+        <span role="status" className="inline-flex items-center gap-1.5 text-xs text-ok">
           <svg
             width="12"
             height="12"
             viewBox="0 0 24 24"
             fill="none"
-            stroke="#7CC8F0"
+            stroke="var(--color-ok)"
             strokeWidth="3"
             aria-hidden="true"
             className="shrink-0"
@@ -64,7 +61,7 @@ export function InlineActionForm({
         </span>
       ) : null}
       {state.ok && state.detail ? (
-        <code className="block max-w-md select-all break-all rounded-[4px] border border-border bg-panel-2 px-2.5 py-1.5 font-mono text-xs text-fg">
+        <code className="block max-w-md select-all break-all rounded-xl border border-border bg-panel-2 px-2.5 py-1.5 font-mono text-xs text-fg">
           {state.detail}
         </code>
       ) : null}

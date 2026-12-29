@@ -10,7 +10,7 @@ const STATUS_LABEL: Record<SeoCheckStatus, string> = {
 };
 
 const STATUS_COLOR: Record<SeoCheckStatus, string> = {
-  pass: 'text-accent',
+  pass: 'text-ok',
   warn: 'text-warn',
   fail: 'text-danger',
 };
@@ -22,9 +22,9 @@ const VERDICT_LABEL: Record<SeoCheckStatus, string> = {
 };
 
 const RING_COLOR: Record<SeoCheckStatus, string> = {
-  pass: '#7CC8F0',
-  warn: '#F5B53D',
-  fail: '#FF6B57',
+  pass: 'var(--color-ok)',
+  warn: 'var(--color-warn)',
+  fail: 'var(--color-danger)',
 };
 
 /**
@@ -58,7 +58,7 @@ export function SeoScoreCard({ report }: { report: SeoReport | null }) {
           aria-label={`SEO score ${report.score} out of 100`}
           className="flex size-[76px] shrink-0 items-center justify-center rounded-full"
           style={{
-            background: `conic-gradient(${ringHex} 0 ${ringPct}%, #1E2230 ${ringPct}% 100%)`,
+            background: `conic-gradient(${ringHex} 0 ${ringPct}%, var(--color-panel-2) ${ringPct}% 100%)`,
           }}
         >
           <div className="flex size-[62px] items-center justify-center rounded-full bg-panel font-mono text-[22px] font-medium text-fg">

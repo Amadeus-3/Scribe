@@ -29,6 +29,7 @@ export default async function BrandDetailPage({ params }: { params: Promise<{ id
   return (
     <>
       <PageHeader
+        eyebrow="Brand"
         title={brand.name}
         description={brand.primaryUrl}
         actions={
@@ -47,7 +48,7 @@ export default async function BrandDetailPage({ params }: { params: Promise<{ id
         }
       />
 
-      <div className="grid gap-4 lg:grid-cols-[1fr_380px]">
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
         <Card title="Brand settings" description="The name, website and languages of this brand.">
           {canEdit ? (
             <ActionForm action={updateBrandAction.bind(null, brand.id)} submitLabel="Save brand">

@@ -1,3 +1,4 @@
+import { NextResponse } from 'next/server';
 import type { NextAuthConfig } from 'next-auth';
 
 /**
@@ -35,6 +36,15 @@ export const authConfig = {
   providers: [],
   callbacks: {
     authorized({ auth, request }) {
+      // The public studio overview has its own layout. Keep signed-in home
+      // requests and all server actions on the protected dashboard route.
+      const { pathname } = request.nextUrl;
+      if (pathname === '/welcome' || pathname === '/icon.svg') return true;
+      if (!auth?.user && pathname === '/' && ['GET', 'HEAD'].includes(request.method)) {
+        const url = request.nextUrl.clone();
+        url.pathname = '/welcome';
+        return NextResponse.rewrite(url);
+      }
       if (isPublicPath(request.nextUrl.pathname)) return true;
       return !!auth?.user;
     },

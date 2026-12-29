@@ -5,7 +5,7 @@ import { ActionForm } from '@/components/action-form';
 import { Field, inputClass } from '@/components/ui';
 import { resetPasswordAction } from '@/server/auth-actions';
 
-export const metadata = { title: 'Set a new password — Scribe' };
+export const metadata = { title: 'Set a new password — Plurafold' };
 
 export default async function ResetPasswordPage({
   searchParams,

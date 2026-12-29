@@ -13,14 +13,15 @@ import { inboxCount } from '@/lib/inbox';
 import { signOutAction } from '@/server/auth-actions';
 import { BrandSwitcher } from '@/components/brand-switcher';
 import { DashboardSidebar } from '@/components/dashboard-sidebar';
-import { Badge, buttonClass } from '@/components/ui';
+import { StudioIcon } from '@/components/studio-icons';
+import '@/app/studio.css';
 
 export default async function DashboardLayout({ children }: { children: ReactNode }) {
   const actor = await requireActor();
   const [user, brandContext] = await Promise.all([
     prisma.user.findUnique({
       where: { id: actor.id },
-      select: { email: true },
+      select: { email: true, name: true },
     }),
     getActiveBrandContext(actor),
   ]);
@@ -42,7 +43,7 @@ export default async function DashboardLayout({ children }: { children: ReactNod
   ]);
 
   return (
-    <div className="min-h-dvh bg-bg text-fg lg:flex">
+    <div className="studio min-h-dvh bg-bg text-fg lg:flex">
       <DashboardSidebar
         inboxCount={inboxCount(
           pendingArticles + pendingAssets,
@@ -52,7 +53,7 @@ export default async function DashboardLayout({ children }: { children: ReactNod
         autopilotEnabled={settings.autopilot_enabled}
       />
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-2.5 sm:px-7">
+        <header className="studio-bar">
           {/* With a single brand there is nothing to switch between. */}
           {STUDIO_ENABLED || brandContext.brands.length > 1 ? (
             <BrandSwitcher
@@ -60,26 +61,29 @@ export default async function DashboardLayout({ children }: { children: ReactNod
               activeBrandId={brandContext.activeBrandId}
             />
           ) : null}
-          <div className="ml-auto flex items-center gap-3.5 text-[13px] text-muted">
-            <Badge tone="pill">{actor.role}</Badge>
-            <span className="hidden max-w-[220px] truncate sm:inline">{user?.email}</span>
+          <div className="studio-user">
+            <span className="studio-avatar" aria-hidden="true">
+              {(user?.name?.trim() || user?.email || 'P').slice(0, 1).toUpperCase()}
+            </span>
+            <div className="hidden sm:grid">
+              <span className="max-w-[210px] truncate font-semibold text-sm" title={user?.email}>
+                {user?.name || user?.email}
+              </span>
+              <span className="text-xs text-muted capitalize">{actor.role.toLowerCase()}</span>
+            </div>
             <form action={signOutAction}>
               <button
                 type="submit"
-                className={buttonClass({
-                  variant: 'secondary',
-                  size: 'sm',
-                  className: 'bg-transparent',
-                })}
+                title="Sign out"
+                aria-label="Sign out"
+                className="flex items-center justify-center size-11 rounded-full hover:bg-panel-2 text-muted hover:text-fg"
               >
-                Sign out
+                <StudioIcon name="signout" size={17} />
               </button>
             </form>
           </div>
         </header>
-        <main className="mx-auto w-full max-w-[1240px] flex-1 min-w-0 px-4 py-6 sm:px-7 sm:py-8">
-          {children}
-        </main>
+        <main className="studio-main mx-auto w-full min-w-0 flex-1">{children}</main>
       </div>
     </div>
   );

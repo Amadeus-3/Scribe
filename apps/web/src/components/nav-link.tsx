@@ -2,48 +2,37 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import clsx from 'clsx';
-import type { ReactNode } from 'react';
-import { CaretIndicator } from '@/components/brand';
+import { StudioIcon, type StudioIconName } from './studio-icons';
 
 export function NavLink({
   href,
-  children,
+  label,
+  icon,
   badge,
-  alsoActiveOn = [],
   onNavigate,
 }: {
   href: string;
-  children: ReactNode;
+  label: string;
+  icon: StudioIconName;
   badge?: number;
-  /** Pages reached from this one that have no menu entry of their own. */
-  alsoActiveOn?: string[];
-  onNavigate?: () => void;
+  onNavigate: () => void;
 }) {
-  const pathname = usePathname();
-  const active = [href, ...alsoActiveOn].some((path) => pathname.startsWith(path));
-
+  const path = usePathname();
+  const active =
+    path === href ||
+    path.startsWith(href + '/') ||
+    (href === '/settings' && ['/team', '/audit'].includes(path));
   return (
     <Link
       href={href}
       aria-current={active ? 'page' : undefined}
       onClick={onNavigate}
-      className={clsx(
-        'flex min-h-11 items-center justify-between gap-2 rounded-[4px] text-sm transition',
-        active
-          ? 'bg-panel-2 px-2.5 font-semibold text-fg'
-          : 'pl-[30px] pr-2.5 text-fg-soft hover:bg-panel-2/60 hover:text-fg',
-      )}
+      className="studio-nav-link"
     >
-      <span className="flex min-w-0 items-center gap-2.5">
-        {active ? <CaretIndicator size={10} /> : null}
-        <span className="truncate">{children}</span>
-      </span>
-      {typeof badge === 'number' && badge > 0 ? (
-        <span
-          aria-label={`${badge} waiting`}
-          className="rounded-[3px] bg-warn px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none text-ink-950"
-        >
+      <StudioIcon name={icon} />
+      {label}
+      {badge ? (
+        <span className="studio-count" aria-label={badge + ' waiting'}>
           {badge}
         </span>
       ) : null}

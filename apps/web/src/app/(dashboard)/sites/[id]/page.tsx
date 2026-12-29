@@ -51,6 +51,7 @@ export default async function SiteDetailPage({
   return (
     <>
       <PageHeader
+        eyebrow="Site"
         title={site.name}
         description={site.baseUrl}
         actions={
@@ -71,7 +72,9 @@ export default async function SiteDetailPage({
             aria-current={tab === name ? 'page' : undefined}
             className={clsx(
               'inline-flex min-h-11 items-center gap-2 border-b-2 px-4 text-sm font-bold no-underline transition',
-              tab === name ? 'border-paper text-fg' : 'border-transparent text-muted hover:text-fg',
+              tab === name
+                ? 'border-accent text-fg'
+                : 'border-transparent text-muted hover:text-fg',
             )}
           >
             {labels[name]}
@@ -87,7 +90,7 @@ export default async function SiteDetailPage({
       </nav>
 
       {missing.length > 0 ? (
-        <p className="mb-4 rounded-[4px] border border-warn bg-warn/10 px-4 py-3 text-sm leading-6 text-fg">
+        <p className="mb-4 rounded-xl border border-warn-line bg-warn-soft px-4 py-3 text-sm leading-6 text-fg">
           Still to do for this site: {missing.join(' and ')}.
           {tab !== 'setup' ? (
             <>

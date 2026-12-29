@@ -13,7 +13,7 @@ import { CrossMark } from '@/components/brand';
 import { OAuthConsentForm } from '@/components/oauth-consent-form';
 import { Badge, buttonClass } from '@/components/ui';
 
-export const metadata = { title: 'Authorize MCP Client — Scribe' };
+export const metadata = { title: 'Authorize MCP Client — Plurafold' };
 export const dynamic = 'force-dynamic';
 
 function firstString(value: string | string[] | undefined): string | undefined {
@@ -75,9 +75,9 @@ export default async function OAuthAuthorizePage({
       >
         <p
           role="alert"
-          className="flex items-start gap-2 rounded-[4px] border border-danger bg-danger/8 px-3 py-2 text-[13px] text-fg"
+          className="flex items-start gap-2 rounded-xl border border-danger bg-danger/8 px-3 py-2 text-[13px] text-fg"
         >
-          <CrossMark size={10} color="#FF6B57" className="mt-1" />
+          <CrossMark size={10} color="var(--color-danger)" className="mt-1" />
           <span>{message}</span>
         </p>
       </AuthShell>
@@ -112,7 +112,7 @@ export default async function OAuthAuthorizePage({
   return (
     <AuthShell
       eyebrow="MCP client consent"
-      title="Give an app access to Scribe?"
+      title="Give an app access to Plurafold?"
       footer={
         <span>
           Signed in as <span className="text-fg">{user.email}</span>{' '}
@@ -122,7 +122,7 @@ export default async function OAuthAuthorizePage({
         </span>
       }
     >
-      <div className="rounded-[4px] border border-border bg-panel p-5">
+      <div className="studio-surface border border-border bg-panel p-5">
         <div className="mb-4 border-b border-border pb-4">
           <div className="text-[13px] text-muted">Access goes to</div>
           <div className="mt-0.5 break-all text-xl font-bold text-fg">{host}</div>

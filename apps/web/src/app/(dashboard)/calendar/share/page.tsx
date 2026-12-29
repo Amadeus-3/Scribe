@@ -45,7 +45,8 @@ export default async function ClientSharePage() {
     <div className="space-y-6">
       <PageHeader
         eyebrow={brand?.name ?? 'All clients'}
-        title="Client approval"
+        lead="Client"
+        title="approval"
         description="Send your client one private link. They look, approve or ask for changes, without an account."
         actions={
           <Link href="/calendar" className={buttonClass({ variant: 'secondary', size: 'sm' })}>
@@ -54,7 +55,7 @@ export default async function ClientSharePage() {
         }
       />
 
-      <div className="grid items-start gap-4 lg:grid-cols-[380px_1fr]">
+      <div className="grid items-start gap-4 xl:grid-cols-[380px_minmax(0,1fr)]">
         {canManage ? (
           <Card
             title="New link"
@@ -126,11 +127,11 @@ function PiecePicker({ candidates }: { candidates: ShareCandidate[] }) {
   return (
     <fieldset className="min-w-0">
       <legend className="mb-1.5 text-[13px] font-semibold">Pieces</legend>
-      <div className="max-h-80 space-y-1 overflow-y-auto rounded-[4px] border border-border p-2">
+      <div className="max-h-80 space-y-1 overflow-y-auto rounded-xl border border-border p-2">
         {candidates.map((piece) => (
           <label
             key={`${piece.type}:${piece.id}`}
-            className="flex min-h-11 cursor-pointer items-center gap-3 rounded-[3px] px-2 py-1.5 text-sm hover:bg-panel-2"
+            className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg px-2 py-1.5 text-sm hover:bg-panel-2"
           >
             <input
               type="checkbox"
@@ -165,7 +166,7 @@ function ShareRow({
 }) {
   const approved = share.pieces.filter((piece) => piece.answer?.decision === 'APPROVED').length;
   return (
-    <li className="rounded-[4px] border border-border bg-bg p-4">
+    <li className="rounded-xl border border-border bg-bg p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="font-semibold text-fg">{share.title}</h3>

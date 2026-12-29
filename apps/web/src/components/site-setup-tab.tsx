@@ -88,7 +88,7 @@ export async function SiteSetupTab({ actor, site }: { actor: Actor; site: SiteDT
             <input type="hidden" name="cmsType" value="WORDPRESS" />
             <p className="text-sm text-muted">
               In WordPress, sign in as an Author or Editor (not an administrator), open Profile, and
-              add a password named Scribe under Application Passwords.
+              add a password named Plurafold under Application Passwords.
             </p>
             <Field
               label="WordPress username"
@@ -580,21 +580,21 @@ export async function SiteSetupTab({ actor, site }: { actor: Actor; site: SiteDT
                   className={inputClass}
                 />
               </Field>
-              <label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-[4px] border border-border-field bg-bg px-3 py-2 text-sm">
+              <label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-xl border border-border-field bg-bg px-3 py-2 text-sm">
                 <input
                   type="checkbox"
                   name="discoveryEnabled"
                   defaultChecked={site.discoveryEnabled}
-                  className="size-4 accent-[#7CC8F0]"
+                  className="size-4 accent-accent"
                 />
                 <span>Include in the weekly auto-discovery run</span>
               </label>
-              <label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-[4px] border border-border-field bg-bg px-3 py-2 text-sm">
+              <label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-xl border border-border-field bg-bg px-3 py-2 text-sm">
                 <input
                   type="checkbox"
                   name="autopilotEnabled"
                   defaultChecked={site.autopilotEnabled}
-                  className="size-4 accent-[#7CC8F0]"
+                  className="size-4 accent-accent"
                 />
                 <span>Let autopilot draft articles for this site</span>
               </label>

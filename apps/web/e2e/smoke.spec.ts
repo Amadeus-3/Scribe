@@ -2,8 +2,17 @@ import { test, expect } from '@playwright/test';
 
 // Checks that need no account and no AI: the app boots, the dashboard is
 // closed to visitors, and client links fail closed.
-test('signed-out visitors land on the sign-in page', async ({ page }) => {
+test('signed-out visitors can preview the studio and reach sign-in', async ({ page }) => {
   await page.goto('/');
+  await expect(page).toHaveTitle('Plurafold — AI content studio');
+  await expect(page.getByRole('banner').getByRole('link', { name: 'Plurafold home' })).toHaveText(
+    'Plurafold',
+  );
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('One idea.');
+  await page.getByRole('button', { name: 'Preview Article' }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('link', { name: 'Sign in', exact: true }).click();
   await expect(page).toHaveURL(/\/login/);
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
 });
@@ -31,4 +40,23 @@ test('an unknown client link shows one neutral message and hides itself', async 
   expect(response.headers()['x-robots-tag']).toContain('noindex');
   const file = await request.get(`/api/client/${'x'.repeat(43)}/media/anything`);
   expect(file.status()).toBe(404);
+});
+
+test('mobile visitors can explore formats and step through the overview without autoplay', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/welcome');
+  await page.getByRole('button', { name: 'Menu' }).click();
+  await page.getByText('Formats', { exact: true }).click();
+  await page.getByRole('button', { name: 'Slide deck' }).click();
+  await expect(page.getByRole('dialog', { name: 'Slide deck' })).toBeVisible();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('dialog', { name: 'Social post' })).toBeVisible();
+  await page.getByRole('button', { name: 'Close' }).click();
+  await page.getByRole('button', { name: 'Watch overview' }).click();
+  await expect(page.getByRole('button', { name: 'Play overview' })).toBeVisible();
+  await page.getByRole('button', { name: 'Next' }).click();
+  await expect(page.getByRole('dialog', { name: 'Build the campaign.' })).toBeVisible();
 });

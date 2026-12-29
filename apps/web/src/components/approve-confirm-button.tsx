@@ -82,14 +82,14 @@ export function ApproveConfirmButton({
   return (
     <>
       <button type="button" onClick={openDialog} className={buttonClass({ variant: 'approve' })}>
-        <CaretIndicator size={14} color="#0D0F14" strokeWidth={9} />
+        <CaretIndicator size={14} />
         <span className="sm:hidden">{shortLabel}</span>
         <span className="hidden sm:inline">{fullLabel}</span>
       </button>
 
       {open ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-bg/80 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink-950/55 backdrop-blur-sm p-4"
           onClick={() => {
             if (!pending) setOpen(false);
           }}
@@ -98,7 +98,7 @@ export function ApproveConfirmButton({
             role="dialog"
             aria-modal="true"
             aria-labelledby="approve-dlg-title"
-            className="grid w-full max-w-[440px] gap-4 rounded-[6px] border border-border-field bg-panel-2 p-6 shadow-[0_24px_64px_rgba(0,0,0,0.5)]"
+            className="grid w-full max-w-[440px] gap-4 rounded-3xl border border-border bg-panel p-6 shadow-xl max-h-[90dvh] overflow-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <h2
@@ -143,9 +143,9 @@ export function ApproveConfirmButton({
             {state.error ? (
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded-[4px] border border-danger bg-danger/10 px-3 py-2 text-xs text-fg"
+                className="flex items-start gap-2 rounded-xl border border-danger bg-danger/10 px-3 py-2 text-xs text-fg"
               >
-                <CrossMark size={10} color="#FF6B57" className="mt-1" />
+                <CrossMark size={10} color="var(--color-danger)" className="mt-1" />
                 <span>{state.error}</span>
               </div>
             ) : null}

@@ -66,16 +66,16 @@ export function OAuthConsentForm({
       {error ? (
         <p
           role="alert"
-          className="inline-flex items-start gap-2 rounded-[4px] border border-danger bg-danger/8 px-3 py-2 text-[13px] text-fg"
+          className="inline-flex items-start gap-2 rounded-xl border border-danger bg-danger/8 px-3 py-2 text-[13px] text-fg"
         >
-          <CrossMark size={10} color="#FF6B57" className="mt-1" />
+          <CrossMark size={10} color="var(--color-danger)" className="mt-1" />
           <span>{error}</span>
         </p>
       ) : null}
       {redirectUrl ? (
         <p
           role="status"
-          className="rounded-[4px] border border-border-field px-3 py-2 text-[13px] text-accent"
+          className="rounded-xl border border-border-field px-3 py-2 text-[13px] text-accent"
         >
           Returning you to {clientName}…
         </p>

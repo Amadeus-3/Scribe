@@ -5,7 +5,7 @@ import { ActionForm } from '@/components/action-form';
 import { Field, inputClass } from '@/components/ui';
 import { setupAction } from '@/server/auth-actions';
 
-export const metadata = { title: 'Set up Scribe' };
+export const metadata = { title: 'Set up Plurafold' };
 export const dynamic = 'force-dynamic';
 
 /**
@@ -20,7 +20,7 @@ export default async function SetupPage() {
   return (
     <AuthShell
       title="Create the administrator account"
-      description="This Scribe instance has no accounts yet. The account you create here is the administrator; it can invite everyone else from the Team page."
+      description="This Plurafold instance has no accounts yet. The account you create here is the administrator; it can invite everyone else from the Team page."
       footer="Finish this now: until an administrator exists, anyone who can reach this address could claim it."
     >
       <ActionForm action={setupAction} submitLabel="Create account and sign in">
