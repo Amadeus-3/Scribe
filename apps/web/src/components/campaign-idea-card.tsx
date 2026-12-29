@@ -17,6 +17,7 @@ const growingClass = 'field-sizing-content resize-none py-2.5';
 export type ChannelOptions = Record<string, Array<{ id: string; label: string }>>;
 
 const OVERLAP_LABELS: Record<IdeaOverlap['with'], string> = {
+  taken: 'This keyword already has an article, so change the keyword or untick this',
   article: 'Close to an existing article',
   waiting: 'Close to a topic already waiting on the site',
   piece: 'Close to an existing piece',
@@ -41,15 +42,22 @@ export function CampaignIdeaCard({
   });
   const formRef = useRef<HTMLFormElement>(null);
   const id = useId();
-  // Creating ends in a redirect, and a redirect from an action keeps the scroll
-  // position: the campaign would open halfway down, past any problem it reports.
-  const leaving = useRef(false);
+  // Either button removes this card, and what the person was looking at with it.
+  // A new campaign must open at its top, where it reports any problem: a redirect
+  // from an action keeps the scroll position. After "Not this one" the focus goes
+  // to the heading, which says how many ideas are left.
+  const leaving = useRef<'created' | 'dismissed' | null>(null);
   useEffect(() => {
-    leaving.current = creating;
-  }, [creating]);
+    leaving.current = creating ? 'created' : dismissing ? 'dismissed' : null;
+  }, [creating, dismissing]);
   useEffect(
     () => () => {
-      if (leaving.current) window.scrollTo(0, 0);
+      if (leaving.current === 'created') window.scrollTo(0, 0);
+      if (leaving.current === 'dismissed') {
+        (
+          document.getElementById('ideas-heading') ?? document.getElementById('idea-brand')
+        )?.focus();
+      }
     },
     [],
   );

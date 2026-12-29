@@ -42,7 +42,8 @@ export const SuggestCampaignIdeasInputSchema = z.object({
 
 /** Existing work a piece comes close to. */
 export interface IdeaOverlap {
-  with: 'article' | 'waiting' | 'piece';
+  /** `taken`: its exact keyword has an article, so it cannot be created as it is. */
+  with: 'taken' | 'article' | 'waiting' | 'piece';
   title: string;
 }
 
@@ -205,6 +206,8 @@ export async function listCampaignIdeas(
 }
 
 interface ExistingWork {
+  /** Every keyword with an article, dropped ones included, by lower-case term. */
+  taken: Map<string, string>;
   articles: string[];
   waiting: string[];
   pieces: string[];
@@ -215,8 +218,8 @@ async function loadExistingWork(db: Db, brandId: string): Promise<ExistingWork> 
   const [posts, articles, keywords, assets] = await Promise.all([
     db.sitePost.findMany({ where: { site }, select: { title: true } }),
     db.article.findMany({
-      where: { site, status: { notIn: ['REJECTED', 'ARCHIVED'] } },
-      select: { title: true, keyword: { select: { term: true } } },
+      where: { site },
+      select: { title: true, status: true, keyword: { select: { term: true } } },
     }),
     db.keyword.findMany({
       where: { site, status: { in: ['QUEUED', 'IN_PROGRESS'] }, article: { is: null } },
@@ -228,8 +231,13 @@ async function loadExistingWork(db: Db, brandId: string): Promise<ExistingWork> 
     }),
   ]);
   return {
+    taken: new Map(
+      articles.map(({ title, keyword }) => [keyword.term.toLowerCase(), title ?? keyword.term]),
+    ),
     articles: [
-      ...articles.flatMap(({ title, keyword }) => [title ?? keyword.term, keyword.term]),
+      ...articles
+        .filter(({ status }) => status !== 'REJECTED' && status !== 'ARCHIVED')
+        .flatMap(({ title, keyword }) => [title ?? keyword.term, keyword.term]),
       ...posts.map(({ title }) => title),
       ...keywords.filter(({ status }) => status === 'IN_PROGRESS').map(({ term }) => term),
     ],
@@ -244,12 +252,14 @@ function findOverlap(piece: IdeaPiece, work: ExistingWork): IdeaOverlap | null {
     const title = closestTitle([piece.title], work.pieces);
     return title ? { with: 'piece', title } : null;
   }
-  const phrases = [piece.title, piece.searchPhrase ?? piece.title];
+  const keyword = piece.searchPhrase ?? piece.title;
+  const taken = work.taken.get(keyword.toLowerCase());
+  if (taken) return { with: 'taken', title: taken };
+  const phrases = [piece.title, keyword];
   const article = closestTitle(phrases, work.articles);
   if (article) return { with: 'article', title: article };
-  const phrase = piece.searchPhrase?.toLowerCase();
   // Writing the very topic that waits is what the queue is for.
-  if (work.waiting.some((term) => term.toLowerCase() === phrase)) return null;
+  if (work.waiting.some((term) => term.toLowerCase() === keyword.toLowerCase())) return null;
   const waiting = closestTitle(phrases, work.waiting);
   return waiting ? { with: 'waiting', title: waiting } : null;
 }
@@ -279,6 +289,8 @@ const GONE_MESSAGE = 'This idea was already used or dismissed. Refresh the page.
 /** Compare-and-set, so two clicks can never act on one idea twice. */
 async function settleIdea(
   tx: Prisma.TransactionClient,
+  actor: Actor,
+  tenant: { organizationId: string; brandId: string },
   suggestionId: string,
   to: 'used' | 'dismissed',
 ): Promise<void> {
@@ -287,6 +299,13 @@ async function settleIdea(
     data: { status: to },
   });
   if (count !== 1) throw new UserFacingError(GONE_MESSAGE);
+  await recordAudit(tx, {
+    ...auditActorFields(actor),
+    action: to === 'used' ? 'campaign.ideaUsed' : 'campaign.ideaDismissed',
+    entityType: 'CampaignSuggestion',
+    entityId: suggestionId,
+    ...tenant,
+  });
 }
 
 export async function dismissCampaignIdea(
@@ -297,16 +316,7 @@ export async function dismissCampaignIdea(
 ): Promise<void> {
   const tenant = await assertIdeaInScope(db, suggestionId, resolveScope(actor, scope));
   authorize(actor, 'campaign.create', tenant);
-  await db.$transaction(async (tx) => {
-    await settleIdea(tx, suggestionId, 'dismissed');
-    await recordAudit(tx, {
-      ...auditActorFields(actor),
-      action: 'campaign.ideaDismissed',
-      entityType: 'CampaignSuggestion',
-      entityId: suggestionId,
-      ...tenant,
-    });
-  });
+  await db.$transaction((tx) => settleIdea(tx, actor, tenant, suggestionId, 'dismissed'));
 }
 
 export const CreateCampaignFromIdeaInputSchema = z.object({
@@ -391,7 +401,7 @@ export async function createCampaignFromIdea(
   });
 
   return db.$transaction(async (tx) => {
-    await settleIdea(tx, suggestionId, 'used');
+    await settleIdea(tx, actor, tenant, suggestionId, 'used');
     const campaign = await insertCampaign(tx, actor, tenant, input);
     const claimed: ClaimedKeyword[] = [];
     for (const { title, angle, searchPhrase } of articles) {
@@ -405,7 +415,12 @@ export async function createCampaignFromIdea(
             { term: searchPhrase ?? title },
             {
               campaignId: campaign.id,
-              notes: [`Working title: ${title}`, angle ? `What it should say: ${angle}` : '']
+              notes: [
+                `Working title: ${title}`,
+                angle ? `What it should say: ${angle}` : '',
+                // A style guide need not name a language, and this may not be the usual one.
+                `Write it in the language "${idea.language}".`,
+              ]
                 .filter(Boolean)
                 .join('\n'),
             },

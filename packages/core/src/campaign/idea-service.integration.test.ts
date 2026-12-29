@@ -1,8 +1,12 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { ZodError } from 'zod';
 import type { ChatFetch } from '../ai/openrouter-chat';
 import type { Actor } from '../auth/authorize';
 import { AuthorizationError } from '../auth/authorize';
+import { ensureCampaignBrief } from '../assets/content-service';
 import { systemActorFor } from '../auth/system-actor';
+import { saveBrandKit } from '../brand/brand-kit-service';
+import { defaultBrandKitSnapshot } from '../brand/schemas';
 import { BudgetExceededError } from '../cost/usage';
 import { setSetting } from '../domain/settings';
 import { CrossTenantAccessError } from '../tenancy/scope';
@@ -184,6 +188,38 @@ describe('suggestCampaignIdeas', () => {
     expect(ai.prompts.join()).not.toContain('Professionals and decision-makers');
   });
 
+  it('always shows the model what the client never says, however long the kit is', async () => {
+    const long = (text: string) => `${text} ${'and more detail '.repeat(40)}`;
+    const kit = defaultBrandKitSnapshot();
+    kit.context.summary = long('Teaches money basics');
+    kit.context.offerings = Array.from({ length: 10 }, (_, i) => ({
+      name: `Course ${i}`,
+      description: long('A course'),
+    }));
+    kit.context.restrictedClaims = ['guaranteed returns'];
+    kit.voice.bannedPhrases = ['get rich quick'];
+    await saveBrandKit(db, admin, brandId, kit);
+    await db.styleGuide.update({
+      where: { siteId },
+      data: {
+        businessContext: long('Money basics').repeat(10),
+        excludedTopics: ['crypto trading'],
+        bannedPhrases: ['financial freedom'],
+      },
+    });
+
+    const ai = provider();
+    await suggest(ai);
+    for (const limit of [
+      'guaranteed returns',
+      'get rich quick',
+      'crypto trading',
+      'financial freedom',
+    ]) {
+      expect(ai.prompts[0]).toContain(limit);
+    }
+  });
+
   it('asks for a goal instead of guessing about a brand it knows nothing about', async () => {
     const empty = await createTestBrand(db, { organizationId: ORG_A, name: 'New client' });
     const ai = provider([answeredIdea('One', [POST])]);
@@ -253,6 +289,20 @@ describe('listCampaignIdeas', () => {
       { with: 'waiting', title: 'hsa contribution limits' },
       // The very topic that is waiting: writing it is the point.
       null,
+      null,
+    ]);
+  });
+
+  it('warns that a keyword is taken, even when its article was dropped', async () => {
+    const taken = await db.keyword.create({
+      data: { siteId, term: 'Sinking funds', status: 'DONE' },
+    });
+    await db.article.create({
+      data: { siteId, keywordId: taken.id, title: 'Rejected draft', status: 'REJECTED' },
+    });
+    // Creating this article would be refused, so the card has to say so first.
+    expect((await savedIdea()).pieces.map(({ overlap }) => overlap)).toEqual([
+      { with: 'taken', title: 'Rejected draft' },
       null,
     ]);
   });
@@ -327,10 +377,50 @@ describe('createCampaignFromIdea', () => {
     expect(keyword).toMatchObject({ campaignId: campaign.id, status: 'IN_PROGRESS' });
     expect(keyword.notes).toContain('My article');
     expect(keyword.notes).toContain('What to set aside each month.');
+    expect(keyword.notes).toContain('"fr"');
     expect(await listCampaignIdeas(db, admin)).toEqual([]);
     expect(await auditActions()).toEqual(
-      expect.arrayContaining(['campaign.created', 'article.requested']),
+      expect.arrayContaining(['campaign.ideaUsed', 'campaign.created', 'article.requested']),
     );
+  });
+
+  it('hands the idea to the brief writer as reference, since a model wrote it', async () => {
+    const { campaign } = await create(await savedIdea(), edited());
+    let prompt = '';
+    const brief = {
+      angle: 'Trace it',
+      audience: 'Savers',
+      coreMessage: 'Money leaves quietly.',
+      keyPoints: ['Rent', 'Food', 'Bills'],
+      ctaText: 'Start today',
+    };
+    await ensureCampaignBrief(db, systemActorFor(ORG_A), campaign.id, {
+      openRouterApiKey: 'test-key',
+      textFetchFn: async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as { messages: Array<{ content: string }> };
+        prompt = body.messages.at(-1)?.content ?? '';
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          text: async () => '',
+          json: async () => ({
+            choices: [{ message: { content: JSON.stringify(brief) }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 10, completion_tokens: 10 },
+          }),
+        };
+      },
+    });
+    expect(prompt).toContain('<reference name="accepted idea">\nTrace one month.');
+    expect(prompt).not.toContain('What the client team asked for');
+  });
+
+  it('says in plain words what to do when every piece is unticked', async () => {
+    const error: unknown = await create(await savedIdea(), edited([])).catch((e: unknown) => e);
+    const messages = error instanceof ZodError ? error.issues.map(({ message }) => message) : [];
+    expect(messages).toEqual([
+      'Keep at least one post, carousel, story or reel. An article alone can be written from its site.',
+    ]);
   });
 
   it('shows the article on the campaign before it is written', async () => {

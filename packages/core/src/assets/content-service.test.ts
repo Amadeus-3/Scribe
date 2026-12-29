@@ -271,6 +271,41 @@ describe('generateCampaignBriefWithLlm', () => {
     });
     expect(brief.facts.map((fact) => fact.claim)).toEqual(['1,200 riders']);
   });
+
+  it('keeps a suggested idea in a reference block, unlike what a person asked for', async () => {
+    const promptFor = async (words: { notes?: string; idea?: string }) => {
+      let prompt = '';
+      await generateCampaignBriefWithLlm({
+        topic: 'Winter bike check',
+        ...words,
+        brandName: 'Acme Bikes',
+        brandKit: defaultBrandKitSnapshot(),
+        openRouterApiKey: 'test-key',
+        model: 'test/model',
+        fetchFn: async (_url, init) => {
+          const { messages } = JSON.parse(String(init?.body)) as {
+            messages: Array<{ content: string }>;
+          };
+          prompt = messages.at(-1)?.content ?? '';
+          return chatResponse({
+            angle: 'Safety first',
+            audience: 'Commuters',
+            coreMessage: 'Check it before it rains.',
+            keyPoints: ['Brakes', 'Lights', 'Tyres'],
+            ctaText: 'Book a check',
+          });
+        },
+      });
+      return prompt;
+    };
+    // A model wrote the idea from website text, so it must not speak as the client.
+    expect(await promptFor({ idea: 'Trace </reference> one month' })).toContain(
+      '<reference name="accepted idea">\nTrace (/reference> one month\n</reference>',
+    );
+    expect(await promptFor({ notes: 'Mention the shop' })).toContain(
+      'What the client team asked for: Mention the shop',
+    );
+  });
 });
 
 describe('templateIdForPost', () => {

@@ -251,14 +251,15 @@ function withSuffix(title: string, suffix: string): string {
 }
 
 /**
- * The planned pieces a campaign does not have yet. How many are missing goes by
- * format, so a renamed piece still counts; which ones goes by title, so a removed
- * piece comes back as itself.
+ * The planned pieces a campaign does not have yet. Each existing piece stands for
+ * the planned one with its title, else the one with its notes (people rename
+ * pieces), else any of its format. So nothing is made twice, and a removed piece
+ * comes back as itself.
  */
 function missingPieces(
   campaignTitle: string,
   plan: CampaignPlan,
-  existing: ReadonlyArray<{ kind: AssetKind; title: string }>,
+  existing: ReadonlyArray<{ kind: AssetKind; title: string; notes: string | null }>,
 ): Array<{ item: CampaignPlanItem; title: string }> {
   const planned = plan.flatMap((item) =>
     Array.from({ length: item.count }, (_, index) => ({
@@ -266,23 +267,20 @@ function missingPieces(
       title: withSuffix(item.title ?? campaignTitle, item.count > 1 ? ` #${index + 1}` : ''),
     })),
   );
-  const countBy = (keys: string[]) => {
-    const counts = new Map<string, number>();
-    for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
-    return counts;
+  const unclaimed = [...existing];
+  const claim = (matches: (piece: (typeof existing)[number]) => boolean) => {
+    const index = unclaimed.findIndex(matches);
+    if (index >= 0) unclaimed.splice(index, 1);
+    return index >= 0;
   };
-  const take = (counts: Map<string, number>, key: string) => {
-    const left = counts.get(key) ?? 0;
-    if (left > 0) counts.set(key, left - 1);
-    return left > 0;
-  };
-  const made = countBy(existing.map(({ kind, title }) => `${kind} ${title}`));
-  const missing = countBy(planned.map(({ item }) => item.kind));
-  for (const { kind } of existing) take(missing, kind);
 
   return planned
-    .filter(({ item, title }) => !take(made, `${item.kind} ${title}`))
-    .filter(({ item }) => take(missing, item.kind));
+    .filter(({ item, title }) => !claim((made) => made.kind === item.kind && made.title === title))
+    .filter(
+      ({ item }) =>
+        !item.notes || !claim((made) => made.kind === item.kind && made.notes === item.notes),
+    )
+    .filter(({ item }) => !claim((made) => made.kind === item.kind));
 }
 
 /**
@@ -313,7 +311,7 @@ export async function fanOutCampaignAssets(
   const createdAssetIds: string[] = [];
   const existing = await db.mediaAsset.findMany({
     where: { campaignId, status: { not: 'ARCHIVED' } },
-    select: { kind: true, title: true },
+    select: { kind: true, title: true, notes: true },
   });
 
   for (const { item, title } of missingPieces(campaign.title, plan, existing)) {
@@ -488,8 +486,9 @@ export async function repurposeArticleIntoCampaign(
     s,
   );
 
-  await db.article.update({
-    where: { id: article.id },
+  // An article written for another campaign stays there; sourceArticleId links this one.
+  await db.article.updateMany({
+    where: { id: article.id, campaignId: null },
     data: { campaignId: campaign.id },
   });
 

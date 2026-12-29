@@ -30,7 +30,8 @@ export const CampaignIdeaSchema = z.object({
   why: z.string().trim().max(1000).default(''),
   idea: z.string().trim().max(1000).default(''),
   language: z.string().trim().min(2).max(16),
-  pieces: z.array(IdeaPieceSchema).min(1).max(MAX_IDEA_PIECES),
+  /** Whether enough is left to make a campaign is checked with hasSocialPiece. */
+  pieces: z.array(IdeaPieceSchema).max(MAX_IDEA_PIECES),
 });
 export type CampaignIdea = z.infer<typeof CampaignIdeaSchema>;
 

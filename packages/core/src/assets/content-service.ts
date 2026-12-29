@@ -81,7 +81,10 @@ export async function ensureCampaignBrief(
 
   const brief = await generateCampaignBriefWithLlm({
     topic: campaign.title,
-    notes: campaign.notes ?? undefined,
+    // The notes of a suggested campaign are the model's idea, not a person's request.
+    ...(campaign.source === 'SUGGESTION'
+      ? { idea: campaign.notes ?? undefined }
+      : { notes: campaign.notes ?? undefined }),
     language: firstPlanLanguage(campaign.plan) ?? campaign.brand.languages[0] ?? 'en',
     brandName: campaign.brand.name,
     brandKit,

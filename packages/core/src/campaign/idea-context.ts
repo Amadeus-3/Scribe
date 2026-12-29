@@ -11,6 +11,9 @@ const MAX_PUBLISHED = 80;
 const MAX_LISTED = 40;
 const MAX_BLOCK_CHARS = 5000;
 
+/** The block that holds what the client must not say. The prompt names it too. */
+export const NEVER_SAY_BLOCK = 'never say or suggest';
+
 /** Articles nobody will see again: writing about their subject repeats nothing. */
 const DROPPED_ARTICLES = ['REJECTED', 'ARCHIVED'] as const;
 
@@ -82,9 +85,15 @@ export async function loadIdeaContext(
     guide.businessContext ?? '',
     labelled('Audience', guide.audienceNotes),
     labelled('Tone', guide.toneNotes),
-    describeTopics(resolveSiteTopics(guide)),
-    labelled('Never use these phrases', parseTopicList(guide.bannedPhrases).join('; ')),
+    describeTopics({ ...resolveSiteTopics(guide), excluded: [] }),
   ]);
+  const limits = unique([
+    ...(kit ? describeKitLimits(kit.snapshot) : []),
+    ...guides.flatMap((guide) => [
+      labelled('Subjects', resolveSiteTopics(guide).excluded.join('; ')),
+      labelled('Phrases', parseTopicList(guide.bannedPhrases).join('; ')),
+    ]),
+  ]).filter(Boolean);
   const published = unique([
     ...posts.map(({ title }) => title),
     ...articles
@@ -104,10 +113,14 @@ export async function loadIdeaContext(
     return kept.length > 0 ? referenceBlock(label, clip(kept.join('\n'))) : '';
   };
   return {
-    knowsBrand: [...about, ...guideText, ...published, ...waiting].some((line) => line.trim()),
+    knowsBrand: [...about, ...guideText, ...limits, ...published, ...waiting].some((line) =>
+      line.trim(),
+    ),
     reference: [
       block('client', [`Name: ${brand.name}`, `Website: ${brand.primaryUrl}`, ...about]),
       block('style guide', guideText),
+      // Never cut short: an idea built on a forbidden claim is worse than none.
+      limits.length > 0 ? referenceBlock(NEVER_SAY_BLOCK, limits.join('\n')) : '',
       block('already published', published, MAX_PUBLISHED),
       block('being written now', inProgress),
       block('search topics waiting for an article', waiting),
@@ -145,12 +158,14 @@ function describeKit({ context, voice }: BrandKitSnapshot): string[] {
     labelled('Markets', context.markets.join('; ')),
     ...context.differentiators.map((text) => `Different because: ${text}`),
     ...context.proofPoints.map(({ claim }) => `Proven claim: ${claim}`),
-    labelled('Never claims', context.restrictedClaims.join('; ')),
-    labelled(
-      'Never uses these phrases',
-      [...voice.bannedPhrases, ...context.terminology.avoid].join('; '),
-    ),
   ].filter(Boolean);
+}
+
+function describeKitLimits({ context, voice }: BrandKitSnapshot): string[] {
+  return [
+    labelled('Claims', context.restrictedClaims.join('; ')),
+    labelled('Phrases', [...voice.bannedPhrases, ...context.terminology.avoid].join('; ')),
+  ];
 }
 
 function suggestedTitle({ payload }: { payload: unknown }): string[] {

@@ -32,6 +32,12 @@ export default async function CampaignsPage() {
   const campaigns = await listCampaigns(prisma, actor, {}, scope);
   const canCreate = can(actor.role, 'campaign.create');
   const ideas = canCreate ? await listCampaignIdeas(prisma, actor, scope) : [];
+  // The page only shows the active brand's ideas, so only that brand can be asked
+  // about: paid ideas for another one would be saved out of sight.
+  const ideaBrands = activeBrand ? [activeBrand] : brands;
+  // A sent form starts over, so it starts on the brand last asked about: “Suggest
+  // more” must not go to another one.
+  const ideaBrandId = ideas[0]?.brandId ?? ideaBrands[0]?.id ?? '';
   const channels = Object.fromEntries(
     Object.values(AssetKind).map((kind) => [
       kind,
@@ -66,13 +72,14 @@ export default async function CampaignsPage() {
             <div className="grid items-start gap-3.5 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,190px)]">
               <Field label="Brand" name="idea-brand">
                 <select
+                  key={ideaBrandId}
                   id="idea-brand"
                   name="brandId"
                   required
-                  defaultValue={activeBrand?.id ?? brands[0]?.id ?? ''}
+                  defaultValue={ideaBrandId}
                   className={inputClass}
                 >
-                  {brands.map((b) => (
+                  {ideaBrands.map((b) => (
                     <option key={b.id} value={b.id}>
                       {b.name}
                     </option>
@@ -101,8 +108,12 @@ export default async function CampaignsPage() {
 
       {ideas.length > 0 ? (
         <section aria-labelledby="ideas-heading" className="space-y-4">
-          <h2 id="ideas-heading" className="text-xl font-semibold tracking-[-0.03em] text-fg">
-            Ideas to choose from
+          <h2
+            id="ideas-heading"
+            tabIndex={-1}
+            className="text-xl font-semibold tracking-[-0.03em] text-fg"
+          >
+            Ideas to choose from ({ideas.length})
           </h2>
           {ideas.map((idea) => (
             <CampaignIdeaCard
