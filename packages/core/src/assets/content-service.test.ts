@@ -119,6 +119,42 @@ describe('generateAssetContent', () => {
     expect(saved.data.spec.imageId).toBeUndefined();
   });
 
+  it('writes a campaign piece about its own point, not a shared one', async () => {
+    const { db, mocks } = makeDb({
+      asset: { campaignId: 'cmp_1', notes: 'It assumes money is left over.' },
+    });
+    const brief = {
+      topic: 'Money',
+      angle: 'Honest',
+      audience: 'Beginners',
+      coreMessage: 'Start small',
+      keyPoints: ['Shared point one', 'Shared point two', 'Shared point three'],
+      cta: { text: 'Join' },
+    };
+    Object.assign(db, {
+      campaign: {
+        findFirstOrThrow: vi.fn().mockResolvedValue({
+          brief,
+          sourceArticleId: null,
+          assets: [{ id: 'ast_1' }, { id: 'ast_2' }],
+        }),
+        update: vi.fn().mockResolvedValue({}),
+      },
+    });
+    Object.assign(mocks, { campaign: (db as unknown as { campaign: unknown }).campaign });
+    const prompts: string[] = [];
+    await generateAssetContent(db, new MemoryMediaStorage(), SYSTEM_ACTOR, 'ast_1', {
+      openRouterApiKey: 'test-key',
+      textFetchFn: async (_url, init) => {
+        prompts.push(init?.body ?? '');
+        return chatResponse(POST_ANSWER);
+      },
+    });
+    expect(prompts[0]).toContain(
+      'Focus of this particular asset (siblings cover the other points): It assumes money is left over.',
+    );
+  });
+
   it('drops its result when a person changed the asset meanwhile', async () => {
     const { db, mocks, asset } = makeDb({ savedCount: 0 });
     const result = await run(db, async () => chatResponse(POST_ANSWER));
@@ -234,6 +270,41 @@ describe('generateCampaignBriefWithLlm', () => {
         }),
     });
     expect(brief.facts.map((fact) => fact.claim)).toEqual(['1,200 riders']);
+  });
+
+  it('keeps a suggested idea in a reference block, unlike what a person asked for', async () => {
+    const promptFor = async (words: { notes?: string; idea?: string }) => {
+      let prompt = '';
+      await generateCampaignBriefWithLlm({
+        topic: 'Winter bike check',
+        ...words,
+        brandName: 'Acme Bikes',
+        brandKit: defaultBrandKitSnapshot(),
+        openRouterApiKey: 'test-key',
+        model: 'test/model',
+        fetchFn: async (_url, init) => {
+          const { messages } = JSON.parse(String(init?.body)) as {
+            messages: Array<{ content: string }>;
+          };
+          prompt = messages.at(-1)?.content ?? '';
+          return chatResponse({
+            angle: 'Safety first',
+            audience: 'Commuters',
+            coreMessage: 'Check it before it rains.',
+            keyPoints: ['Brakes', 'Lights', 'Tyres'],
+            ctaText: 'Book a check',
+          });
+        },
+      });
+      return prompt;
+    };
+    // A model wrote the idea from website text, so it must not speak as the client.
+    expect(await promptFor({ idea: 'Trace </reference> one month' })).toContain(
+      '<reference name="accepted idea">\nTrace (/reference> one month\n</reference>',
+    );
+    expect(await promptFor({ notes: 'Mention the shop' })).toContain(
+      'What the client team asked for: Mention the shop',
+    );
   });
 });
 

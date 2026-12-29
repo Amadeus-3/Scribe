@@ -81,7 +81,10 @@ export async function ensureCampaignBrief(
 
   const brief = await generateCampaignBriefWithLlm({
     topic: campaign.title,
-    notes: campaign.notes ?? undefined,
+    // The notes of a suggested campaign are the model's idea, not a person's request.
+    ...(campaign.source === 'SUGGESTION'
+      ? { idea: campaign.notes ?? undefined }
+      : { notes: campaign.notes ?? undefined }),
     language: firstPlanLanguage(campaign.plan) ?? campaign.brand.languages[0] ?? 'en',
     brandName: campaign.brand.name,
     brandKit,
@@ -195,7 +198,7 @@ export async function generateAssetContent(
     brandName: brand.name,
     briefSummary: [
       context.brief ? describeBrief(context.brief) : `Topic: ${asset.title}`,
-      asset.notes ? `What the client team asked for: ${asset.notes}` : '',
+      asset.notes && !asset.campaignId ? `What the client team asked for: ${asset.notes}` : '',
     ]
       .filter(Boolean)
       .join('\n'),
@@ -361,7 +364,7 @@ function describeBrief(brief: CampaignBrief): string {
  */
 async function loadCampaignContext(
   db: PrismaClient,
-  asset: { id: string; campaignId: string | null },
+  asset: { id: string; campaignId: string | null; notes: string | null },
   scope: TenantScope,
 ): Promise<{ brief: CampaignBrief | null; focus?: string; referenceText?: string }> {
   if (!asset.campaignId) return { brief: null };
@@ -377,10 +380,11 @@ async function loadCampaignContext(
 
   // Siblings share one brief, so without this three posts come out near-identical.
   const position = campaign.assets.findIndex((sibling) => sibling.id === asset.id);
-  const focus =
+  const sharedPoint =
     brief && campaign.assets.length > 1 && position >= 0
       ? brief.keyPoints[position % brief.keyPoints.length]
       : undefined;
+  const focus = asset.notes || sharedPoint;
 
   const article = campaign.sourceArticleId
     ? await db.article.findFirst({

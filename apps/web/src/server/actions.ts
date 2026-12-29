@@ -638,6 +638,8 @@ async function startArticle(
     });
   } finally {
     revalidatePath(`/sites/${request.siteId}`);
+    // The same button sits on the campaign the article was asked for in.
+    revalidatePath('/campaigns/[id]', 'page');
   }
 }
 
@@ -1189,6 +1191,7 @@ export async function saveModelSettingsAction(
     }
 
     await updateSetting(prisma, actor, 'models', {
+      ideas: str(formData.get('models.ideas')),
       brief: str(formData.get('models.brief')),
       draft: str(formData.get('models.draft')),
       qa: str(formData.get('models.qa')),

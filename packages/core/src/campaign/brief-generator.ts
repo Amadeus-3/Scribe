@@ -21,6 +21,8 @@ export interface GenerateCampaignBriefInput {
   angle?: string;
   /** What the person asked for, in their own words. */
   notes?: string;
+  /** The suggested idea they accepted. A model wrote it, partly from website text. */
+  idea?: string;
   language?: string;
   brandName: string;
   brandKit: BrandKitSnapshot;
@@ -70,6 +72,7 @@ export async function generateCampaignBriefWithLlm(
     `Topic: ${input.topic}`,
     input.angle ? `Angle: ${input.angle}` : '',
     input.notes ? `What the client team asked for: ${input.notes}` : '',
+    input.idea ? referenceBlock('accepted idea', input.idea) : '',
     referenceBlock(
       'brand',
       [

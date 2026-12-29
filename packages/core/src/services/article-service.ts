@@ -550,6 +550,7 @@ async function createDraftRecords(
       data: {
         siteId: input.siteId,
         keywordId: keyword.id,
+        campaignId: keyword.campaignId,
         title: draft.title,
         slug: normalizeSlug(draft.slug),
         metaDescription: draft.metaDescription,
@@ -898,41 +899,62 @@ export async function claimArticleRequest(
   if (!styleGuide) throw new UserFacingError(STYLE_GUIDE_MISSING_MESSAGE);
   await assertAiReady(db, site.organizationId);
 
-  const term = input.keywordId ? null : parseSingleKeyword(input.keyword ?? '');
-  return db.$transaction(async (tx) => {
-    const select = { id: true, article: { select: { id: true } } } as const;
-    const existing = await tx.keyword.findFirst({
-      where: {
-        siteId: input.siteId,
-        // Another casing is the same article to a reader, and would be paid twice.
-        ...(term ? { term: { equals: term, mode: 'insensitive' } } : { id: input.keywordId }),
-      },
-      select,
-    });
-    if (!existing && !term) throw new UserFacingError('This keyword was removed.');
-    if (existing?.article) throw new UserFacingError(ARTICLE_EXISTS_MESSAGE);
-    const { id } =
-      existing ??
-      (await tx.keyword.upsert({
-        where: { siteId_term: { siteId: input.siteId, term: term ?? '' } },
-        create: { siteId: input.siteId, term: term ?? '' },
-        update: {},
-        select,
-      }));
+  const wanted = input.keywordId
+    ? { keywordId: input.keywordId }
+    : { term: parseSingleKeyword(input.keyword ?? '') };
+  return db.$transaction((tx) =>
+    claimArticleKeyword(tx, actor, { ...site, siteId: input.siteId }, wanted),
+  );
+}
 
-    const claimed = await claimKeyword(tx, id, site.organizationId);
-    if (!claimed) throw new UserFacingError('This article is already being written.');
-    await recordAudit(tx, {
-      ...auditActorFields(actor),
-      action: 'article.requested',
-      entityType: 'Keyword',
-      entityId: id,
-      organizationId: site.organizationId,
-      brandId: site.brandId,
-      metadata: { term: claimed.term },
-    });
-    return claimed;
+/**
+ * Claim the keyword of one article, adding it when it is new, inside the
+ * caller's transaction. The caller has authorized the actor for this site.
+ * `campaign` ties the article to the campaign it was asked for in.
+ */
+export async function claimArticleKeyword(
+  tx: Prisma.TransactionClient,
+  actor: Actor,
+  site: { siteId: string; brandId: string; organizationId: string },
+  wanted: { term: string } | { keywordId: string },
+  campaign?: { campaignId: string; notes: string },
+): Promise<ClaimedKeyword> {
+  const select = { id: true, article: { select: { id: true } } } as const;
+  const existing = await tx.keyword.findFirst({
+    where: {
+      siteId: site.siteId,
+      // Another casing is the same article to a reader, and would be paid twice.
+      ...('term' in wanted
+        ? { term: { equals: wanted.term, mode: 'insensitive' } }
+        : { id: wanted.keywordId }),
+    },
+    select,
   });
+  if (!existing && !('term' in wanted)) throw new UserFacingError('This keyword was removed.');
+  if (existing?.article) throw new UserFacingError(ARTICLE_EXISTS_MESSAGE);
+  const term = 'term' in wanted ? wanted.term : '';
+  const { id } =
+    existing ??
+    (await tx.keyword.upsert({
+      where: { siteId_term: { siteId: site.siteId, term } },
+      create: { siteId: site.siteId, term },
+      update: {},
+      select,
+    }));
+
+  const claimed = await claimKeyword(tx, id, site.organizationId);
+  if (!claimed) throw new UserFacingError('This article is already being written.');
+  if (campaign) await tx.keyword.update({ where: { id }, data: campaign });
+  await recordAudit(tx, {
+    ...auditActorFields(actor),
+    action: 'article.requested',
+    entityType: 'Keyword',
+    entityId: id,
+    organizationId: site.organizationId,
+    brandId: site.brandId,
+    metadata: { term: claimed.term, ...(campaign ? { campaignId: campaign.campaignId } : {}) },
+  });
+  return claimed;
 }
 
 /** Refuse to start AI work that is certain to fail: no key, or no budget left. */
@@ -977,6 +999,8 @@ export async function generateArticleDraft(
   }
 
   const keyword = claimedKeyword?.term ?? parseSingleKeyword(input.keyword);
+  // The keyword keeps what its campaign wants, so a retry still knows it.
+  const instructions = [claimedKeyword?.notes, input.instructions].filter(Boolean).join('\n\n');
   // Checked again when saving, but by then the article has been paid for.
   const existing = await db.article.findFirst({
     where: claimedKeyword
@@ -1027,7 +1051,7 @@ export async function generateArticleDraft(
     siteName: site.name,
     siteUrl: site.baseUrl,
     keyword,
-    instructions: input.instructions,
+    instructions: instructions || undefined,
     styleGuide,
     taxonomy: taxonomy ?? undefined,
     internalLinks,
@@ -1090,7 +1114,7 @@ export async function generateArticleDraft(
       siteId: input.siteId,
       keyword,
       keywordId: claimedKeyword?.id ?? null,
-      instructions: input.instructions ?? '',
+      instructions,
     },
     model,
     draft,
@@ -3403,6 +3427,7 @@ export async function submitExternalArticleDraft(
       data: {
         siteId: input.siteId,
         keywordId: keywordRow.id,
+        campaignId: keywordRow.campaignId,
         title: input.title,
         slug: normalizedSlug,
         metaDescription: input.metaDescription,

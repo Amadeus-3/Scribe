@@ -15,4 +15,5 @@ export const CAMPAIGN_SOURCE_LABELS: Record<CampaignDTO['source'], string> = {
   ARTICLE_REPURPOSE: 'An article',
   CALENDAR: 'The calendar',
   AUTOPILOT: 'Autopilot',
+  SUGGESTION: 'An AI idea',
 };

@@ -1,5 +1,12 @@
 import Link from 'next/link';
-import { can, listCampaigns, prisma } from '@scribe/core';
+import {
+  AssetKind,
+  can,
+  listCampaignIdeas,
+  listCampaigns,
+  listFormatProfiles,
+  prisma,
+} from '@scribe/core';
 import { requireActor } from '@/lib/session';
 import { getActiveBrandContext } from '@/lib/brand-context';
 import { CAMPAIGN_SOURCE_LABELS } from '@/lib/format-labels';
@@ -14,14 +21,29 @@ import {
   inputClass,
 } from '@/components/ui';
 import { ActionForm } from '@/components/action-form';
+import { CampaignIdeaCard } from '@/components/campaign-idea-card';
 import { LanguageOptions } from '@/components/language-options';
 import { createCampaignAction } from '@/server/actions';
+import { suggestCampaignIdeasAction } from '@/server/campaign-idea-actions';
 
 export default async function CampaignsPage() {
   const actor = await requireActor();
   const { brands, activeBrand, scope } = await getActiveBrandContext(actor);
   const campaigns = await listCampaigns(prisma, actor, {}, scope);
   const canCreate = can(actor.role, 'campaign.create');
+  const ideas = canCreate ? await listCampaignIdeas(prisma, actor, scope) : [];
+  // The page only shows the active brand's ideas, so only that brand can be asked
+  // about: paid ideas for another one would be saved out of sight.
+  const ideaBrands = activeBrand ? [activeBrand] : brands;
+  // A sent form starts over, so it starts on the brand last asked about: “Suggest
+  // more” must not go to another one.
+  const ideaBrandId = ideas[0]?.brandId ?? ideaBrands[0]?.id ?? '';
+  const channels = Object.fromEntries(
+    Object.values(AssetKind).map((kind) => [
+      kind,
+      listFormatProfiles(kind).map(({ id, label }) => ({ id, label })),
+    ]),
+  );
 
   return (
     <div className="space-y-6">
@@ -36,6 +58,74 @@ export default async function CampaignsPage() {
         }
       />
 
+      {canCreate && brands.length > 0 ? (
+        <Card
+          title="Suggest campaigns"
+          description="Plurafold reads the brand kit, the site and past work, then proposes three campaigns. Nothing is made until you create one."
+        >
+          <ActionForm
+            action={suggestCampaignIdeasAction}
+            submitLabel={ideas.length > 0 ? 'Suggest more' : 'Suggest campaigns'}
+            pendingLabel="Thinking, about a minute…"
+            submitVariant={ideas.length > 0 ? 'secondary' : 'primary'}
+          >
+            <div className="grid items-start gap-3.5 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,190px)]">
+              <Field label="Brand" name="idea-brand">
+                <select
+                  key={ideaBrandId}
+                  id="idea-brand"
+                  name="brandId"
+                  required
+                  defaultValue={ideaBrandId}
+                  className={inputClass}
+                >
+                  {ideaBrands.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="What do you want from it? (optional)" name="idea-goal">
+                <input
+                  id="idea-goal"
+                  name="goal"
+                  maxLength={1000}
+                  placeholder="Fill the September course"
+                  className={inputClass}
+                />
+              </Field>
+              <Field label="Language" name="idea-language">
+                <select id="idea-language" name="language" className={inputClass}>
+                  <option value="">The brand’s own</option>
+                  <LanguageOptions />
+                </select>
+              </Field>
+            </div>
+          </ActionForm>
+        </Card>
+      ) : null}
+
+      {ideas.length > 0 ? (
+        <section aria-labelledby="ideas-heading" className="space-y-4">
+          <h2
+            id="ideas-heading"
+            tabIndex={-1}
+            className="text-xl font-semibold tracking-[-0.03em] text-fg"
+          >
+            Ideas to choose from ({ideas.length})
+          </h2>
+          {ideas.map((idea) => (
+            <CampaignIdeaCard
+              key={idea.id}
+              idea={idea}
+              channels={channels}
+              showBrand={!activeBrand && brands.length > 1}
+            />
+          ))}
+        </section>
+      ) : null}
+
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
         <Card
           title={`Campaigns (${campaigns.length})`}
@@ -44,7 +134,7 @@ export default async function CampaignsPage() {
           {campaigns.length === 0 ? (
             <EmptyState
               title="No campaigns yet"
-              description="Create a campaign from a topic or repurpose an existing published article."
+              description="Ask for ideas above, give a topic yourself, or start from a published article."
             />
           ) : (
             <div className="overflow-x-auto">
@@ -95,11 +185,15 @@ export default async function CampaignsPage() {
         </Card>
 
         <Card
-          title="New Campaign"
+          title="Create it yourself"
           description="Give a topic and how many of each format. Plurafold writes the brief and the content."
         >
           {canCreate && brands.length > 0 ? (
-            <ActionForm action={createCampaignAction} submitLabel="Create campaign">
+            <ActionForm
+              action={createCampaignAction}
+              submitLabel="Create campaign"
+              submitVariant="secondary"
+            >
               <Field label="Brand" name="brandId">
                 <select
                   id="brandId"

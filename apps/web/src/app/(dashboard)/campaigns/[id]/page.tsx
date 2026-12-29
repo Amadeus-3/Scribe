@@ -15,7 +15,12 @@ import {
 } from '@/components/ui';
 import { ActionForm } from '@/components/action-form';
 import { AutoRefresh } from '@/components/auto-refresh';
-import { fanOutCampaignAssetsAction, saveCampaignBriefAction } from '@/server/actions';
+import { GenerateKeywordButton } from '@/components/generate-keyword-button';
+import {
+  fanOutCampaignAssetsAction,
+  generateFromKeywordAction,
+  saveCampaignBriefAction,
+} from '@/server/actions';
 
 export default async function CampaignDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -36,9 +41,11 @@ export default async function CampaignDetailPage({ params }: { params: Promise<{
     byKind.set(asset.kind, existing);
   }
 
-  const unfinished = campaign.assets.some((a) =>
-    ['QUEUED', 'GENERATING', 'RENDERING'].includes(a.status),
-  );
+  const canWriteArticles = can(actor.role, 'article.create');
+  const articleCount = campaign.articles.length + campaign.waitingArticles.length;
+  const unfinished =
+    campaign.assets.some((a) => ['QUEUED', 'GENERATING', 'RENDERING'].includes(a.status)) ||
+    campaign.waitingArticles.some(({ status }) => status === 'IN_PROGRESS');
   const writingBrief = !campaign.brief && !campaign.lastError;
 
   return (
@@ -206,13 +213,13 @@ export default async function CampaignDetailPage({ params }: { params: Promise<{
             )}
           </Card>
 
-          {campaign.articles.length > 0 ? (
-            <Card title="Linked articles">
-              <ul className="space-y-2 text-xs">
+          {articleCount > 0 ? (
+            <Card title={`Articles (${articleCount})`}>
+              <ul className="divide-y divide-border text-sm">
                 {campaign.articles.map((art) => (
                   <li
                     key={art.id}
-                    className="flex items-center justify-between border-b border-border/60 py-1.5 last:border-0"
+                    className="flex flex-wrap items-center justify-between gap-2 py-2"
                   >
                     <Link
                       href={`/articles/${art.id}`}
@@ -221,6 +228,28 @@ export default async function CampaignDetailPage({ params }: { params: Promise<{
                       {art.title ?? 'Untitled article'}
                     </Link>
                     <StatusBadge status={art.status} />
+                  </li>
+                ))}
+                {campaign.waitingArticles.map(({ id: keywordId, term, status, siteId }) => (
+                  <li
+                    key={keywordId}
+                    className="flex flex-wrap items-center justify-between gap-2 py-2"
+                  >
+                    <span className="font-medium text-fg">{term}</span>
+                    {status === 'IN_PROGRESS' ? (
+                      <Badge>being written</Badge>
+                    ) : (
+                      <span className="flex flex-wrap items-center gap-2">
+                        <Badge tone="warn">not written</Badge>
+                        {canWriteArticles ? (
+                          <GenerateKeywordButton
+                            action={generateFromKeywordAction}
+                            siteId={siteId}
+                            keywordId={keywordId}
+                          />
+                        ) : null}
+                      </span>
+                    )}
                   </li>
                 ))}
               </ul>

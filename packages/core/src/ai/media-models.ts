@@ -75,6 +75,11 @@ export const RECOMMENDED_MODELS = {
     },
     { id: 'moonshotai/kimi-k3.1-pro', name: 'Kimi K3.1 Pro', note: 'strong writing, low price' },
     { id: 'google/gemini-4-neon', name: 'Gemini 4 Neon', note: 'strong all-rounder' },
+    {
+      id: '~anthropic/claude-haiku-latest',
+      name: 'Claude Haiku (latest)',
+      note: 'cheapest, good for campaign ideas',
+    },
   ],
   image: [
     { id: 'google/gemini-nano-banana-3', note: 'near the top at about $0.03 a picture' },

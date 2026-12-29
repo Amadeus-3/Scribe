@@ -38,6 +38,7 @@ export type UsagePurpose =
   | 'inline_image'
   | 'discovery_relevance'
   | 'discovery_web'
+  | 'campaign_suggest'
   | 'campaign_brief'
   | 'asset_spec'
   | 'asset_image'
