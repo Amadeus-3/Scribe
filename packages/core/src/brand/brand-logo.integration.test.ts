@@ -1,12 +1,17 @@
 import sharp from 'sharp';
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Actor } from '../auth/authorize';
 import { deleteMediaFile, getMediaFileBytes, uploadMediaFile } from '../media/media-service';
 import { MemoryMediaStorage } from '../media/storage';
+import { MediaUploadValidationError } from '../media/upload';
 import { CrossTenantAccessError } from '../tenancy/scope';
 import { createTestBrand, createTestUser, getTestPrisma, truncateAll } from '../test/db';
-import { getOrDefaultBrandKitSnapshot, saveBrandKit } from './brand-kit-service';
-import { setBrandLogo } from './brand-logo';
+import {
+  createBrandKitSuggestion,
+  getOrDefaultBrandKitSnapshot,
+  saveBrandKit,
+} from './brand-kit-service';
+import { setBrandLogo, setBrandLogoFromSuggestion } from './brand-logo';
 
 const db = getTestPrisma();
 let storage: MemoryMediaStorage;
@@ -142,5 +147,81 @@ describe('brand logo', () => {
     await setBrandLogo(db, storage, admin, brandId, null);
     await deleteMediaFile(db, storage, admin, id);
     expect(await db.mediaFile.count()).toBe(0);
+  });
+});
+
+describe('a logo found on the website', () => {
+  const found = 'https://brand.example.com/img/acme%20logo.svg?v=2';
+  const suggest = async (url = found) =>
+    (
+      await createBrandKitSuggestion(db, admin, brandId, {
+        sourceUrl: 'https://brand.example.com',
+        extractedAt: '2026-12-29T18:00:00.000Z',
+        logoCandidates: [{ url, source: 'img:logo', score: 95 }],
+      })
+    ).id;
+  const web = (body: Buffer | string, status = 200) => ({
+    fetchFn: vi.fn(
+      async (_url: string) => new Response(new Uint8Array(Buffer.from(body)), { status }),
+    ),
+    resolveHost: async () => [{ address: '93.184.216.34', family: 4 }],
+  });
+
+  it('is downloaded and becomes the logo of the brand', async () => {
+    const site = web(svg(''));
+    const kit = await setBrandLogoFromSuggestion(db, storage, admin, await suggest(), found, site);
+    const logoId = kit.snapshot.logos.primaryMediaFileId ?? '';
+    expect(site.fetchFn.mock.calls[0]?.[0]).toBe(found);
+    const { file } = await getMediaFileBytes(db, storage, admin, logoId);
+    expect([file.mimeType, file.width]).toEqual(['image/png', 1024]);
+    const original = await db.mediaFile.findFirstOrThrow({ where: { mimeType: 'image/svg+xml' } });
+    expect(original.description).toBe('acme logo.svg');
+  });
+
+  it('keeps every byte of a picture', async () => {
+    const bytes = await png('#ff0000');
+    const kit = await setBrandLogoFromSuggestion(
+      db,
+      storage,
+      admin,
+      await suggest(),
+      found,
+      web(bytes),
+    );
+    const { body } = await getMediaFileBytes(
+      db,
+      storage,
+      admin,
+      kit.snapshot.logos.primaryMediaFileId ?? '',
+    );
+    expect((await sharp(body).metadata()).width).toBe(40);
+  });
+
+  it('never opens an address the suggestion does not hold, or one inside our network', async () => {
+    const id = await suggest();
+    const site = web(await png('#ff0000'));
+    await expect(
+      setBrandLogoFromSuggestion(db, storage, admin, id, 'https://evil.example.com/a.png', site),
+    ).rejects.toThrow(/not part of this suggestion/);
+    const inside = 'http://169.254.169.254/logo.png';
+    await expect(
+      setBrandLogoFromSuggestion(db, storage, admin, await suggest(inside), inside, site),
+    ).rejects.toThrow(/could not be downloaded/);
+    await expect(setBrandLogoFromSuggestion(db, storage, editor, id, found, site)).rejects.toThrow(
+      /not permitted/,
+    );
+    expect(site.fetchFn).not.toHaveBeenCalled();
+    expect(await logoOf()).toBeNull();
+  });
+
+  it('says so when the website does not give the picture', async () => {
+    const id = await suggest();
+    await expect(
+      setBrandLogoFromSuggestion(db, storage, admin, id, found, web('', 404)),
+    ).rejects.toThrow(/could not be downloaded/);
+    await expect(
+      setBrandLogoFromSuggestion(db, storage, admin, id, found, web('<html>Sign in</html>')),
+    ).rejects.toBeInstanceOf(MediaUploadValidationError);
+    expect(await logoOf()).toBeNull();
   });
 });

@@ -4,6 +4,7 @@ import type { Actor } from '../auth/authorize';
 import {
   extractBrandFromPublicSite,
   extractFontFamiliesFromText,
+  extractLogoCandidatesFromHtml,
   extractSocialHandlesFromHtml,
   runBrandExtraction,
 } from './brand-extract';
@@ -209,7 +210,7 @@ describe('reading the brand with AI', () => {
       proofPoints: [{ claim: '4,000 repairs', sourceUrl: 'https://brand.example.com/' }],
       offerings: [{ name: 'Repair', description: 'Any bike' }],
     });
-    expect(warnings).toEqual([]);
+    expect(warnings.join(' ')).not.toMatch(/facts|AI/);
   });
 
   it.each([
@@ -233,7 +234,144 @@ describe('reading the brand with AI', () => {
   });
 });
 
+describe('reading the look of a site', () => {
+  const home = `
+    <html><head>
+      <link rel="stylesheet" href="/_next/static/fonts.css"/>
+      <link rel="stylesheet" href="https://cdn.example.com/theme.css"/>
+      <link rel="stylesheet" href="http://169.254.169.254/latest/meta-data"/>
+    </head><body><img alt="Acme" src="/acme-logo.svg"/><p>Acme repairs bikes.</p></body></html>`;
+  const files: Record<string, [type: string, body: string]> = {
+    'https://brand.example.com/': ['text/html; charset=utf-8', home],
+    'https://brand.example.com/_next/static/fonts.css': [
+      'text/css; charset=UTF-8',
+      '.f{--font-display:"Bricolage Grotesque","Bricolage Grotesque Fallback"}',
+    ],
+    'https://cdn.example.com/theme.css': [
+      'text/css',
+      ':root{--color-primary:#1fa85c;--color-secondary:#1e1b4b} body{font-family:"IBM Plex Sans"} h1{font-family:var(--font-display)}',
+    ],
+  };
+  const open = (pages: typeof files) => {
+    const fetchFn = vi.fn(async (url: string) => {
+      const [type, body] = pages[url] ?? ['text/html', ''];
+      return new Response(body, {
+        status: pages[url] ? 200 : 404,
+        headers: { 'content-type': type },
+      });
+    });
+    const payload = extractBrandFromPublicSite({
+      baseUrl: 'https://brand.example.com',
+      fetchFn,
+      resolveHost: async (host) => [
+        { address: host === '169.254.169.254' ? host : '93.184.216.34', family: 4 },
+      ],
+    });
+    return { fetchFn, payload };
+  };
+
+  it('opens the style files, where most sites keep their colors and fonts', async () => {
+    const { fetchFn, payload } = open(files);
+    expect(await payload).toMatchObject({
+      logoCandidates: [{ url: 'https://brand.example.com/acme-logo.svg' }],
+      paletteColors: ['#1fa85c', '#1e1b4b'],
+      fontFamilies: ['Bricolage Grotesque', 'IBM Plex Sans'],
+    });
+    expect((await payload).warnings.join(' ')).not.toMatch(/logo|colors|fonts/);
+    // A style file is an outside address like any other: never one inside our network.
+    expect(fetchFn.mock.calls.flat().join(' ')).not.toContain('169.254');
+  });
+
+  it('says what it could not find', async () => {
+    const { payload } = open({
+      'https://brand.example.com/': ['text/html', '<p>Acme repairs bikes.</p>'],
+    });
+    const { warnings } = await payload;
+    expect(warnings).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/no logo/),
+        expect.stringMatching(/no brand colors/),
+        expect.stringMatching(/no fonts/),
+      ]),
+    );
+  });
+
+  it('only suggests logos that can be used as one', () => {
+    const html = `
+      <meta property="og:image" content="/share-picture.png">
+      <link rel="icon" href="/favicon.ico?v=2" sizes="48x48">
+      <link rel=apple-touch-icon href=/apple.png>
+      <header><img class="site-logo" src="data:image/gif;base64,R0lGOD" data-src="/logo.webp?w=1&amp;q=75"></header>`;
+    expect(
+      extractLogoCandidatesFromHtml(html, new URL('https://brand.example.com/')).map(
+        ({ url }) => url,
+      ),
+    ).toEqual([
+      'https://brand.example.com/logo.webp?w=1&q=75',
+      'https://brand.example.com/apple.png',
+    ]);
+  });
+});
+
+it('does not hang on tags that are broken on purpose', () => {
+  const started = Date.now();
+  for (const tag of ['<img ', '<link ']) {
+    extractLogoCandidatesFromHtml(tag.repeat(160_000), new URL('https://acme.example.com/'));
+  }
+  expect(Date.now() - started).toBeLessThan(3_000);
+});
+
+describe('telling the brand’s logo from the logos of others', () => {
+  const logos = (html: string) =>
+    extractLogoCandidatesFromHtml(html, new URL('https://www.acme.co.uk/')).map(
+      ({ url }) => new URL(url).pathname,
+    );
+
+  it('puts logos of customers and partners after its own icon', () => {
+    expect(
+      logos(`
+        <link rel="apple-touch-icon" href="/touch.png">
+        <header><svg></svg></header>
+        <img src="/logos/first-partner.png"><img src="/logos/second-partner.png">`),
+    ).toEqual(['/touch.png', '/logos/first-partner.png', '/logos/second-partner.png']);
+  });
+
+  it('knows its own by the top of the page, or by its name', () => {
+    expect(
+      logos(`
+        <link rel="apple-touch-icon" href="/touch.png">
+        <img src="/logos/partner.png"><footer><img src="/img/logo-white.png" alt="Acme"></footer>`),
+    ).toEqual(['/img/logo-white.png', '/touch.png', '/logos/partner.png']);
+    expect(
+      logos(`
+        <link rel="apple-touch-icon" href="/touch.png">
+        <nav><img class="logo" src="/top.png"></nav><img src="/logos/partner.png">`),
+    ).toEqual(['/top.png', '/touch.png', '/logos/partner.png']);
+  });
+
+  it('is not misled by a menu that shows other logos', () => {
+    expect(
+      logos(`
+        <link rel="icon" href="/icon.png">
+        <header><svg></svg><img src="/logos/integrations/shop.png" alt="Shop logo"></header>`),
+    ).toEqual(['/icon.png', '/logos/integrations/shop.png']);
+    expect(
+      logos(`
+        <link rel="icon" href="/icon.png">
+        <header><img src="/logo.svg"><img src="/sister-logo.svg"></header>`),
+    ).toEqual(['/logo.svg', '/icon.png', '/sister-logo.svg']);
+  });
+});
+
 describe('fonts and social handles found on a site', () => {
+  it('finds every family of one Google Fonts address', () => {
+    expect(
+      extractFontFamiliesFromText(
+        '<link href="https://fonts.googleapis.com/css2?family=Lora:wght@700&amp;family=Open+Sans&display=swap">',
+      ),
+    ).toEqual(['Lora', 'Open Sans']);
+  });
+
   it('leaves out fonts nobody could load', () => {
     expect(
       extractFontFamiliesFromText(`<style>

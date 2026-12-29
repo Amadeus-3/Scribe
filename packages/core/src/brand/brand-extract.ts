@@ -18,12 +18,19 @@ import {
   fetchPublicUrl,
 } from '../site-context/public-site-context';
 import { createBrandKitSuggestion } from './brand-kit-service';
-import { HexColorSchema } from './palette';
 import { BrandKitSuggestionPayloadSchema, type BrandKitSuggestionPayload } from './schemas';
+import {
+  htmlAttribute,
+  isTextFont,
+  listStyleSources,
+  pickBrandColors,
+  pickBrandFonts,
+} from './site-styles';
 
 const DEFAULT_MODEL = '~anthropic/claude-sonnet-latest';
 const AI_TIMEOUT_MS = 90_000;
 const MAX_SITE_CHARS = 18_000;
+const USER_AGENT = 'ScribeBrandExtractor/0.1';
 const EXTRACTION_PATHS = [
   '/',
   '/about',
@@ -100,6 +107,9 @@ function resolveUrlSafely(raw: string, base: URL): string | null {
   }
 }
 
+const LOGO_OF_OTHERS = /partner|client|customer|integration|sponsor/i;
+const plainName = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, '');
+
 export function extractLogoCandidatesFromHtml(
   html: string,
   pageUrl: URL,
@@ -108,32 +118,44 @@ export function extractLogoCandidatesFromHtml(
   const add = (rawUrl: string | undefined, source: string, score: number) => {
     if (!rawUrl) return;
     const resolved = resolveUrlSafely(rawUrl, pageUrl);
-    if (!resolved) return;
+    // An .ico file cannot be used as a logo.
+    if (!resolved || /\.ico$/i.test(new URL(resolved).pathname)) return;
     const existing = candidates.get(resolved);
     if (!existing || existing.score < score) {
       candidates.set(resolved, { url: resolved, source, score });
     }
   };
 
-  for (const match of html.matchAll(/<link\b([^>]+)>/gi)) {
-    const attrs = match[1] ?? '';
-    const rel = attrs.match(/rel\s*=\s*["']([^"']+)["']/i)?.[1]?.toLowerCase() ?? '';
-    const href = attrs.match(/href\s*=\s*["']([^"']+)["']/i)?.[1];
+  // "[^<>]" and not "[^>]": on a page broken on purpose the second takes minutes.
+  for (const [tag] of html.matchAll(/<link\b[^<>]+>/gi)) {
+    const rel = htmlAttribute(tag, 'rel')?.toLowerCase() ?? '';
+    const href = htmlAttribute(tag, 'href');
     if (rel.includes('apple-touch-icon')) add(href, 'apple-touch-icon', 80);
     else if (rel.includes('icon')) add(href, 'favicon', 60);
   }
 
-  for (const match of html.matchAll(/<meta\b([^>]+)>/gi)) {
-    const attrs = match[1] ?? '';
-    const prop = attrs.match(/(?:property|name)\s*=\s*["']([^"']+)["']/i)?.[1]?.toLowerCase() ?? '';
-    const content = attrs.match(/content\s*=\s*["']([^"']+)["']/i)?.[1];
-    if (prop === 'og:image') add(content, 'og:image', 55);
-  }
-
-  for (const match of html.matchAll(/<img\b([^>]+)>/gi)) {
-    const attrs = match[1] ?? '';
-    const src = attrs.match(/src\s*=\s*["']([^"']+)["']/i)?.[1];
-    if (/logo/i.test(attrs)) add(src, 'img:logo', 95);
+  // Many pages also show the logos of customers and partners, usually further down.
+  let topLogoSeen = false;
+  const headerEnd = html.search(/<\/(?:header|nav)>/i);
+  const siteName = plainName(
+    pageUrl.hostname
+      .replace(/^www\./, '')
+      .split('.')
+      .slice(0, -1)
+      .reduce((longest, part) => (part.length > longest.length ? part : longest), ''),
+  );
+  for (const { 0: tag, index } of html.matchAll(/<img\b[^<>]+>/gi)) {
+    if (!/logo/i.test(tag)) continue;
+    const src = htmlAttribute(tag, 'src');
+    // Pages that load pictures late keep the real address in another place.
+    const url = src && !src.startsWith('data:') ? src : htmlAttribute(tag, 'data-src');
+    const resolved = resolveUrlSafely(url ?? '', pageUrl);
+    const names = `${htmlAttribute(tag, 'alt') ?? ''} ${resolved ? new URL(resolved).pathname : ''}`;
+    const named = siteName.length > 2 && plainName(names).includes(siteName);
+    // The first one at the top of the page: a menu below it can show others too.
+    const onTop = !topLogoSeen && index < headerEnd && !LOGO_OF_OTHERS.test(tag);
+    if (onTop) topLogoSeen = true;
+    add(url, 'img:logo', named || onTop ? 95 : 50);
   }
 
   for (const match of html.matchAll(/"logo"\s*:\s*"([^"]+)"/gi)) {
@@ -143,53 +165,17 @@ export function extractLogoCandidatesFromHtml(
   return [...candidates.values()].sort((a, b) => b.score - a.score).slice(0, 3);
 }
 
-export function extractColorsFromHtml(html: string): string[] {
-  const found = new Set<string>();
-  for (const match of html.matchAll(
-    /<meta\b[^>]*name\s*=\s*["']theme-color["'][^>]*content\s*=\s*["']([^"']+)["']/gi,
-  )) {
-    const parsed = HexColorSchema.safeParse(match[1]);
-    if (parsed.success) found.add(parsed.data);
-  }
-  for (const match of html.matchAll(
-    /--(?:brand|primary|accent|theme)[^:;\n]*:\s*(#[0-9a-fA-F]{3,6})/gi,
-  )) {
-    const parsed = HexColorSchema.safeParse(match[1]);
-    if (parsed.success) found.add(parsed.data);
-  }
-  return [...found].slice(0, 6);
-}
-
-const GENERIC_FONTS: ReadonlySet<string> = new Set([
-  ...['inherit', 'initial', 'unset', 'revert', 'serif', 'sans-serif', 'monospace', 'cursive'],
-  ...['fantasy', 'system-ui', 'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded'],
-  'blinkmacsystemfont',
-]);
-const ICON_FONT =
-  /icon|awesome|glyph|material symbols|fontello|icomoon|etmodules|slick|^star$|^woocommerce$/i;
-
-/** A name that could be a real text font: not `var(...)`, a build name, a keyword or icons. */
-function isTextFont(name: string): boolean {
-  return (
-    name.length <= 50 &&
-    /^[\p{L}\p{N}][\p{L}\p{N}\p{M} .&'-]*$/u.test(name) &&
-    !GENERIC_FONTS.has(name.toLowerCase()) &&
-    !ICON_FONT.test(name)
-  );
-}
-
 export function extractFontFamiliesFromText(text: string): string[] {
   const found = new Set<string>();
 
-  for (const match of text.matchAll(
-    /fonts\.googleapis\.com\/css2?\?[^"'\s>]*family=([^&"'\s>]+)/gi,
-  )) {
+  for (const match of text.matchAll(/fonts\.googleapis\.com\/css2?\?([^"'\s>)]+)/gi)) {
     // Unlike decodeURIComponent, this does not throw on an address that is broken.
-    const raw = new URLSearchParams(`family=${match[1] ?? ''}`)
-      .get('family')
-      ?.split(':')[0]
-      ?.trim();
-    if (raw && isTextFont(raw)) found.add(raw);
+    const query = new URLSearchParams((match[1] ?? '').replaceAll('&amp;', '&'));
+    // The older form puts them all in one: family=Lora:700|Open+Sans.
+    for (const raw of query.getAll('family').flatMap((families) => families.split('|'))) {
+      const name = raw.split(':')[0]?.trim();
+      if (name && isTextFont(name)) found.add(name);
+    }
   }
 
   for (const match of text.matchAll(/font-family\s*:\s*([^;}{]+)/gi)) {
@@ -241,6 +227,47 @@ export function extractSocialHandlesFromHtml(html: string): Partial<Record<Socia
     }
   }
   return handles;
+}
+
+/** All styles of a page as one text. A file that cannot be opened is left out. */
+async function readSiteStyles(
+  html: string,
+  pageUrl: URL,
+  options: { fetchFn?: FetchFn; resolveHost?: ResolveHostFn; timeoutMs: number },
+): Promise<string> {
+  const parts = await Promise.all(
+    listStyleSources(html, pageUrl).map(async (source) => {
+      if ('css' in source) return source.css;
+      try {
+        const res = await fetchPublicUrl({
+          ...options,
+          url: source.url,
+          maxRedirects: 3,
+          maxBytes: 1_048_576,
+          allowedContentTypes: ['text/css'],
+          headers: { Accept: 'text/css', 'User-Agent': USER_AGENT },
+        });
+        return res?.text ?? '';
+      } catch (e) {
+        logger.warn(
+          { errorMessage: e instanceof Error ? e.message : 'unknown' },
+          'style file skipped',
+        );
+        return '';
+      }
+    }),
+  );
+  return parts.join('\n');
+}
+
+/** The color a phone gives its browser bar on this site. */
+function readBrowserBarColor(html: string): string | undefined {
+  for (const [tag] of html.matchAll(/<meta\b[^<>]+>/gi)) {
+    if (htmlAttribute(tag, 'name')?.toLowerCase() === 'theme-color') {
+      return htmlAttribute(tag, 'content');
+    }
+  }
+  return undefined;
 }
 
 async function readBrandWithAi(
@@ -306,7 +333,7 @@ export async function extractBrandFromPublicSite(options: {
         allowedContentTypes: ['text/html'],
         headers: {
           Accept: 'text/html',
-          'User-Agent': 'ScribeBrandExtractor/0.1',
+          'User-Agent': USER_AGENT,
         },
       });
       if (res?.text) {
@@ -325,17 +352,39 @@ export async function extractBrandFromPublicSite(options: {
     }
   }
 
-  const homeHtml = fetchedPages[0]?.html ?? '';
+  const home = fetchedPages[0];
+  const homeHtml = home?.html ?? '';
   if (!homeHtml) {
     warnings.push(
       'The website did not return a page we can read. Try another address, or fill in the brand kit yourself.',
     );
   }
 
-  const logoCandidates = homeHtml ? extractLogoCandidatesFromHtml(homeHtml, safeBase) : [];
-  const paletteColors = homeHtml ? extractColorsFromHtml(homeHtml) : [];
-  const fontFamilies = homeHtml ? extractFontFamiliesFromText(homeHtml) : [];
-  const handles = homeHtml ? extractSocialHandlesFromHtml(homeHtml) : {};
+  const homeUrl = home ? new URL(home.url) : safeBase;
+  const styles = await readSiteStyles(homeHtml, homeUrl, {
+    fetchFn: options.fetchFn,
+    resolveHost: options.resolveHost,
+    timeoutMs,
+  });
+  const logoCandidates = extractLogoCandidatesFromHtml(homeHtml, homeUrl);
+  const paletteColors = pickBrandColors(styles, readBrowserBarColor(homeHtml));
+  const usedFonts = pickBrandFonts(styles);
+  const fontFamilies =
+    usedFonts.length > 0
+      ? usedFonts
+      : extractFontFamiliesFromText(`${homeHtml}\n${styles}`).slice(0, 2);
+  const handles = extractSocialHandlesFromHtml(homeHtml);
+  if (homeHtml) {
+    if (logoCandidates.length === 0) {
+      warnings.push('We found no logo on this website. You can upload one under Logo.');
+    }
+    if (paletteColors.length === 0) {
+      warnings.push('We found no brand colors on this website. You can type them in yourself.');
+    }
+    if (fontFamilies.length === 0) {
+      warnings.push('We found no fonts on this website. You can type them in yourself.');
+    }
+  }
 
   let voice: BrandKitSuggestionPayload['voice'] = {};
   let context: BrandKitSuggestionPayload['context'] = {};

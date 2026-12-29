@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation';
 import {
   MAX_UPLOAD_BYTES,
   can,
+  defaultBrandKitSnapshot,
   getBrand,
   getOrDefaultBrandKitSnapshot,
   listBrandMediaFiles,
@@ -15,7 +16,6 @@ import {
 import type { TemplateBrandKit } from '@scribe/templates';
 import { requireActor } from '@/lib/session';
 import {
-  Badge,
   Card,
   EmptyState,
   Field,
@@ -37,14 +37,118 @@ import {
   setBrandLogoAction,
 } from '@/server/actions';
 
+/**
+ * A text field of the kit. A browser keeps showing what a field first held, also when
+ * "Use these" has changed the kit since, and the next save would bring the old value back.
+ * The key makes the field start again from the saved value.
+ */
+function SavedInput({
+  name,
+  value,
+  required,
+}: {
+  name: string;
+  value: string;
+  required?: boolean;
+}) {
+  return (
+    <input
+      key={value}
+      id={name}
+      name={name}
+      required={required}
+      defaultValue={value}
+      className={inputClass}
+    />
+  );
+}
+
+function SavedTextarea({ name, value }: { name: string; value: string }) {
+  return (
+    <textarea
+      key={value}
+      id={name}
+      name={name}
+      rows={3}
+      defaultValue={value}
+      className={inputClass}
+    />
+  );
+}
+
+function ColorSwatches({ colors }: { colors: string[] }) {
+  if (colors.length === 0) return null;
+  return (
+    <div className="flex flex-wrap gap-2">
+      {colors.map((hex) => (
+        <span
+          key={hex}
+          className="inline-flex items-center gap-1.5 rounded border border-border px-2 py-1 text-xs"
+        >
+          <span
+            className="inline-block h-3.5 w-3.5 rounded-sm border border-black/15"
+            style={{ backgroundColor: hex }}
+          />
+          {hex}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** Below this the picture may well be the logo of a customer or partner. */
+const LIKELY_LOGO_SCORE = 60;
+
+/** The logos found on the website, shown on grey because they can be white or black. */
+function LogoChoice({
+  candidates,
+  hasLogo,
+}: {
+  candidates: BrandKitSuggestionPayload['logoCandidates'];
+  hasLogo: boolean;
+}) {
+  if (candidates.length === 0) return null;
+  const suggested = hasLogo
+    ? undefined
+    : candidates.find((candidate) => candidate.score >= LIKELY_LOGO_SCORE)?.url;
+  return (
+    <fieldset className="space-y-1.5">
+      <legend className="mb-1.5 text-xs font-medium text-fg">Logo</legend>
+      <div className="flex flex-wrap gap-2">
+        {candidates.map(({ url }, index) => (
+          <label
+            key={url}
+            className="flex items-center gap-2 rounded-lg border border-border p-2 has-[:checked]:border-fg"
+          >
+            <input type="radio" name="logoUrl" value={url} defaultChecked={url === suggested} />
+            <img
+              src={url}
+              alt={`Logo ${index + 1} found on the website`}
+              referrerPolicy="no-referrer"
+              className="h-12 w-16 rounded bg-neutral-400 object-contain p-1"
+            />
+          </label>
+        ))}
+      </div>
+      <label className="flex items-center gap-1.5 text-xs text-muted">
+        <input type="radio" name="logoUrl" value="" defaultChecked={!suggested} />
+        {hasLogo ? 'Keep the current logo' : 'No logo for now'}
+      </label>
+    </fieldset>
+  );
+}
+
 /** What was found, in the order people check it. Empty parts are left out. */
 function suggestedFacts({
+  fontFamilies: [headingFont, bodyFont = headingFont],
   voice,
   context,
   handles,
 }: BrandKitSuggestionPayload): Array<[label: string, value: string]> {
   const { linkInBioPolicy: _unused, ...profiles } = handles;
   const facts: Array<[string, string | undefined]> = [
+    ['Heading font', headingFont],
+    ['Body font', bodyFont],
     ['About the brand', context.summary],
     ['Tone of voice', voice.tone],
     ['Audience', voice.audience],
@@ -86,6 +190,9 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
     snapshot.logos.primaryMediaFileId ??
     snapshot.logos.onLightMediaFileId ??
     snapshot.logos.onDarkMediaFileId;
+
+  const startColors = defaultBrandKitSnapshot().palette.inputs;
+  const hasOwnColors = snapshot.palette.inputs.join() !== startColors.join();
 
   const templateBrand: TemplateBrandKit = {
     brandName: brand.name,
@@ -140,31 +247,19 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
                 name="paletteColors"
                 hint="1 to 6 color codes like #2563eb, separated by commas. The first is the main color. We adjust them where text would be hard to read."
               >
-                <input
-                  id="paletteColors"
+                <SavedInput
                   name="paletteColors"
+                  value={snapshot.palette.inputs.join(', ')}
                   required
-                  defaultValue={snapshot.palette.inputs.join(', ')}
-                  className={inputClass}
                 />
               </Field>
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label="Heading font" name="headingFont">
-                  <input
-                    id="headingFont"
-                    name="headingFont"
-                    defaultValue={snapshot.typography.heading.family}
-                    className={inputClass}
-                  />
+                  <SavedInput name="headingFont" value={snapshot.typography.heading.family} />
                 </Field>
                 <Field label="Body font" name="bodyFont">
-                  <input
-                    id="bodyFont"
-                    name="bodyFont"
-                    defaultValue={snapshot.typography.body.family}
-                    className={inputClass}
-                  />
+                  <SavedInput name="bodyFont" value={snapshot.typography.body.family} />
                 </Field>
               </div>
 
@@ -214,39 +309,19 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label="Tone of voice" name="tone">
-                  <input
-                    id="tone"
-                    name="tone"
-                    defaultValue={snapshot.voice.tone}
-                    className={inputClass}
-                  />
+                  <SavedInput name="tone" value={snapshot.voice.tone} />
                 </Field>
                 <Field label="Target audience" name="audience">
-                  <input
-                    id="audience"
-                    name="audience"
-                    defaultValue={snapshot.voice.audience}
-                    className={inputClass}
-                  />
+                  <SavedInput name="audience" value={snapshot.voice.audience} />
                 </Field>
               </div>
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label="Reading level" name="readingLevel">
-                  <input
-                    id="readingLevel"
-                    name="readingLevel"
-                    defaultValue={snapshot.voice.readingLevel}
-                    className={inputClass}
-                  />
+                  <SavedInput name="readingLevel" value={snapshot.voice.readingLevel} />
                 </Field>
                 <Field label="Usual call to action" name="defaultCta">
-                  <input
-                    id="defaultCta"
-                    name="defaultCta"
-                    defaultValue={snapshot.voice.defaultCta}
-                    className={inputClass}
-                  />
+                  <SavedInput name="defaultCta" value={snapshot.voice.defaultCta} />
                 </Field>
               </div>
 
@@ -255,13 +330,7 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
                 name="contextSummary"
                 hint="What it does, for whom, and why it matters. The AI reads this before it writes anything."
               >
-                <textarea
-                  id="contextSummary"
-                  name="contextSummary"
-                  rows={3}
-                  defaultValue={snapshot.context.summary}
-                  className={inputClass}
-                />
+                <SavedTextarea name="contextSummary" value={snapshot.context.summary} />
               </Field>
 
               <Field
@@ -269,25 +338,19 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
                 name="proofPoints"
                 hint="One per line, like: 4,000 bikes repaired | https://example.com/about. The AI may only use facts from this list."
               >
-                <textarea
-                  id="proofPoints"
+                <SavedTextarea
                   name="proofPoints"
-                  rows={3}
-                  defaultValue={snapshot.context.proofPoints
+                  value={snapshot.context.proofPoints
                     .map((p) => `${p.claim} | ${p.sourceUrl}`)
                     .join('\n')}
-                  className={inputClass}
                 />
               </Field>
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label="What sets it apart (one per line)" name="differentiators">
-                  <textarea
-                    id="differentiators"
+                  <SavedTextarea
                     name="differentiators"
-                    rows={3}
-                    defaultValue={snapshot.context.differentiators.join('\n')}
-                    className={inputClass}
+                    value={snapshot.context.differentiators.join('\n')}
                   />
                 </Field>
                 <Field
@@ -295,119 +358,71 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
                   name="restrictedClaims"
                   hint="For example medical, financial or legal promises."
                 >
-                  <textarea
-                    id="restrictedClaims"
+                  <SavedTextarea
                     name="restrictedClaims"
-                    rows={3}
-                    defaultValue={snapshot.context.restrictedClaims.join('\n')}
-                    className={inputClass}
+                    value={snapshot.context.restrictedClaims.join('\n')}
                   />
                 </Field>
               </div>
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label="Banned phrases (separated by commas)" name="bannedPhrases">
-                  <input
-                    id="bannedPhrases"
+                  <SavedInput
                     name="bannedPhrases"
-                    defaultValue={snapshot.voice.bannedPhrases.join(', ')}
-                    className={inputClass}
+                    value={snapshot.voice.bannedPhrases.join(', ')}
                   />
                 </Field>
                 <Field label="Required disclaimer" name="requiredDisclaimer">
-                  <input
-                    id="requiredDisclaimer"
+                  <SavedInput
                     name="requiredDisclaimer"
-                    defaultValue={snapshot.voice.requiredDisclaimer ?? ''}
-                    className={inputClass}
+                    value={snapshot.voice.requiredDisclaimer ?? ''}
                   />
                 </Field>
               </div>
 
               <div className="grid gap-3 sm:grid-cols-3">
                 <Field label="Preferred terms" name="terminologyPreferred">
-                  <input
-                    id="terminologyPreferred"
+                  <SavedInput
                     name="terminologyPreferred"
-                    defaultValue={snapshot.context.terminology.preferred.join(', ')}
-                    className={inputClass}
+                    value={snapshot.context.terminology.preferred.join(', ')}
                   />
                 </Field>
                 <Field label="Exact product names" name="productNames">
-                  <input
-                    id="productNames"
+                  <SavedInput
                     name="productNames"
-                    defaultValue={snapshot.context.terminology.productNames.join(', ')}
-                    className={inputClass}
+                    value={snapshot.context.terminology.productNames.join(', ')}
                   />
                 </Field>
                 <Field label="Terms to avoid" name="terminologyAvoid">
-                  <input
-                    id="terminologyAvoid"
+                  <SavedInput
                     name="terminologyAvoid"
-                    defaultValue={snapshot.context.terminology.avoid.join(', ')}
-                    className={inputClass}
+                    value={snapshot.context.terminology.avoid.join(', ')}
                   />
                 </Field>
               </div>
 
               <Field label="Added to every picture request" name="promptSuffix">
-                <input
-                  id="promptSuffix"
-                  name="promptSuffix"
-                  defaultValue={snapshot.visualStyle.promptSuffix}
-                  className={inputClass}
-                />
+                <SavedInput name="promptSuffix" value={snapshot.visualStyle.promptSuffix} />
               </Field>
 
               <div className="grid gap-3 sm:grid-cols-3">
                 <Field label="Instagram handle" name="handleInstagram">
-                  <input
-                    id="handleInstagram"
-                    name="handleInstagram"
-                    defaultValue={snapshot.handles.instagram ?? ''}
-                    className={inputClass}
-                  />
+                  <SavedInput name="handleInstagram" value={snapshot.handles.instagram ?? ''} />
                 </Field>
                 <Field label="LinkedIn handle" name="handleLinkedin">
-                  <input
-                    id="handleLinkedin"
-                    name="handleLinkedin"
-                    defaultValue={snapshot.handles.linkedin ?? ''}
-                    className={inputClass}
-                  />
+                  <SavedInput name="handleLinkedin" value={snapshot.handles.linkedin ?? ''} />
                 </Field>
                 <Field label="TikTok handle" name="handleTiktok">
-                  <input
-                    id="handleTiktok"
-                    name="handleTiktok"
-                    defaultValue={snapshot.handles.tiktok ?? ''}
-                    className={inputClass}
-                  />
+                  <SavedInput name="handleTiktok" value={snapshot.handles.tiktok ?? ''} />
                 </Field>
                 <Field label="YouTube handle" name="handleYoutube">
-                  <input
-                    id="handleYoutube"
-                    name="handleYoutube"
-                    defaultValue={snapshot.handles.youtube ?? ''}
-                    className={inputClass}
-                  />
+                  <SavedInput name="handleYoutube" value={snapshot.handles.youtube ?? ''} />
                 </Field>
                 <Field label="X handle" name="handleX">
-                  <input
-                    id="handleX"
-                    name="handleX"
-                    defaultValue={snapshot.handles.x ?? ''}
-                    className={inputClass}
-                  />
+                  <SavedInput name="handleX" value={snapshot.handles.x ?? ''} />
                 </Field>
                 <Field label="How to mention the link in bio" name="linkInBioPolicy">
-                  <input
-                    id="linkInBioPolicy"
-                    name="linkInBioPolicy"
-                    defaultValue={snapshot.handles.linkInBioPolicy}
-                    className={inputClass}
-                  />
+                  <SavedInput name="linkInBioPolicy" value={snapshot.handles.linkInBioPolicy} />
                 </Field>
               </div>
             </ActionForm>
@@ -488,7 +503,7 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
 
           <Card
             title="Fill in from the website"
-            description="We read the public pages and suggest colors, fonts and facts. Nothing changes until you agree."
+            description="We read the public pages and suggest a logo, colors, fonts and facts. Nothing changes until you agree."
           >
             {canEdit ? (
               <ActionForm
@@ -520,18 +535,7 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
                 pendingSuggestions.map((s) => (
                   <div key={s.id} className="space-y-2 rounded-md border border-border p-3 text-xs">
                     <div className="font-medium text-fg">{s.payload.sourceUrl}</div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {s.payload.paletteColors.map((hex) => (
-                        <Badge key={hex} tone="muted">
-                          {hex}
-                        </Badge>
-                      ))}
-                      {s.payload.fontFamilies.map((f) => (
-                        <Badge key={f} tone="default">
-                          {f}
-                        </Badge>
-                      ))}
-                    </div>
+                    <ColorSwatches colors={s.payload.paletteColors} />
                     {s.payload.warnings.length > 0 ? (
                       <ul className="space-y-1 text-warn">
                         {s.payload.warnings.map((warning) => (
@@ -553,10 +557,17 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
                           action={applyBrandKitSuggestionAction.bind(null, brand.id, s.id)}
                           submitLabel="Use these"
                         >
-                          <label className="flex items-center gap-1.5 text-xs text-muted">
-                            <input type="checkbox" name="useExtractedColors" />
-                            Also replace the brand colors
-                          </label>
+                          <LogoChoice candidates={s.payload.logoCandidates} hasLogo={!!logoId} />
+                          {s.payload.paletteColors.length > 0 ? (
+                            <label className="flex items-center gap-1.5 text-xs text-muted">
+                              <input
+                                type="checkbox"
+                                name="useExtractedColors"
+                                defaultChecked={!hasOwnColors}
+                              />
+                              Use these colors instead of the current ones
+                            </label>
+                          ) : null}
                         </ActionForm>
                         <ActionForm
                           action={dismissBrandKitSuggestionAction.bind(null, brand.id, s.id)}
@@ -576,20 +587,7 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
             title="Colors"
             description="Checked so that text stays easy to read on every background."
           >
-            <div className="flex flex-wrap gap-2">
-              {snapshot.palette.inputs.map((hex) => (
-                <span
-                  key={hex}
-                  className="inline-flex items-center gap-1.5 rounded border border-border px-2 py-1 text-xs"
-                >
-                  <span
-                    className="inline-block h-3.5 w-3.5 rounded-sm border border-black/15"
-                    style={{ backgroundColor: hex }}
-                  />
-                  {hex}
-                </span>
-              ))}
-            </div>
+            <ColorSwatches colors={snapshot.palette.inputs} />
             {snapshot.palette.adjustments.length > 0 ? (
               <ul className="mt-3 space-y-1 text-xs text-muted">
                 {snapshot.palette.adjustments.map((adj, idx) => (

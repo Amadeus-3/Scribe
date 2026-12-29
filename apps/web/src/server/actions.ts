@@ -12,6 +12,7 @@ import {
   parseLanguageList,
   saveBrandKit,
   setBrandLogo,
+  setBrandLogoFromSuggestion,
   HexColorSchema,
   runBrandExtraction,
   applyBrandKitSuggestion,
@@ -1816,6 +1817,17 @@ export async function applyBrandKitSuggestionAction(
   try {
     const actor = await requireActor();
     const useExtractedColors = str(formData.get('useExtractedColors')) === 'on';
+    const logoUrl = optStr(formData.get('logoUrl'));
+    // First, because it can fail: the suggestion then stays, to try again without this logo.
+    if (logoUrl) {
+      await setBrandLogoFromSuggestion(
+        prisma,
+        createMediaStorageFromEnv(),
+        actor,
+        suggestionId,
+        logoUrl,
+      );
+    }
     const saved = await applyBrandKitSuggestion(prisma, actor, suggestionId, {
       useExtractedColors,
     });
