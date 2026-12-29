@@ -119,6 +119,42 @@ describe('generateAssetContent', () => {
     expect(saved.data.spec.imageId).toBeUndefined();
   });
 
+  it('writes a campaign piece about its own point, not a shared one', async () => {
+    const { db, mocks } = makeDb({
+      asset: { campaignId: 'cmp_1', notes: 'It assumes money is left over.' },
+    });
+    const brief = {
+      topic: 'Money',
+      angle: 'Honest',
+      audience: 'Beginners',
+      coreMessage: 'Start small',
+      keyPoints: ['Shared point one', 'Shared point two', 'Shared point three'],
+      cta: { text: 'Join' },
+    };
+    Object.assign(db, {
+      campaign: {
+        findFirstOrThrow: vi.fn().mockResolvedValue({
+          brief,
+          sourceArticleId: null,
+          assets: [{ id: 'ast_1' }, { id: 'ast_2' }],
+        }),
+        update: vi.fn().mockResolvedValue({}),
+      },
+    });
+    Object.assign(mocks, { campaign: (db as unknown as { campaign: unknown }).campaign });
+    const prompts: string[] = [];
+    await generateAssetContent(db, new MemoryMediaStorage(), SYSTEM_ACTOR, 'ast_1', {
+      openRouterApiKey: 'test-key',
+      textFetchFn: async (_url, init) => {
+        prompts.push(init?.body ?? '');
+        return chatResponse(POST_ANSWER);
+      },
+    });
+    expect(prompts[0]).toContain(
+      'Focus of this particular asset (siblings cover the other points): It assumes money is left over.',
+    );
+  });
+
   it('drops its result when a person changed the asset meanwhile', async () => {
     const { db, mocks, asset } = makeDb({ savedCount: 0 });
     const result = await run(db, async () => chatResponse(POST_ANSWER));

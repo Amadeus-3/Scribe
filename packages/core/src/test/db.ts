@@ -63,6 +63,7 @@ const TABLES = [
   'SitePost',
   'Site',
   'MediaFile',
+  'CampaignSuggestion',
   'BrandKitSuggestion',
   'BrandKitVersion',
   'BrandKit',

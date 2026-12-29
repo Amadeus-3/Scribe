@@ -21,6 +21,18 @@ describe('settings schema + defaults', () => {
     for (const model of Object.values(models)) expect(pricing[model]).toBeDefined();
   });
 
+  it('gives organisations that saved their models before an idea model too', () => {
+    const { models } = SettingsSchema.parse({
+      models: { brief: 'a/brief', draft: 'a/draft', qa: 'a/qa' },
+    });
+    expect(models).toEqual({
+      ideas: '~anthropic/claude-haiku-latest',
+      brief: 'a/brief',
+      draft: 'a/draft',
+      qa: 'a/qa',
+    });
+  });
+
   it('rejects invalid values', () => {
     expect(() => SettingsSchema.shape.monthly_budget_usd.parse(-1)).toThrow();
     expect(() => SettingsSchema.shape.keyword_buffer_target.parse(0)).toThrow();

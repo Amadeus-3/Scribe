@@ -208,6 +208,7 @@ enum CampaignSource {
   ARTICLE_REPURPOSE
   CALENDAR
   AUTOPILOT
+  SUGGESTION
 }
 
 model Organization {
@@ -241,6 +242,7 @@ model Brand {
   kitSuggestions BrandKitSuggestion[]
   sites          Site[]
   campaigns      Campaign[]
+  campaignIdeas  CampaignSuggestion[]
   assets         MediaAsset[]
   mediaFiles     MediaFile[]
   usageRecords   UsageRecord[]
@@ -399,6 +401,11 @@ model Keyword {
   // Editorial calendar day. It lives here and not on Article because a planned
   // article has no Article row yet, and every article has exactly one keyword.
   scheduledOn    DateTime?     @db.Date
+  // The campaign this article was asked for in, and what it should say. Here
+  // for the same reason: until it is written there is no Article to hold them.
+  campaignId     String?
+  campaign       Campaign?     @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  notes          String?
   brief          Brief?
   article        Article?
 
@@ -406,6 +413,7 @@ model Keyword {
   @@index([siteId, status])
   @@index([siteId, scheduledOn])
   @@index([siteId, source])
+  @@index([campaignId])
 }
 
 model Brief {
@@ -795,8 +803,24 @@ model Campaign {
   createdById     String?
   assets          MediaAsset[]
   articles        Article[]
+  keywords        Keyword[]
   createdAt       DateTime       @default(now())
   updatedAt       DateTime       @updatedAt
+
+  @@index([brandId, status])
+}
+
+// One campaign the AI suggested. It does nothing until a person creates it.
+model CampaignSuggestion {
+  id          String   @id @default(cuid())
+  brandId     String
+  brand       Brand    @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  // What the person asked for, when they wrote a goal.
+  request     String?
+  payload     Json // validated by CampaignIdeaSchema
+  status      String   @default("pending") // "pending" | "used" | "dismissed"
+  createdById String?
+  createdAt   DateTime @default(now())
 
   @@index([brandId, status])
 }

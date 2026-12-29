@@ -3,6 +3,9 @@ import type { Prisma } from '@prisma/client';
 import type { Db } from '../db/types';
 import { DEFAULT_MEDIA_CATALOG, MediaCatalogSchema, RECOMMENDED_MODELS } from '../ai/media-models';
 
+/** Suggests campaigns. Picked in a trial on 2026-12-29: specific ideas for about half a cent. */
+const IDEAS_MODEL = '~anthropic/claude-haiku-latest';
+
 /**
  * Non-secret operational config lives in the Setting table so it changes without
  * a deploy (Spec §12, §7.4). Each key is one Setting row (key + Json value),
@@ -86,11 +89,15 @@ export const SettingsSchema = z.object({
   // Model selection (Spec §7.2)
   models: z
     .object({
+      // Newer than the rest, so models saved without it still load. A cheap one
+      // is enough: it follows the agency playbook, and a person picks the idea.
+      ideas: z.string().min(1).default(IDEAS_MODEL),
       brief: z.string().min(1),
       draft: z.string().min(1),
       qa: z.string().min(1),
     })
     .default({
+      ideas: IDEAS_MODEL,
       brief: '~anthropic/claude-sonnet-latest',
       draft: RECOMMENDED_MODELS.text[0].id,
       qa: '~anthropic/claude-sonnet-latest',
@@ -176,6 +183,10 @@ export const SettingsSchema = z.object({
         inputPerMTok: 2,
         outputPerMTok: 10,
         cacheReadPerMTok: 0.1,
+      },
+      [IDEAS_MODEL]: {
+        inputPerMTok: 0.1,
+        outputPerMTok: 0.5,
       },
     }),
 });

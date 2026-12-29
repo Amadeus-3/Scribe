@@ -123,6 +123,15 @@ export function ModelSettings({ settings, canEdit }: { settings: Settings; canEd
           <legend className="mb-2 text-sm font-medium">Writing</legend>
           <ModelSelect
             kind="text"
+            name="models.ideas"
+            label="Campaign ideas"
+            value={models.ideas}
+            models={text}
+            disabled={disabled}
+            hint="Two short calls each time. A slow model can run out of time."
+          />
+          <ModelSelect
+            kind="text"
             name="models.draft"
             label="Articles and social posts"
             value={models.draft}

@@ -151,6 +151,8 @@ export * from './client-share/client-feedback-email';
 export * from './campaign/schemas';
 export * from './campaign/brief-generator';
 export * from './campaign/campaign-service';
+export * from './campaign/idea-schemas';
+export * from './campaign/idea-service';
 export * from './slides/layout-grid';
 export * from './slides/pptx-builder';
 export * from './speech/tts';

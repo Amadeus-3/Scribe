@@ -19,6 +19,7 @@ import {
   getArticleRegeneration,
   regenerateArticleDraft,
   requestArticleRegeneration,
+  submitExternalArticleDraft,
   updateArticleDraft,
   updateArticleKeyword,
   updateExternalArticleDraft,
@@ -845,5 +846,63 @@ describe('getOpenRouterApiKeyForArticles', () => {
     await expect(
       getOpenRouterApiKeyForArticles(db, { ...editor, role: 'VIEWER' }),
     ).rejects.toBeInstanceOf(AuthorizationError);
+  });
+});
+
+describe('an article asked for in a campaign', () => {
+  const inCampaign = async (term: string) => {
+    const site = await db.site.findUniqueOrThrow({ where: { id: siteId } });
+    const campaign = await db.campaign.create({
+      data: {
+        brandId: site.brandId,
+        title: 'Where did the money go?',
+        plan: [{ kind: 'POST', count: 1 }],
+      },
+    });
+    const keyword = await addKeyword(term, {
+      status: 'IN_PROGRESS',
+      campaignId: campaign.id,
+      notes: 'What it should say: set a little aside each month.',
+    });
+    return { campaign, keyword };
+  };
+
+  it('is written about what the campaign wants and belongs to it', async () => {
+    const { campaign, keyword } = await inCampaign('sinking funds');
+    const fetchFn = provider(draftJson());
+    const article = await generateArticleDraft(
+      db,
+      system,
+      {
+        siteId,
+        keyword: keyword.term,
+        keywordId: keyword.id,
+        instructions: 'Keep it short.',
+      },
+      { apiKey: 'k', fetchFn },
+    );
+    const sent = String(fetchFn.mock.calls[0]?.[1]?.body);
+    expect(sent).toContain('set a little aside each month');
+    expect(sent).toContain('Keep it short.');
+    expect(await db.article.findUniqueOrThrow({ where: { id: article.id } })).toMatchObject({
+      campaignId: campaign.id,
+      status: 'PENDING_REVIEW',
+    });
+  });
+
+  it('belongs to it when it was written outside the app too', async () => {
+    const { campaign, keyword } = await inCampaign('sinking funds');
+    const { article } = await submitExternalArticleDraft(db, asMcpActor(admin), {
+      siteId,
+      keyword: keyword.term,
+      title: 'Sinking funds, explained simply',
+      slug: 'sinking-funds',
+      metaDescription: 'What a sinking fund is and how to start one this month.',
+      contentMarkdown: `Intro.\n\n${'Useful guidance. '.repeat(80)}`,
+      imagePrompt: 'Calm planning scene.',
+      overrideReason: 'A short body is enough for this test.',
+    });
+    const row = await db.article.findUniqueOrThrow({ where: { id: article.id } });
+    expect(row.campaignId).toBe(campaign.id);
   });
 });

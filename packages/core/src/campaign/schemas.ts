@@ -27,8 +27,15 @@ export const CampaignBriefSchema = z.object({
 });
 export type CampaignBrief = z.infer<typeof CampaignBriefSchema>;
 
+/** Longest title a campaign or an asset may have. */
+export const MAX_TITLE_CHARS = 200;
+
 export const CampaignPlanItemSchema = z.object({
   kind: z.nativeEnum(AssetKind),
+  /** Left out, pieces are named after the campaign and numbered. */
+  title: z.string().trim().min(1).max(MAX_TITLE_CHARS).optional(),
+  /** What this piece should say, in the person's own words. */
+  notes: z.string().trim().max(2000).optional(),
   count: z.number().int().min(1).max(10).default(1),
   /** Left out, it is the shape this kind is posted in. */
   aspectRatio: z.enum(['4:5', '1:1', '9:16', '16:9']).optional(),
@@ -40,9 +47,6 @@ export type CampaignPlanItem = z.infer<typeof CampaignPlanItemSchema>;
 
 export const CampaignPlanSchema = z.array(CampaignPlanItemSchema).min(1);
 export type CampaignPlan = z.infer<typeof CampaignPlanSchema>;
-
-/** Longest title a campaign or an asset may have. */
-export const MAX_TITLE_CHARS = 200;
 
 export const CreateCampaignInputSchema = z.object({
   brandId: z.string().min(1),
