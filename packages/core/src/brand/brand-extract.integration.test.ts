@@ -180,4 +180,61 @@ describe('applying a suggestion', () => {
       markets: ['Paris'],
     });
   });
+
+  /** The brand's facts once each of these readings was used, in order. */
+  const contextAfter = async (...readings: Array<Record<string, unknown>>) => {
+    for (const reading of readings) {
+      const { sourceUrl = 'https://brand.example.com', ...context } = reading;
+      const { id } = await suggest({ sourceUrl, context });
+      await applyBrandKitSuggestion(db, admin, id);
+    }
+    return (await getOrDefaultBrandKitSnapshot(db, admin, brandId)).context;
+  };
+
+  it('refreshes what an earlier reading found instead of listing it twice', async () => {
+    await saveBrandKit(db, admin, brandId, kit);
+    const { differentiators } = await contextAfter(
+      { differentiators: ['Sourced with primary citations', 'Real numbers and timelines'] },
+      { differentiators: ['Sourced, with citations and trade-offs', 'Real numbers in dollars'] },
+    );
+    expect(differentiators).toEqual([
+      'Same-day repair',
+      'Sourced, with citations and trade-offs',
+      'Real numbers in dollars',
+    ]);
+  });
+
+  it('keeps earlier lines that a new reading says nothing about', async () => {
+    await saveBrandKit(db, admin, brandId, kit);
+    const { differentiators } = await contextAfter(
+      { differentiators: ['Open on Sundays'] },
+      { differentiators: [] },
+      { sourceUrl: 'https://brand.example.com/about', differentiators: ['Founded by a racer'] },
+    );
+    expect(differentiators).toEqual(['Same-day repair', 'Open on Sundays', 'Founded by a racer']);
+  });
+
+  it('lists a forbidden claim once however it is worded, and never drops a different one', async () => {
+    await saveBrandKit(db, admin, brandId, kit);
+    const { restrictedClaims } = await contextAfter(
+      { restrictedClaims: ['No get-rich-quick claims', 'No "income in 7 days" style promises'] },
+      {
+        restrictedClaims: [
+          'No get-rich-quick promises.',
+          'No “income in 7 days” promises',
+          'No "income in 30 days" promises',
+          'Do not say it is not safe',
+          'Do not say it is safe',
+        ],
+      },
+    );
+    expect(restrictedClaims).toEqual([
+      'Guaranteed for life',
+      'No get-rich-quick claims',
+      'No "income in 7 days" style promises',
+      'No "income in 30 days" promises',
+      'Do not say it is not safe',
+      'Do not say it is safe',
+    ]);
+  });
 });
