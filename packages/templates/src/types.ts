@@ -8,6 +8,9 @@ export interface ColorSchemeTokens {
   primary: string;
   secondary: string;
   accent: string;
+  /** The two brand colors in a shade that stays readable as words. */
+  primaryText: string;
+  accentText: string;
   background: string;
   surface: string;
   text: string;

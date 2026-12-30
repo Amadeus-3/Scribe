@@ -8,6 +8,8 @@ const sampleScheme = {
   primary: '#2563eb',
   secondary: '#1e40af',
   accent: '#f59e0b',
+  primaryText: '#1d4ed8',
+  accentText: '#b45309',
   background: '#ffffff',
   surface: '#f8fafc',
   text: '#0f172a',
@@ -97,6 +99,39 @@ describe('packages/templates', () => {
           />,
         );
         expect(rtlHtml).toContain('dir="rtl"');
+      }
+    }
+  });
+
+  it('writes words in the readable shade of a brand color, never in the color itself', () => {
+    const { primary, accent } = sampleScheme;
+    const inBrandColor = new RegExp(`[";]color:(?:${primary}|${accent})`);
+    for (const tpl of listTemplates()) {
+      for (const layout of tpl.layouts) {
+        const html = renderToStaticMarkup(
+          <tpl.component
+            brand={sampleBrand}
+            scheme="brand"
+            aspectRatio={tpl.aspectRatios[0] ?? '4:5'}
+            language="en"
+            data={{
+              layout,
+              kicker: 'Guide',
+              headline: 'Pricing',
+              body: 'Clear steps.',
+              quote: 'Words',
+              attribution: 'Someone',
+              statValue: '42%',
+              statLabel: 'Faster',
+              items: ['First step'],
+              columns: [{ heading: 'Before', bullets: ['Slow'] }],
+              captionWords: [{ word: 'now', active: true }],
+              slideIndex: 0,
+              slideCount: 5,
+            }}
+          />,
+        );
+        expect(html, `${tpl.id} ${layout}`).not.toMatch(inBrandColor);
       }
     }
   });

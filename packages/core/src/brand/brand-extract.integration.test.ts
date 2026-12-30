@@ -72,6 +72,21 @@ describe('website extraction', () => {
     expect(Number(usage[0]?.costUsd)).toBeCloseTo(0.0123);
   });
 
+  it('tells the AI which facts and forbidden claims the brand kit already holds', async () => {
+    await saveBrandKit(db, admin, brandId, {
+      paletteColors: ['#0f766e'],
+      context: {
+        proofPoints: [{ claim: '4,000 repairs', sourceUrl: 'user_provided' }],
+        restrictedClaims: ['Guaranteed for life'],
+      },
+    });
+    const fetchFn = llm();
+    await runBrandExtraction(db, admin, brandId, site(fetchFn));
+    const asked = String(fetchFn.mock.calls[0]?.[1]?.body);
+    expect(asked).toContain('- 4,000 repairs');
+    expect(asked).toContain('- Guaranteed for life');
+  });
+
   it('spends nothing once the budget is used up, and says why the summary is missing', async () => {
     await db.setting.create({
       data: { organizationId: 'org_default', key: 'monthly_budget_usd', value: 1 },
@@ -212,6 +227,30 @@ describe('applying a suggestion', () => {
       { sourceUrl: 'https://brand.example.com/about', differentiators: ['Founded by a racer'] },
     );
     expect(differentiators).toEqual(['Same-day repair', 'Open on Sundays', 'Founded by a racer']);
+  });
+
+  it('lists a fact once when only the order of its words changed, and never drops a different one', async () => {
+    await saveBrandKit(db, admin, brandId, kit);
+    const facts = (...claims: string[]) => ({
+      proofPoints: claims.map((claim) => ({ claim, sourceUrl: 'https://brand.example.com' })),
+    });
+    const { proofPoints } = await contextAfter(
+      facts('49% average score on the U.S. money index (P-Fin 2025)', 'Free delivery in France'),
+      facts(
+        'The average score on the U.S. money index is 49% (P-Fin 2025).',
+        'The average score on the U.S. money index is 51% (P-Fin 2026)',
+        'Free delivery in Morocco',
+        'No free delivery in France',
+      ),
+    );
+    expect(proofPoints.map(({ claim }) => claim)).toEqual([
+      '4,000 repairs',
+      '49% average score on the U.S. money index (P-Fin 2025)',
+      'Free delivery in France',
+      'The average score on the U.S. money index is 51% (P-Fin 2026)',
+      'Free delivery in Morocco',
+      'No free delivery in France',
+    ]);
   });
 
   it('lists a forbidden claim once however it is worded, and never drops a different one', async () => {

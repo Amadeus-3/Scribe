@@ -361,6 +361,21 @@ function forbiddenClaim(line: string): string {
 }
 
 /**
+ * The words of a fact whatever their order, so that "49% average score" and "The
+ * average score is 49%" count as one. Every number, place and "no" is kept: a
+ * fact must never be lost because it resembles another.
+ */
+function wordsOfFact(claim: string): string {
+  return claim
+    .toLowerCase()
+    .split(/\s+/)
+    .map((word) => word.replace(/^[("'“‘«[]+|[)"'”’»\].,;:!?]+$/g, ''))
+    .filter((word) => word && !/^(?:an?|the|is|are)$/.test(word))
+    .sort()
+    .join(' ');
+}
+
+/**
  * Adds what was read from the website to the owner's own facts. What they wrote
  * is never replaced: a claim they restricted has to stay restricted.
  *
@@ -383,7 +398,9 @@ function mergeContext(
     summary: found.summary?.trim() || own.summary,
     offerings: addNew(own.offerings, found.offerings, (entry) => entry.name),
     differentiators: addNew(ownDifferentiators, found.differentiators, self),
-    proofPoints: addNew(own.proofPoints, found.proofPoints, (entry) => entry.claim),
+    proofPoints: addNew([], [...own.proofPoints, ...(found.proofPoints ?? [])], (entry) =>
+      wordsOfFact(entry.claim),
+    ),
     restrictedClaims: addNew(
       [],
       [...own.restrictedClaims, ...(found.restrictedClaims ?? [])],
