@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { OpenRouterChatError } from '../ai/openrouter-chat';
+import { HONESTY_RULES } from '../ai/honesty-rules';
 import { BudgetExceededError } from '../cost/usage';
 import { suggestCampaignIdeasWithLlm, type SuggestIdeasInput } from './idea-generator';
 
@@ -91,6 +92,15 @@ describe('suggestCampaignIdeasWithLlm', () => {
       expect(text(body)).toContain('"fr"');
       expect(text(body)).toContain('2026-12-29');
     }
+  });
+
+  it('tells both models not to invent stories or stretch a figure', async () => {
+    const { result, sent } = ask([answer(FIVE), answer(FIVE)]);
+    await result;
+    for (const body of sent) {
+      for (const rule of HONESTY_RULES) expect(text(body)).toContain(rule);
+    }
+    expect(text(sent[1])).toMatch(/rewrite[^.]*invented/i);
   });
 
   it('never offers more than three, whatever the model sends', async () => {
