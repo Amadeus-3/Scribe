@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { contrastRatio, deriveBrandPalette, hexToOklch } from './palette';
+import { DerivedPaletteSchema, contrastRatio, deriveBrandPalette, hexToOklch } from './palette';
 
 function seededRandom(seed: number) {
   let state = seed >>> 0;
@@ -34,6 +34,11 @@ describe('OKLCH palette engine (property tests)', () => {
         expect(contrastRatio(s.negative, s.surface), `${schemeName} negative/surface #${i}`).toBeGreaterThanOrEqual(4.5);
         expect(contrastRatio(s.primary, s.surface), `${schemeName} primary/surface #${i}`).toBeGreaterThanOrEqual(3.0);
         expect(contrastRatio(s.accent, s.surface), `${schemeName} accent/surface #${i}`).toBeGreaterThanOrEqual(3.0);
+        for (const role of ['primaryText', 'accentText'] as const) {
+          for (const backdrop of ['background', 'surface'] as const) {
+            expect(contrastRatio(s[role], s[backdrop]), `${schemeName} ${role}/${backdrop} #${i}`).toBeGreaterThanOrEqual(4.5);
+          }
+        }
       }
     }
   });
@@ -48,5 +53,21 @@ describe('OKLCH palette engine (property tests)', () => {
     const accentHue = hexToOklch(palette.schemes.dark.accent).h;
     const hueDiff = Math.min(Math.abs(inputHue - accentHue), 360 - Math.abs(inputHue - accentHue));
     expect(hueDiff).toBeLessThan(20);
+  });
+
+  it('gives palettes saved before these shades existed readable words, and leaves their colors alone', () => {
+    const { inputs, schemes, adjustments } = deriveBrandPalette(['#1fa85c', '#1e1b4b', '#3aafa6']);
+    const { primaryText: _p, accentText: _a, ...saved } = schemes.brand;
+    const { brand } = DerivedPaletteSchema.parse({
+      inputs,
+      adjustments,
+      schemes: { ...schemes, brand: saved },
+    }).schemes;
+
+    expect(brand).toMatchObject(saved);
+    expect(contrastRatio(brand.accent, brand.background)).toBeLessThan(3);
+    expect(contrastRatio(brand.accentText, brand.background)).toBeGreaterThanOrEqual(4.5);
+    const hue = Math.abs(hexToOklch(brand.accentText).h - hexToOklch(brand.accent).h);
+    expect(hue).toBeLessThan(10);
   });
 });

@@ -116,6 +116,8 @@ function buildSlideXml(
   const mutedHex = stripHexHash(scheme.textMuted, '475569');
   const primaryHex = stripHexHash(scheme.primary, '2563EB');
   const accentHex = stripHexHash(scheme.accent, 'F59E0B');
+  const primaryTextHex = stripHexHash(scheme.primaryText, '2563EB');
+  const accentTextHex = stripHexHash(scheme.accentText, 'B45309');
   const onPrimaryHex = stripHexHash(scheme.onPrimary, 'FFFFFF');
   const borderHex = stripHexHash(scheme.border, 'CBD5E1');
   const hFont = brandKit.typography.heading.family;
@@ -158,7 +160,7 @@ function buildSlideXml(
           box: SLIDE_GRID.leftCol,
           fillHex: surfaceHex,
           paragraphs: [
-            para(left.heading, hFont, 20, primaryHex, true),
+            para(left.heading, hFont, 20, primaryTextHex, true),
             ...left.bullets.map((b) => para(`• ${b}`, bFont, 16, textHex)),
           ],
         }),
@@ -172,7 +174,7 @@ function buildSlideXml(
           box: SLIDE_GRID.rightCol,
           fillHex: surfaceHex,
           paragraphs: [
-            para(right.heading, hFont, 20, primaryHex, true),
+            para(right.heading, hFont, 20, primaryTextHex, true),
             ...right.bullets.map((b) => para(`• ${b}`, bFont, 16, textHex)),
           ],
         }),
@@ -186,7 +188,7 @@ function buildSlideXml(
         box: SLIDE_GRID.bodyMain,
         fillHex: surfaceHex,
         paragraphs: [
-          para(slide.statValue ?? '0', hFont, 64, primaryHex, true),
+          para(slide.statValue ?? '0', hFont, 64, primaryTextHex, true),
           para(slide.statLabel ?? slide.subtitle ?? '', bFont, 22, textHex),
         ],
       }),
@@ -200,7 +202,7 @@ function buildSlideXml(
         fillHex: surfaceHex,
         paragraphs: [
           para(`“${slide.quote ?? slide.subtitle ?? slide.title}”`, hFont, 26, textHex, true),
-          ...(slide.attribution ? [para(`— ${slide.attribution}`, bFont, 18, accentHex)] : []),
+          ...(slide.attribution ? [para(`— ${slide.attribution}`, bFont, 18, accentTextHex)] : []),
         ],
       }),
     );

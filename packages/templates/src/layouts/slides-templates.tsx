@@ -26,7 +26,9 @@ function SlideDeckBody({ brand, scheme, language, data }: TemplateRenderProps) {
         }}
       >
         {data.kicker ? (
-          <div style={{ fontSize: 28, fontWeight: 700, color: tokens.accent }}>{data.kicker}</div>
+          <div style={{ fontSize: 28, fontWeight: 700, color: tokens.accentText }}>
+            {data.kicker}
+          </div>
         ) : null}
         <h1
           style={{
@@ -64,7 +66,7 @@ function SlideDeckBody({ brand, scheme, language, data }: TemplateRenderProps) {
             fontFamily: resolveFontStack(brand, language, 'heading'),
             fontSize: 180,
             fontWeight: 800,
-            color: tokens.primary,
+            color: tokens.primaryText,
             lineHeight: 1,
           }}
         >
@@ -103,7 +105,7 @@ function SlideDeckBody({ brand, scheme, language, data }: TemplateRenderProps) {
                 padding: 36,
               }}
             >
-              <h3 style={{ margin: '0 0 18px', fontSize: 34, color: tokens.primary }}>
+              <h3 style={{ margin: '0 0 18px', fontSize: 34, color: tokens.primaryText }}>
                 {col.heading}
               </h3>
               <ul

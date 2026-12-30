@@ -179,7 +179,7 @@ export function TemplateCanvas({
             {brand.handle ? <span dir="ltr">{brand.handle}</span> : null}
           </div>
           {slideIndex !== undefined && slideCount !== undefined ? (
-            <span style={{ fontWeight: 700, color: tokens.accent }}>
+            <span style={{ fontWeight: 700, color: tokens.accentText }}>
               {slideIndex + 1} / {slideCount}
             </span>
           ) : null}

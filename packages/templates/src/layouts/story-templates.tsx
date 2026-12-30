@@ -44,7 +44,7 @@ export const StoryAnnouncementTemplate = defineTemplate({
           }}
         >
           <BrandLogo brand={brand} heightPx={72} />
-          <div style={{ fontSize: 28, fontWeight: 700, color: tokens.accent }}>
+          <div style={{ fontSize: 28, fontWeight: 700, color: tokens.accentText }}>
             {data.kicker ?? brand.brandName}
           </div>
           <h1
@@ -120,7 +120,9 @@ export const StoryQuoteTemplate = defineTemplate({
             gap: 28,
           }}
         >
-          <div style={{ fontSize: 100, lineHeight: 0.7, color: tokens.accent, fontWeight: 800 }}>
+          <div
+            style={{ fontSize: 100, lineHeight: 0.7, color: tokens.accentText, fontWeight: 800 }}
+          >
             “
           </div>
           <blockquote

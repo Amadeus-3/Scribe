@@ -6,6 +6,11 @@ export const HexColorSchema = z
   .regex(/^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})$/, 'Must be a valid hex color (#RGB or #RRGGBB).')
   .transform((hex) => normalizeHex(hex));
 
+/**
+ * `primaryText` and `accentText` are for words, the plain colors for shapes: a
+ * shape is visible at 3:1, small words need 4.5:1. They are worked out on every
+ * read, so palettes saved before they existed have them too.
+ */
 export const ColorRolesSchema = z.object({
   primary: HexColorSchema,
   secondary: HexColorSchema,
@@ -19,7 +24,7 @@ export const ColorRolesSchema = z.object({
   border: HexColorSchema,
   positive: HexColorSchema,
   negative: HexColorSchema,
-});
+}).transform(withTextShades);
 export type ColorRoles = z.infer<typeof ColorRolesSchema>;
 
 export const ContrastAdjustmentSchema = z.object({
@@ -241,6 +246,20 @@ function ensureContrastAgainst(
   };
 }
 
+/** Words can sit on the background or on a card, so they must be readable on both. */
+function withTextShades<T extends Record<'primary' | 'accent' | 'background' | 'surface', string>>(
+  roles: T,
+): T & { primaryText: string; accentText: string } {
+  const readable = (hex: string) => {
+    const harder =
+      contrastRatio(hex, roles.background) < contrastRatio(hex, roles.surface)
+        ? roles.background
+        : roles.surface;
+    return ensureContrastAgainst(hex, harder, 4.5).hex;
+  };
+  return { ...roles, primaryText: readable(roles.primary), accentText: readable(roles.accent) };
+}
+
 function pickBestOnColor(bgHex: string): { fg: string; preferLight: boolean } {
   const lightCandidate = '#ffffff';
   const darkCandidate = '#09090b';
@@ -327,7 +346,7 @@ export function deriveBrandPalette(rawInputs: string[]): DerivedPalette {
     const positive = checkPair('positive', '#16a34a', surface, 'surface', 4.5, relativeLuminance(surface) < 0.35);
     const negative = checkPair('negative', '#dc2626', surface, 'surface', 4.5, relativeLuminance(surface) < 0.35);
 
-    return {
+    return withTextShades({
       primary,
       secondary,
       accent,
@@ -340,7 +359,7 @@ export function deriveBrandPalette(rawInputs: string[]): DerivedPalette {
       border: normalizeHex(rawBorder),
       positive,
       negative,
-    };
+    });
   };
 
   const light = buildScheme(

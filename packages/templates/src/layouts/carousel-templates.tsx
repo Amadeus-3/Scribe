@@ -41,7 +41,7 @@ function CarouselSlideBody({
             fontSize: 152,
             lineHeight: 1,
             fontWeight: 800,
-            color: tokens.accent,
+            color: tokens.accentText,
           }}
         >
           {data.statValue ?? '0'}
@@ -64,7 +64,7 @@ function CarouselSlideBody({
           gap: 28,
         }}
       >
-        <div style={{ fontSize: 96, lineHeight: 0.7, color: tokens.accent, fontWeight: 800 }}>
+        <div style={{ fontSize: 96, lineHeight: 0.7, color: tokens.accentText, fontWeight: 800 }}>
           “
         </div>
         <blockquote
@@ -215,7 +215,7 @@ function CarouselSlideBody({
       }}
     >
       {data.kicker ? (
-        <div style={{ fontSize: 24, fontWeight: 700, color: tokens.accent }}>{data.kicker}</div>
+        <div style={{ fontSize: 24, fontWeight: 700, color: tokens.accentText }}>{data.kicker}</div>
       ) : null}
       {variant === 'bold' && data.imageUrl ? (
         <div
@@ -260,7 +260,7 @@ function CarouselSlideBody({
         </p>
       ) : null}
       {isFirst ? (
-        <div style={{ marginTop: 12, fontSize: 24, fontWeight: 700, color: tokens.accent }}>
+        <div style={{ marginTop: 12, fontSize: 24, fontWeight: 700, color: tokens.accentText }}>
           {swipeHint(language)}
         </div>
       ) : null}

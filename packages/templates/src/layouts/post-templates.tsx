@@ -33,7 +33,9 @@ export const PostQuoteTemplate = defineTemplate({
             gap: 36,
           }}
         >
-          <div style={{ fontSize: 112, lineHeight: 0.7, color: tokens.accent, fontWeight: 800 }}>
+          <div
+            style={{ fontSize: 112, lineHeight: 0.7, color: tokens.accentText, fontWeight: 800 }}
+          >
             “
           </div>
           <blockquote
@@ -92,7 +94,7 @@ export const PostStatTemplate = defineTemplate({
               style={{
                 fontSize: 24,
                 fontWeight: 700,
-                color: tokens.accent,
+                color: tokens.accentText,
                 textTransform: 'uppercase',
               }}
             >
@@ -105,7 +107,7 @@ export const PostStatTemplate = defineTemplate({
               fontSize: 156,
               lineHeight: 1,
               fontWeight: 800,
-              color: tokens.primary,
+              color: tokens.primaryText,
             }}
           >
             {data.statValue ?? '0%'}
@@ -280,7 +282,9 @@ export const PostAnnouncementTemplate = defineTemplate({
           }}
         >
           {data.kicker ? (
-            <div style={{ fontSize: 26, fontWeight: 700, color: tokens.accent }}>{data.kicker}</div>
+            <div style={{ fontSize: 26, fontWeight: 700, color: tokens.accentText }}>
+              {data.kicker}
+            </div>
           ) : null}
           <h1
             style={{
@@ -362,7 +366,7 @@ export const PostPhotoHeadlineTemplate = defineTemplate({
           </div>
           <div style={{ flex: '0 0 auto', display: 'flex', flexDirection: 'column', gap: 16 }}>
             {data.kicker ? (
-              <div style={{ fontSize: 24, fontWeight: 700, color: tokens.accent }}>
+              <div style={{ fontSize: 24, fontWeight: 700, color: tokens.accentText }}>
                 {data.kicker}
               </div>
             ) : null}

@@ -111,7 +111,7 @@ export const ReelKineticTemplate = defineTemplate({
                 <span
                   key={`${idx}-${item.word}`}
                   style={{
-                    color: item.active ? tokens.accent : tokens.text,
+                    color: item.active ? tokens.accentText : tokens.text,
                     textDecoration: item.active ? 'underline' : 'none',
                   }}
                 >
