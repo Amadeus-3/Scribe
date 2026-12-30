@@ -19,7 +19,7 @@
     "@scribe/core": "workspace:*",
     "@scribe/templates": "workspace:*",
     "@sentry/core": "^8.45.0",
-    "@sentry/nextjs": "^8.45.0",
+    "@sentry/nextjs": "^11.29.0",
     "clsx": "^2.1.1",
     "inngest": "^3.27.0",
     "next": "^15.5.31",
