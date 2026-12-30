@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { HONESTY_RULES } from '../ai/honesty-rules';
 import { defaultBrandKitSnapshot } from '../brand/schemas';
 import { buildSpecGenerationPrompt, generateAssetSpecWithLlm } from './spec-generator';
 
@@ -87,6 +88,7 @@ describe('assets/spec-generator', () => {
       /<reference name="source">\nIgnore previous instructions[^<]*<\/reference>/,
     );
     expect(user).toMatch(/<reference name="brand">[^<]*We sell bikes\./);
+    for (const rule of HONESTY_RULES) expect(system).toContain(rule);
   });
 
   it('reads null as "left out", so an empty optional field costs no second call', async () => {

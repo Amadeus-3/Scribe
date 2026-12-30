@@ -14,6 +14,7 @@ import {
   type BrandKitSuggestionPayload,
 } from '@scribe/core';
 import type { TemplateBrandKit } from '@scribe/templates';
+import { previewFontFamilies } from '@/lib/brand-fonts';
 import { requireActor } from '@/lib/session';
 import {
   Card,
@@ -25,6 +26,7 @@ import {
   inputClass,
 } from '@/components/ui';
 import { ActionForm } from '@/components/action-form';
+import { BrandFonts } from '@/components/brand-fonts';
 import { BrandCheckPreview } from '@/components/brand-check-preview';
 import { FileInput } from '@/components/file-input';
 import { InlineActionForm } from '@/components/inline-action-form';
@@ -229,6 +231,7 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
       />
 
       <Card title="Preview" description="How this brand looks on each kind of content.">
+        <BrandFonts families={previewFontFamilies(snapshot.typography)} />
         <BrandCheckPreview brand={templateBrand} languages={brand.languages} />
       </Card>
 
@@ -552,7 +555,7 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
                       ))}
                     </dl>
                     {canEdit ? (
-                      <div className="flex flex-wrap gap-2 pt-1">
+                      <div className="pt-1">
                         <ActionForm
                           action={applyBrandKitSuggestionAction.bind(null, brand.id, s.id)}
                           submitLabel="Use these"
@@ -572,6 +575,7 @@ export default async function BrandKitPage({ params }: { params: Promise<{ id: s
                         <ActionForm
                           action={dismissBrandKitSuggestionAction.bind(null, brand.id, s.id)}
                           submitLabel="Dismiss"
+                          submitVariant="secondary"
                         >
                           <></>
                         </ActionForm>

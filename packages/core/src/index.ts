@@ -120,6 +120,7 @@ export * from './brand/brand-logo';
 export * from './brand/brand-extract';
 
 // Rendering
+export * from './render/google-fonts';
 export * from './render/renderer';
 export * from './render/render-service';
 

@@ -12,6 +12,7 @@ import {
   type AssetDetailDTO,
 } from '@scribe/core';
 import type { AspectRatio, TemplateBrandKit, TemplateKind } from '@scribe/templates';
+import { previewFontFamilies } from '@/lib/brand-fonts';
 import { requireActor } from '@/lib/session';
 import { longDay } from '@/lib/calendar-days';
 import { FORMAT_LABELS } from '@/lib/format-labels';
@@ -29,6 +30,7 @@ import { ActionForm } from '@/components/action-form';
 import { ClientAnswerCard } from '@/components/client-answer-card';
 import { AssetResult } from '@/components/asset-result';
 import { AssetStudio } from '@/components/asset-studio';
+import { BrandFonts } from '@/components/brand-fonts';
 import { applyClientRequestAction } from '@/server/client-share-actions';
 import {
   approveAssetAction,
@@ -183,6 +185,7 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
         restartAction={restartAssetAction.bind(null, asset.id)}
       />
 
+      <BrandFonts families={previewFontFamilies(snapshot.typography)} />
       {asset.status === 'PLANNED' ? null : (
         <AssetStudio
           // Remount when the worker saves a new version, or the form keeps the old text.

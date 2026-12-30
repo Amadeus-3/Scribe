@@ -115,6 +115,7 @@ describe('brand-kit-service', () => {
       },
       brandKit: { findUnique: vi.fn().mockResolvedValue(null) },
       brandKitSuggestion: {
+        findMany: vi.fn().mockResolvedValue([]),
         findFirst: vi.fn().mockResolvedValue({
           id: 'sug_1',
           brandId: 'brand_1',

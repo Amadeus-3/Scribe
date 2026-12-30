@@ -342,21 +342,53 @@ function addNew<T>(own: T[], found: T[] | undefined, nameOf: (entry: T) => strin
 }
 
 /**
- * Adds what was read from the website to the owner's own facts. Their lists are
- * never replaced: a claim they restricted has to stay restricted.
+ * What a "never say this" line forbids, without the words around it, so that "No
+ * get-rich-quick claims" and "No get-rich-quick promises" count as one. Only the
+ * opening "no" and the closing noun go: a "not" or a number further in changes
+ * the rule, and a rule must never be lost because it resembles another.
+ */
+function forbiddenClaim(line: string): string {
+  const text = line
+    .toLowerCase()
+    .replace(/["“”„«»]/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/[ .,;:!]+$/, '')
+    .trim();
+  const claim = text
+    .replace(/^(?:no|never|avoid|do not|don['’]t) /, '')
+    .replace(/ (?:style )?(?:claims?|promises?|statements?)$/, '');
+  return claim || text;
+}
+
+/**
+ * Adds what was read from the website to the owner's own facts. What they wrote
+ * is never replaced: a claim they restricted has to stay restricted.
+ *
+ * The model words the same strength differently at every reading, so the lines an
+ * earlier reading of the same address brought in make room for the new ones. A
+ * line the owner has changed since is theirs and stays.
  */
 function mergeContext(
   own: BrandContext,
   found: BrandKitSuggestionPayload['context'],
+  earlier: Array<BrandKitSuggestionPayload['context']>,
 ): BrandContext {
   const self = (entry: string) => entry;
+  const readBefore = new Set(earlier.flatMap((context) => context.differentiators ?? []));
+  const ownDifferentiators = found.differentiators?.length
+    ? own.differentiators.filter((line) => !readBefore.has(line))
+    : own.differentiators;
   return {
     ...own,
     summary: found.summary?.trim() || own.summary,
     offerings: addNew(own.offerings, found.offerings, (entry) => entry.name),
-    differentiators: addNew(own.differentiators, found.differentiators, self),
+    differentiators: addNew(ownDifferentiators, found.differentiators, self),
     proofPoints: addNew(own.proofPoints, found.proofPoints, (entry) => entry.claim),
-    restrictedClaims: addNew(own.restrictedClaims, found.restrictedClaims, self),
+    restrictedClaims: addNew(
+      [],
+      [...own.restrictedClaims, ...(found.restrictedClaims ?? [])],
+      forbiddenClaim,
+    ),
     terminology: {
       preferred: addNew(own.terminology.preferred, found.terminology?.preferred, self),
       productNames: addNew(own.terminology.productNames, found.terminology?.productNames, self),
@@ -388,6 +420,14 @@ export async function applyBrandKitSuggestion(
   const payload = BrandKitSuggestionPayloadSchema.parse(row.payload);
   const current = await getBrandKit(db, actor, row.brandId, s);
   const base = current?.snapshot ?? defaultBrandKitSnapshot();
+  const usedBefore = await db.brandKitSuggestion.findMany({
+    where: { brandId: row.brandId, status: 'applied' },
+    select: { payload: true },
+  });
+  const earlier = usedBefore.flatMap((used) => {
+    const read = BrandKitSuggestionPayloadSchema.safeParse(used.payload);
+    return read.success && read.data.sourceUrl === payload.sourceUrl ? [read.data.context] : [];
+  });
 
   const mergedColors =
     options.useExtractedColors && payload.paletteColors.length > 0
@@ -410,7 +450,7 @@ export async function applyBrandKitSuggestion(
         body: { ...base.typography.body, family: nextBodyFamily },
       },
       voice: { ...base.voice, ...filledIn(payload.voice) },
-      context: mergeContext(base.context, payload.context),
+      context: mergeContext(base.context, payload.context, earlier),
       visualStyle: base.visualStyle,
       handles: { ...base.handles, ...filledIn(payload.handles) },
       templateDefaults: base.templateDefaults,
