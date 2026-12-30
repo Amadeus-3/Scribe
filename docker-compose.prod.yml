@@ -146,6 +146,7 @@ services:
     environment:
       NODE_ENV: production
       WORKER_PORT: 3100
+      APP_BASE_URL: https://${DOMAIN}
       DATABASE_URL: postgresql://scribe:${POSTGRES_PASSWORD}@postgres:5432/scribe?schema=public
       DIRECT_URL: postgresql://scribe:${POSTGRES_PASSWORD}@postgres:5432/scribe?schema=public
       INNGEST_DEV: '0'
@@ -188,6 +189,7 @@ services:
     environment:
       NODE_ENV: production
       RENDERER_PORT: 3200
+      APP_BASE_URL: https://${DOMAIN}
       DATABASE_URL: postgresql://scribe:${POSTGRES_PASSWORD}@postgres:5432/scribe?schema=public
       DIRECT_URL: postgresql://scribe:${POSTGRES_PASSWORD}@postgres:5432/scribe?schema=public
       INNGEST_DEV: '0'
