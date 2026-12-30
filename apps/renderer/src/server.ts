@@ -8,6 +8,7 @@ import {
   PIPELINE_EVENTS,
   createInngestServer,
   createMediaStorageFromEnv,
+  getEnv,
   logger,
   markAssetFailed,
   prisma,
@@ -105,6 +106,8 @@ const isEntrypoint =
   typeof process.argv[1] === 'string' && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isEntrypoint) {
+  // A setting that is missing must stop the deploy, not every job after it.
+  getEnv();
   const port = Number(process.env.RENDERER_PORT ?? 4200);
   const handler = serve({ client: rendererInngest, functions: rendererFunctions });
   createInngestServer(handler).listen(port, () => {
