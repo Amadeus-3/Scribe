@@ -1,11 +1,12 @@
 'use client';
 
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 
 /**
  * One foldable part of a site's setup. It starts open only when it still needs
  * attention. Open state lives here rather than following the server, so saving
- * never snaps the section shut before the person has read the result.
+ * never snaps the section shut before the person has read the result. A link to
+ * the section opens it too: landing on a closed row would hide what was linked.
  */
 export function SetupSection({
   id,
@@ -24,6 +25,9 @@ export function SetupSection({
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(needsAttention);
+  useEffect(() => {
+    if (window.location.hash === `#${id}`) setOpen(true);
+  }, [id]);
   return (
     <details
       id={id}

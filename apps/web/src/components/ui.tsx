@@ -377,16 +377,21 @@ export function EmptyState({
 
 export function StepList({
   steps,
+  progress = true,
 }: {
   steps: Array<{
     label: string;
     description?: string;
+    note?: string;
+    who?: string;
     href?: string;
     done?: boolean;
     actionLabel?: string;
   }>;
+  /** False for steps that are repeated, so none of them is ever “the next one”. */
+  progress?: boolean;
 }) {
-  const currentIdx = steps.findIndex((s) => !s.done);
+  const currentIdx = progress ? steps.findIndex((s) => !s.done) : -1;
 
   return (
     <ol className="grid gap-1">
@@ -432,7 +437,7 @@ export function StepList({
               <span
                 className={clsx(
                   'block text-[15px] font-bold',
-                  !step.done && !isCurrent ? 'text-fg-soft' : 'text-fg',
+                  progress && !step.done && !isCurrent ? 'text-fg-soft' : 'text-fg',
                 )}
               >
                 {step.label}
@@ -442,6 +447,12 @@ export function StepList({
                   {step.description}
                 </span>
               ) : null}
+              {step.note ? (
+                <span className="mt-1 block text-[13px] leading-5 text-warn">{step.note}</span>
+              ) : null}
+              {step.who ? (
+                <span className="mt-1 block text-xs text-muted">Who: {step.who}</span>
+              ) : null}
             </span>
             {step.href ? (
               <Link
@@ -449,9 +460,12 @@ export function StepList({
                 className={buttonClass({
                   variant: isCurrent ? 'primary' : step.done ? 'ghost' : 'secondary',
                   size: 'sm',
+                  // Wrapped below on a phone, it lines up with the text, not the number.
+                  className: step.done ? 'max-[460px]:ml-7' : 'max-[460px]:ml-[42px]',
                 })}
               >
                 {actionText}
+                {step.actionLabel ? null : <span className="sr-only">: {step.label}</span>}
               </Link>
             ) : null}
           </li>
