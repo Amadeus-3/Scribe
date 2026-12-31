@@ -19,7 +19,7 @@ test('signed-out visitors can preview the studio and reach sign-in', async ({ pa
 });
 
 test('the dashboard and its files stay closed to visitors', async ({ page, request }) => {
-  for (const path of ['/calendar', '/calendar/share', '/inbox', '/assets']) {
+  for (const path of ['/calendar', '/calendar/share', '/inbox', '/assets', '/guide']) {
     await page.goto(path);
     await expect(page, path).toHaveURL(/\/login/);
   }

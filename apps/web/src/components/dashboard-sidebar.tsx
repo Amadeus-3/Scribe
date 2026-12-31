@@ -31,10 +31,11 @@ const groups = [
       ['/brands', 'Brands', 'brands'],
       ['/sites', 'Sites', 'sites'],
       ['/settings', 'Settings', 'settings'],
+      ['/guide', 'Guide', 'guide'],
     ],
   ],
 ] as const;
-const alwaysVisible = new Set(['/', '/inbox', '/articles', '/sites', '/settings']);
+const alwaysVisible = new Set(['/', '/inbox', '/articles', '/sites', '/settings', '/guide']);
 
 export function DashboardSidebar({
   inboxCount,
